@@ -54,17 +54,18 @@ programator.exe --diagnostico
 
 Esta orden analiza el equipo e imprime un resumen con la tarjeta gráfica detectada, la memoria VRAM libre, la disponibilidad de soporte CUDA en el motor, el modelo configurado, el cálculo de capas del modelo que pueden alojarse en la GPU y la carpeta de trabajo. Debajo añade la lista de los modelos que hay en la carpeta modelos/. No abre la ventana de la carpeta ni arranca el motor. La forma es esta; lo que va entre ángulos cambia en cada equipo:
 
-    Programator 1.2.0 — asistente de código local en segundo plano
+    Programator 1.4.0 — asistente de código local en segundo plano
 
     GPU:                <tarjeta> · <memoria libre> libres de <memoria total>
+    RAM:                <memoria disponible> disponibles de <memoria total> · sin tope para el modelo
     Motor:              llama-server con CUDA, en <ruta del motor>
     Modelo:             <fichero del modelo> · <capas> capas · <tamaño>
     Encaje:             en <tarjeta> (<memoria libre> libres) caben <n> de <capas> capas (piden <memoria>); las <resto> restantes irán por CPU y el ciclo será más lento; se pedirán <n> capas
     Carpeta de trabajo: NO FIJA (elige la carpeta de trabajo en la ventana emergente)
-    Modelos disponibles en <carpeta de modelos> para <tarjeta>, contando la tarjeta entera libre (el encaje de arriba cuenta la memoria libre ahora):
+    Modelos disponibles en <carpeta de modelos> para <tarjeta>, contando la tarjeta entera libre (la línea Encaje del arranque cuenta la memoria libre de ahora):
     - <fichero>: cabe entero; atiende <clases que le dio el banco>
 
-La línea Encaje cambia de redacción según el caso: si caben todas las capas, si caben todas sus capas pero no los embeddings y la salida, si solo cabe una parte, si no cabe ni una capa, si no se pudo calcular o si usa las capas que el banco midió para ese modelo en esta tarjeta. La línea Carpeta de trabajo dice la carpeta fijada en la configuración o, si no hay ninguna, cómo se elegirá. En la lista de modelos disponibles, un modelo cuenta como que cabe si al menos tres cuartas partes de sus capas entran en la tarjeta; si no, la línea dice cuántas entran y cuántas harían falta.
+La línea Encaje cambia de redacción según el caso: si caben todas las capas, si caben todas sus capas pero no los embeddings y la salida, si solo cabe una parte, si no cabe ni una capa, si no se pudo calcular o si usa las capas que el banco midió para ese modelo en esta tarjeta. La línea Carpeta de trabajo dice la carpeta fijada en la configuración o, si no hay ninguna, cómo se elegirá. La línea RAM dice la memoria del equipo que queda disponible y, si has puesto un tope con motor.ram_maxima_mib, cuál es. En la lista de modelos disponibles, sin ese tope, un modelo cuenta como que cabe si al menos tres cuartas partes de sus capas entran en la tarjeta; si no, la línea dice cuántas entran y cuántas harían falta. Con el tope, la línea dice cuántas capas van a la tarjeta y cuántos megas a la RAM, o que no cabe porque necesitaría más RAM de la que le das.
 
 Si el diagnóstico indica que falta el motor o el modelo, revisa la sección dedicada a los componentes necesarios.
 
@@ -110,6 +111,23 @@ Da igual abrir antes el agente o Programator. Si Programator nunca ha respondido
 En los arranques posteriores sobre proyectos ya conocidos, Programator detecta que ya existe un registro previo de lectura y avisa de inmediato de que está listo y escuchando, indicando la cadencia con la que revisará el buzón.
 
 Al publicar la guía de trabajo en .gestor/canal/COMO-ENCARGAR-A-PROGRAMATOR.md, Programator muestra una indicación clara para el usuario, detallando la petición exacta que debe formularle a su modelo de pago habitual (Claude, ChatGPT, etc.) para que este acceda a la guía, conozca las capacidades de Programator y comience a coordinarse con él.
+
+
+Novedades de la versión 1.4.0
+
+La 1.4.0 trae también lo que se preparó como 1.3.0, que no se publicó por separado. Un programator.toml de la 1.2.0 sigue valiendo tal cual.
+
+La tabla de modelos para tu equipo. La orden programator.exe --modelos escribe en revisiones/modelos/modelos.md, en la carpeta de instalación, una tabla con los modelos de unas organizaciones conocidas que tienen GGUF para llama.cpp, se bajan sin cuenta y admiten herramientas. De cada fichero dice si cabe entero en tu tarjeta, con parte en la RAM o no cabe; su contexto y en qué destaca; su licencia, con un aviso si tiene condiciones; sus likes y descargas; el muestreo que recomienda su autor, y lo que el banco midió de él en tu tarjeta. Marca el que Programator elegiría. La lista de organizaciones se amplía con la clave procedencias de la sección [revision]. La tabla se guarda una semana (refrescar_tabla_cada_dias) y, si Hugging Face no contesta, se queda la anterior y se dice por qué.
+
+Por el canal. Cualquier agente puede pedir la tabla escribiendo Para Programator: modelos:, y quien puede ordenar revisiones le pide que pruebe uno con modelos: probar seguido del repositorio y del fichero: Programator lo descarga comprobando su huella, le pasa el banco y lo anota. Como toda revisión, se pide con Programator abierto en su carpeta de instalación. Cada mes, Programator recuerda en la terminal que puedes pedir la tabla y deja el aviso en el canal a quien puede ordenar revisiones; la clave recordar_la_tabla lo cambia a cada semana o lo apaga. La revisión mensual saca sus candidatos de la misma lista, y busquedas pasa a ser un filtro opcional por el nombre del repositorio: si tu programator.toml trae las tres búsquedas de antes, déjala vacía.
+
+Tú decides cuánta memoria das al modelo. Junto al tope de la tarjeta, motor.vram_maxima_mib, llegan motor.ram_maxima_mib, el tope de RAM para lo que no cabe en la tarjeta, y motor.reserva_ram_mib, la RAM que se deja siempre al sistema. Con un tope de RAM puedes usar modelos mayores que tu tarjeta, a cambio de velocidad, y Programator solo carga el que cabe en lo que le das. El informe de arranque tiene una fila RAM, y la revisión de modelos aplica los dos topes. Sin ram_maxima_mib todo funciona como en la 1.2.0.
+
+Cancelar un encargo surte efecto a media respuesta: Programator corta la respuesta del modelo en unos dos segundos, en lugar de esperar a que termine.
+
+El mismo programator.toml vale en Windows y en Linux, porque el nombre de llama-server se busca según el sistema. En Linux, el intento de conexión del código del modelo se anota y se corta, como ya pasaba en Windows. Y no quedan dependencias abandonadas: las fechas ya no dependen de chrono, y el diálogo para elegir carpeta ya no arrastra piezas de D-Bus sin mantenimiento.
+
+En el banco, auditar un fichero limpio solo da la nota máxima si la respuesta dice SIN HALLAZGOS en una línea propia. Las notas de esa clase y de la familia uso medidas con una versión anterior se leen como sin medir, y al arrancar Programator dice qué modelos son y cómo volver a medirlos.
 
 
 Novedades de la versión 1.2.0
@@ -177,6 +195,12 @@ El fichero .gestor/<agente>/latido.json es el archivo de estado en tiempo real q
 
 La carpeta .gestor/<agente>/encargos/ es el registro de encargos: un fichero por encargo, con su estado. Si una ficha no se entiende, Programator la aparta con la extensión .ilegible y lo avisa. Si vienes de la 1.1.0, su cola, pendientes.toml, se traslada al registro en la primera vuelta y queda renombrada como pendientes.toml.migrado.
 
+El fichero .gestor/<agente>/entregas.toml anota cada propuesta que escribe y en qué quedó: aceptada, rechazada o todavía sin saber.
+
+La carpeta .gestor/<agente>/preparacion/ guarda las copias del proyecto donde se prueba una propuesta cuando se pide con preparar:, sin tocar el proyecto de verdad. Si escribes la clave carpeta de la sección [preparacion], van donde diga.
+
+El fichero .gestor/<agente>/recordatorio-de-la-tabla.toml guarda cuándo recordó por última vez que se puede pedir la tabla de modelos, para no repetirlo antes de tiempo.
+
 El fichero .gestor/<agente>/encaje-historico.log va acumulando cómo se repartió el modelo entre la tarjeta y el procesador: una línea en cada arranque y, por cada encargo, la misma línea Memoria que lleva su entrega.
 
 Los ficheros .gestor/<agente>/conversacion-<marca>.jsonl guardan la conversación de cada encargo con el modelo. Solo se escriben si pones agente.registro_de_conversacion = true; de fábrica está apagado.
@@ -187,9 +211,9 @@ El fichero .gestor/canal/<agente>.md es su buzón, donde publica sus entregas; l
 
 El fichero .gestor/canal/estado.md lo escribe cuando el modelo reserva un fichero con la herramienta de reservas; la línea de la reserva se quita sola al cerrar el encargo.
 
-La carpeta .gestor/candidatos/programator/ guarda las propuestas de código que escribe con escribir_propuesta, para que otro agente las revise antes de llevarlas al proyecto.
+La carpeta .gestor/candidatos/ seguida del nombre del agente en minúsculas, .gestor/candidatos/programator/ con el de fábrica, guarda las propuestas de código que escribe con escribir_propuesta, para que otro agente las revise antes de llevarlas al proyecto.
 
-La carpeta .gestor/candidatos/poda/ guarda, al cerrar un encargo, una propuesta de poda del buzón de quien lo encargó: un fichero con el buzón podado y otro con lo que se archivaría. Es solo una propuesta: el buzón del otro agente no se modifica.
+La carpeta .gestor/candidatos/poda/ guarda, al cerrar un encargo escrito bajo un encabezado «## Para Programator» (la forma antigua), una propuesta de poda del buzón de quien lo encargó: un fichero con el buzón podado y otro con lo que se archivaría. Es solo una propuesta: el buzón del otro agente no se modifica. Los encargos de una sola línea «Para Programator: …» no la tienen, porque ese buzón mezcla los encargos de todos y cada agente poda su propia bandeja.
 
 La carpeta .gestor/vigilante/ recibe una copia del vigilante del canal si no había ninguno, como se explica en las novedades de la 1.0.0.
 
@@ -202,7 +226,7 @@ Este archivo contiene información estructurada con tres posibles estados de eje
 
 El estado reposo indica que Programator ha completado sus revisiones, no tiene tareas pendientes y se encuentra esperando el momento de la siguiente comprobación. El archivo incluye, en el campo proximo_sondeo, la hora local en la que se llevará a cabo el próximo sondeo. Todas sus horas, también la del propio latido en marca_tiempo, van en la forma año-mes-día horas:minutos:segundos, por ejemplo 2026-09-25 14:03:00, la misma que usan los latidos del canal; no llevan zona horaria.
 
-El estado atendiendo indica que el modelo de lenguaje se encuentra procesando activamente un encargo. En este estado, el archivo detalla el identificador del encargo en curso o las primeras líneas de su descripción, y no lleva el campo proximo_sondeo: lo nuevo del canal se lee al terminar la vuelta, y entre una llamada al modelo y la siguiente Programator solo mira si cancelan el encargo en curso.
+El estado atendiendo indica que el modelo de lenguaje se encuentra procesando activamente un encargo. En este estado, el archivo detalla el identificador del encargo en curso o las primeras líneas de su descripción, y no lleva el campo proximo_sondeo: lo nuevo del canal se lee al terminar la vuelta, y mientras tanto Programator solo mira, cada medio segundo de fábrica (la opción ciclo.mirar_cancelacion_cada_ms), si cancelan el encargo en curso. Si lo cancelan, corta la respuesta del modelo sin esperar a que termine.
 
 El estado error indica que ha ocurrido una incidencia que impide completar el ciclo, como un fallo reiterado de comunicación con el motor de inferencia. El archivo recoge el mensaje descriptivo del fallo.
 
@@ -231,7 +255,9 @@ La opción ciclo.max_denegaciones_seguidas es el número máximo de insistencias
 
 La opción ciclo.tope_lectura_bytes es el límite máximo de bytes entregados al modelo en una sola operación de lectura de archivo, establecido por defecto en 16.384 bytes para proteger la ventana de contexto.
 
-La opción motor.tiempo_lectura_segundos es el plazo máximo de espera en segundos para recibir la respuesta del motor, fijado por defecto en 600 segundos (diez minutos).
+La opción motor.tiempo_lectura_segundos es cuántos segundos puede estar el motor sin mandar nada, mientras procesa una conversación larga o si se queda colgado, fijado por defecto en 600 segundos (diez minutos). La respuesta llega por trozos, según la genera el modelo.
+
+La opción motor.tiempo_total_respuesta_segundos es cuántos segundos puede durar una respuesta entera, aunque vayan llegando trozos, por defecto también 600.
 
 La opción motor.tiempo_escritura_segundos es el plazo máximo de espera en segundos para transmitir la solicitud al motor, por defecto 60 segundos.
 
@@ -240,7 +266,7 @@ Qué modelo se carga y cuánta memoria usa
 
 Si tienes varios modelos medidos con el banco, cada encargo puede ir al que mejor hace su clase de trabajo. El agente que dirige lo pide con una línea Clase: en el encargo, y Programator carga el modelo que más nota saca en esa clase entre los que el banco midió en esta tarjeta y tienes en modelos/. Sin esa línea, lo atiende el modelo de motor.modelo. La guía COMO-ENCARGAR-A-PROGRAMATOR.md que Programator deja en el canal explica cómo se usa y trae la tabla de clases.
 
-Tres opciones de la sección del motor deciden la memoria, y cada una está explicada con sus consecuencias en programator.ejemplo.toml. La opción motor.capas_gpu, con auto, usa las capas que el banco midió para ese modelo en esta tarjeta si caben, y si no, calcula las que caben; con un número, pone esas. La opción motor.vram_maxima_mib pone un tope de memoria de la tarjeta, en megas, que manda incluso sobre un número de capas escrito a mano. La opción motor.soltar_modelo decide cuándo se descarga el modelo: con auto, tras quince minutos sin encargos; con 0, al terminar cada encargo; con otro número, tras esos minutos.
+Varias opciones de la sección del motor deciden la memoria, y cada una está explicada con sus consecuencias en programator.ejemplo.toml. La opción motor.capas_gpu, con auto, usa las capas que el banco midió para ese modelo en esta tarjeta si caben, y si no, calcula las que caben; con un número, pone esas. La opción motor.vram_maxima_mib pone un tope de memoria de la tarjeta, en megas, que manda incluso sobre un número de capas escrito a mano. Desde la 1.4.0, motor.ram_maxima_mib pone un tope a la RAM que se da al modelo, y motor.reserva_ram_mib deja siempre una parte al sistema; el Manual, en «Cuánta memoria das a Programator», cuenta ventajas, inconvenientes y límites. La opción motor.soltar_modelo decide cuándo se descarga el modelo: con auto, tras quince minutos sin encargos; con 0, al terminar cada encargo; con otro número, tras esos minutos.
 
 Cada entrega lleva una línea que empieza por Memoria, con el modelo, las capas que cupieron en la tarjeta y la memoria libre antes y después. Si cupieron menos capas que las medidas por el banco, la entrega lo avisa: el encargo se hizo igual, más despacio.
 
@@ -301,4 +327,4 @@ Si una propuesta de código aparece calificada como SIN COMPROBAR, no se ha conf
 
 Los ficheros de Python son la excepción: si no has puesto una orden para py, Programator busca al arrancar un Python que responda, primero python y luego python3, y si lo encuentra comprueba con él la sintaxis de las propuestas .py, sin ejecutarlas y sin dejar ninguna carpeta __pycache__. La terminal dice con qué Python las comprueba o, si no encontró ninguno, que quedarán sin comprobar. Si tu Python no está en el PATH, pon su ruta en la opción python de la sección [verificacion]; para no buscarlo, pon comprobar_python = false. Una orden tuya para py manda siempre sobre esta búsqueda.
 
-Si la velocidad de generación es inferior a 12 tokens por segundo, examina el registro del motor para verificar que el parámetro n_slots tiene valor 1. Si se configuran secuencias paralelas innecesarias, la tarjeta consume memoria adicional y fuerza el traslado de capas del modelo a la CPU.
+Si la velocidad de generación es inferior a los 18 tokens por segundo de la prueba F, examina el registro del motor para verificar que el parámetro n_slots tiene valor 1. Si se configuran secuencias paralelas innecesarias, la tarjeta consume memoria adicional y fuerza el traslado de capas del modelo a la CPU.

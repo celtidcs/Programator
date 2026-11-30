@@ -11,6 +11,7 @@ use super::mensajes;
 use super::probados::{Estado, Probado};
 use super::probar::Prueba;
 use super::reponer::Reposicion;
+use super::tabla::TablaHecha;
 use crate::banco::tanda::{CARPETA_DE_RUBRICAS, FICHERO_DE_MOTIVOS};
 use crate::concordancia::{cantidad, segun};
 use crate::error::Error;
@@ -19,6 +20,15 @@ use crate::motor::fichero_de_modelo::con_extension;
 
 /// Las rúbricas que faltan de cada tanda.
 pub type Pendientes = Vec<(PathBuf, Vec<PathBuf>)>;
+
+/// Lo que se publica de `modelos:`.
+pub fn tabla(hecha: &TablaHecha) -> String {
+    format!(
+        "## Tabla de modelos\n\n{}\n\nPara probar uno, quien esté en `[revision] \
+         identidades_que_ordenan` pide «modelos: probar <repositorio> <fichero>».",
+        mensajes::tabla_hecha(hecha)
+    )
+}
 
 pub fn busqueda(hecha: &BusquedaHecha) -> String {
     format!(
@@ -267,9 +277,13 @@ fn lista(nombres: &[String]) -> String {
         .join(", ")
 }
 
-/// El pedido no se entiende o quien lo pide no puede.
-pub fn rechazado(motivo: &str) -> String {
-    format!("## Revisión: no se atiende\n\n🔴 {motivo}.")
+/// El pedido no se atiende: cada motivo (la carpeta, cómo está escrito, quién lo pide) en su línea.
+pub fn rechazado_por(motivos: &[String]) -> String {
+    let lineas: Vec<String> = motivos
+        .iter()
+        .map(|motivo| format!("🔴 {motivo}."))
+        .collect();
+    format!("## Revisión: no se atiende\n\n{}", lineas.join("\n\n"))
 }
 
 /// El pedido se entendió, pero falló al hacerlo.
@@ -429,6 +443,9 @@ mod pruebas {
             descartados: 5,
             anterior: None,
             reposicion,
+            tabla: crate::revision::tabla::DeDonde::Guardada,
+            tabla_hecha_el: "2026-11-28T20:00:00".into(),
+            sin_pedir: Vec::new(),
         })
     }
 

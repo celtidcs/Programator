@@ -223,8 +223,12 @@ mod pruebas {
             bytes_por_token: 4,
             tiempo_lectura_segundos: crate::config::tiempo_lectura_motor_segundos_por_defecto(),
             tiempo_escritura_segundos: crate::config::tiempo_escritura_motor_segundos_por_defecto(),
+            tiempo_total_respuesta_segundos:
+                crate::config::tiempo_total_respuesta_segundos_por_defecto(),
             soltar_modelo: crate::config::SoltarModelo::Auto,
             vram_maxima_mib: None,
+            ram_maxima_mib: None,
+            reserva_ram_mib: crate::config::RESERVA_RAM_POR_DEFECTO_MIB,
             espera_de_carga_segundos: crate::config::ESPERA_DE_CARGA_POR_DEFECTO_SEGUNDOS,
             atencion_rapida: crate::config::AtencionRapida::default(),
             clave: crate::config::ClaveConfigurada::Auto,

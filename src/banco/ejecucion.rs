@@ -23,8 +23,8 @@ use crate::arnes::sesion::{
 use crate::error::{Error, Resultado};
 use crate::ficheros::{copiar_arbol, crear_carpeta, entradas, escribir, leer, leer_si_existe};
 use crate::motor::proceso::EstadoServidor;
-use crate::motor::{Consumo, Mensaje, Motor, Respuesta};
-use crate::protocolo::carpetas::carpeta_del_canal;
+use crate::motor::{Consumo, Mensaje, Motor, Respuesta, Vigilancia};
+use crate::protocolo::carpetas::{carpeta_del_canal, nombre_del_buzon_de};
 
 /// La carpeta de un encargo en una semilla, dentro de la carpeta de la tanda.
 pub fn carpeta_del_encargo(tanda: &Path, id: &str, semilla: i64) -> PathBuf {
@@ -83,7 +83,15 @@ struct MotorMedido {
 
 impl Motor for MotorMedido {
     fn responder(&mut self, conversacion: &[Mensaje]) -> Resultado<Respuesta> {
-        let respuesta = self.interno.responder(conversacion);
+        self.responder_vigilando(conversacion, &Vigilancia::ninguna())
+    }
+
+    fn responder_vigilando(
+        &mut self,
+        conversacion: &[Mensaje],
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Respuesta> {
+        let respuesta = self.interno.responder_vigilando(conversacion, vigilancia);
         self.acumulado
             .borrow_mut()
             .anotar(self.interno.ultimo_consumo());
@@ -174,7 +182,7 @@ pub fn pasar_encargo(
 
     // El buzón de quien encarga existe ya, solo con su encabezado, y Programator toma su foto
     // inicial como al arrancar: el encargo que se escribe después es lo único nuevo.
-    let buzon = carpeta_del_canal(carpeta).join(format!("{}.md", preparacion.buzon_que_encarga));
+    let buzon = carpeta_del_canal(carpeta).join(nombre_del_buzon_de(preparacion.buzon_que_encarga));
     let encabezado = encabezado_del_buzon(preparacion.buzon_que_encarga);
     escribir(&buzon, &encabezado)?;
     tomar_instantanea_inicial(carpeta, preparacion.agente)?;
@@ -237,7 +245,7 @@ impl Recogida {
         Ok(Self {
             a_tiempo,
             respuesta: leer_si_existe(
-                &carpeta_del_canal(carpeta).join(format!("{}.md", agente.to_lowercase())),
+                &carpeta_del_canal(carpeta).join(nombre_del_buzon_de(agente)),
             )?,
             entregas: ficheros_de(&carpeta.join(carpeta_de_candidatos(agente)))?,
             consumo,

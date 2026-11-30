@@ -6,18 +6,30 @@
 
 use std::collections::BTreeSet;
 
-use chrono::NaiveDate;
+use crate::calendario::Dia;
 use serde::{Deserialize, Serialize};
 
 use super::catalogo::{DetalleDeRepositorio, FicheroDelRepositorio};
 use super::config::ConfigRevision;
 use super::propuesta::tiene_fichero;
+use super::tabla::lista::ModeloGuardado;
 use super::{BYTES_POR_MIB, FORMATO_DEL_DIA, LARGO_DE_LA_FECHA};
 use crate::registro::modelo::Registro;
 
 /// Los proyectores de visión (`mmproj-…`) también son GGUF y llevan cuantización en el nombre,
 /// pero no son un modelo que se pueda cargar solo.
 const PREFIJO_DE_PROYECTOR: &str = "mmproj";
+/// Las cabezas que acompañan al modelo para adelantar tokens, que no se cargan solas:
+/// - de predicción de varios tokens: `MTP/mtp-Qwen3.8-27B-Q4_0.gguf`, en `unsloth/Qwen3.8-27B-GGUF`;
+/// - de borrador para la decodificación especulativa: `eagle3-gpt-oss-20b-Q8_0.gguf`, en
+///   `ggml-org/gpt-oss-20b-GGUF`; `dflash-gemma-4-26B-A4B-it-Q8_0.gguf`, en
+///   `ggml-org/gemma-4-26B-A4B-it-GGUF`; `dspark-Inkling-2-Mini-Q8_0.gguf`, en
+///   `unsloth/Inkling-2-Mini-GGUF`. Las tres salieron como candidatos en las pruebas
+///   manuales de la 1.4.0, con menos de 1 GiB siendo de modelos de 20 000 a 120 000 millones de parámetros.
+const PREFIJOS_DE_CABEZAS: [&str; 4] = ["mtp-", "eagle3-", "dflash-", "dspark-"];
+/// Las subcarpetas donde los repositorios dejan el modelo sin cuantizar, en minúsculas
+/// (`BF16/Qwen3.8-27B-BF16-00001-of-00002.gguf`, en el mismo repositorio).
+const CARPETAS_DE_PRECISION_COMPLETA: [&str; 3] = ["bf16", "f16", "f32"];
 /// Un modelo partido se reparte en ficheros `-00001-of-00003.gguf`: el número de la parte y el
 /// total, de cinco cifras cada uno, como los numera `llama-gguf-split`.
 const SEPARADOR_DE_PARTES: &str = "-of-";
@@ -61,21 +73,59 @@ pub struct Criterios<'a> {
     pub vram_mib: u64,
     /// El margen de `[motor]`, en MiB.
     pub margen_vram_mib: u64,
+    /// `[motor] vram_maxima_mib`: la VRAM que cuenta nunca pasa de él.
+    pub vram_maxima_mib: Option<u64>,
+    /// El tope de RAM que vale en este equipo (`motor::topes::tope_de_ram`), en MiB. Con él, lo
+    /// que no cabe en la tarjeta puede ir a la RAM hasta ese tope; sin él, como en la 1.2.0.
+    pub ram_mib: Option<u64>,
     /// Las huellas SHA-256 de los modelos del registro.
     pub huellas: &'a HuellasDelRegistro,
     /// Los nombres de los ficheros que hay en `modelos/` y no están en el registro.
     pub ficheros_en_modelos: &'a BTreeSet<String>,
-    pub hoy: NaiveDate,
+    pub hoy: Dia,
 }
 
 impl Criterios<'_> {
-    /// Lo que puede pesar un fichero para caber: la VRAM menos el margen de `[motor]` y la
-    /// reserva de `[revision]`, en MiB.
+    /// Lo que puede pesar un fichero para caber: lo que cabe en la tarjeta más el tope de RAM si
+    /// lo hay, en MiB.
     pub fn cabe_mib(&self) -> u64 {
-        self.vram_mib
-            .saturating_sub(self.margen_vram_mib)
-            .saturating_sub(self.config.reserva_mib)
+        self.cabe_en_la_tarjeta_mib()
+            .saturating_add(self.ram_mib.unwrap_or(0))
     }
+
+    /// Lo que puede pesar un fichero para ir entero en la tarjeta: la VRAM, como mucho
+    /// `vram_maxima_mib`, menos el margen de `[motor]` y la reserva de `[revision]`, en MiB.
+    pub fn cabe_en_la_tarjeta_mib(&self) -> u64 {
+        cabe_en_la_tarjeta_mib(&LaTarjeta {
+            vram_mib: self.vram_mib,
+            margen_vram_mib: self.margen_vram_mib,
+            vram_maxima_mib: self.vram_maxima_mib,
+            reserva_mib: self.config.reserva_mib,
+        })
+    }
+}
+
+/// Lo que cuenta de la tarjeta para saber qué cabe en ella, en MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaTarjeta {
+    /// La VRAM medida.
+    pub vram_mib: u64,
+    /// `[motor] margen_vram_mib`.
+    pub margen_vram_mib: u64,
+    /// `[motor] vram_maxima_mib`: la VRAM que cuenta nunca pasa de él.
+    pub vram_maxima_mib: Option<u64>,
+    /// `[revision] reserva_mib`.
+    pub reserva_mib: u64,
+}
+
+/// Lo que puede pesar un fichero para ir entero en la tarjeta: la VRAM, como mucho
+/// `vram_maxima_mib`, menos el margen y la reserva. La misma cuenta para la revisión y la tabla.
+pub fn cabe_en_la_tarjeta_mib(tarjeta: &LaTarjeta) -> u64 {
+    let vram = tarjeta
+        .vram_maxima_mib
+        .map_or(tarjeta.vram_mib, |tope| tope.min(tarjeta.vram_mib));
+    vram.saturating_sub(tarjeta.margen_vram_mib)
+        .saturating_sub(tarjeta.reserva_mib)
 }
 
 /// Un fichero que se puede descargar, con lo que hace falta para decidirlo y para descargarlo.
@@ -137,7 +187,7 @@ pub struct Clasificacion {
 }
 
 /// Lo que da un repositorio para una cuantización.
-enum Eleccion<'a> {
+pub(crate) enum Eleccion<'a> {
     Entero(&'a FicheroDelRepositorio),
     Partido {
         primera: &'a FicheroDelRepositorio,
@@ -150,24 +200,72 @@ enum Eleccion<'a> {
 pub fn clasificar(detalles: &[DetalleDeRepositorio], criterios: &Criterios) -> Clasificacion {
     let mut clasificacion = Clasificacion::default();
     for detalle in detalles {
-        clasificar_repositorio(detalle, criterios, &mut clasificacion);
+        let elecciones = criterios
+            .config
+            .cuantizaciones
+            .iter()
+            .filter_map(|cuantizacion| {
+                elegir(&detalle.ficheros, cuantizacion).map(|e| (cuantizacion.as_str(), e))
+            })
+            .collect();
+        clasificar_repositorio(detalle, elecciones, criterios, &mut clasificacion);
     }
     clasificacion
 }
 
+/// Clasifica los repositorios de la tabla de modelos, cuyos ficheros ya se eligieron por
+/// cuantización al pedirla (apartado 7 de la especificación de la 1.4.0).
+pub fn clasificar_la_tabla(modelos: &[ModeloGuardado], criterios: &Criterios) -> Clasificacion {
+    let mut clasificacion = Clasificacion::default();
+    for modelo in modelos {
+        let detalle = detalle_de(modelo);
+        let elecciones = modelo
+            .ficheros
+            .iter()
+            .zip(&detalle.ficheros)
+            .map(|(guardado, fichero)| {
+                let eleccion = match guardado.partes {
+                    None => Eleccion::Entero(fichero),
+                    Some(partes) => Eleccion::Partido {
+                        primera: fichero,
+                        partes,
+                        tamano: guardado.tamano,
+                    },
+                };
+                (guardado.cuantizacion.as_str(), eleccion)
+            })
+            .collect();
+        clasificar_repositorio(&detalle, elecciones, criterios, &mut clasificacion);
+    }
+    clasificacion
+}
+
+/// Un repositorio de la tabla como el detalle que da Hugging Face, con sus ficheros elegidos en
+/// el orden de la tabla. De uno partido queda la primera parte, con el tamaño de todas.
+pub fn detalle_de(modelo: &ModeloGuardado) -> DetalleDeRepositorio {
+    DetalleDeRepositorio {
+        id: modelo.repositorio.clone(),
+        ultima_modificacion: modelo.ultima_modificacion.clone(),
+        descargas: modelo.descargas,
+        licencia: modelo.licencia.clone(),
+        ficheros: modelo
+            .ficheros
+            .iter()
+            .map(|guardado| FicheroDelRepositorio {
+                nombre: guardado.nombre.clone(),
+                tamano: guardado.tamano,
+                huella_sha256: guardado.huella_sha256.clone(),
+            })
+            .collect(),
+    }
+}
+
 fn clasificar_repositorio(
     detalle: &DetalleDeRepositorio,
+    elecciones: Vec<(&str, Eleccion)>,
     criterios: &Criterios,
     clasificacion: &mut Clasificacion,
 ) {
-    let elecciones: Vec<(&str, Eleccion)> = criterios
-        .config
-        .cuantizaciones
-        .iter()
-        .filter_map(|cuantizacion| {
-            elegir(&detalle.ficheros, cuantizacion).map(|e| (cuantizacion.as_str(), e))
-        })
-        .collect();
     if elecciones.is_empty() {
         clasificacion.descartados.push(Descartado {
             repositorio: detalle.id.clone(),
@@ -243,7 +341,10 @@ fn clasificar_repositorio(
 }
 
 /// El fichero entero de una cuantización y, si no lo hay, sus partes.
-fn elegir<'a>(ficheros: &'a [FicheroDelRepositorio], cuantizacion: &str) -> Option<Eleccion<'a>> {
+pub(crate) fn elegir<'a>(
+    ficheros: &'a [FicheroDelRepositorio],
+    cuantizacion: &str,
+) -> Option<Eleccion<'a>> {
     let de_la_cuantizacion: Vec<&FicheroDelRepositorio> = ficheros
         .iter()
         .filter(|f| es_modelo(&f.nombre) && lleva_la_cuantizacion(&f.nombre, cuantizacion))
@@ -263,11 +364,19 @@ fn elegir<'a>(ficheros: &'a [FicheroDelRepositorio], cuantizacion: &str) -> Opti
     })
 }
 
-/// Un GGUF que no es un proyector de visión.
+/// Un GGUF que se carga solo: ni un proyector de visión, ni una cabeza de predicción múltiple, ni
+/// lo que está en una subcarpeta de precisión completa.
 fn es_modelo(nombre: &str) -> bool {
     let minusculas = nombre.to_ascii_lowercase();
+    let (carpetas, fichero) = minusculas.rsplit_once('/').unwrap_or(("", &minusculas));
     crate::motor::fichero_de_modelo::es_gguf(&minusculas)
-        && !minusculas.starts_with(PREFIJO_DE_PROYECTOR)
+        && !fichero.starts_with(PREFIJO_DE_PROYECTOR)
+        && !PREFIJOS_DE_CABEZAS
+            .iter()
+            .any(|prefijo| fichero.starts_with(prefijo))
+        && !carpetas
+            .split('/')
+            .any(|carpeta| CARPETAS_DE_PRECISION_COMPLETA.contains(&carpeta))
 }
 
 /// El nombre lleva la cuantización como palabra suelta, sin distinguir mayúsculas: `Q6_K` no está
@@ -302,17 +411,17 @@ fn es_parte(nombre: &str) -> bool {
 
 /// Modificado en los últimos `dias` días, contando el día del borde. 0 quita el filtro; sin
 /// fecha no se puede decir que esté en plazo.
-fn esta_en_plazo(ultima_modificacion: Option<&str>, dias: u32, hoy: NaiveDate) -> bool {
+fn esta_en_plazo(ultima_modificacion: Option<&str>, dias: u32, hoy: Dia) -> bool {
     if dias == 0 {
         return true;
     }
     let Some(fecha) = ultima_modificacion
         .and_then(|texto| texto.get(..LARGO_DE_LA_FECHA))
-        .and_then(|dia| NaiveDate::parse_from_str(dia, FORMATO_DEL_DIA).ok())
+        .and_then(|dia| crate::calendario::leer_dia(dia, FORMATO_DEL_DIA).ok())
     else {
         return false;
     };
-    (hoy - fecha).num_days() <= i64::from(dias)
+    hoy.duration_since(fecha) <= crate::calendario::dias(i64::from(dias))
 }
 
 fn esta_registrado(fichero: &FicheroDelRepositorio, huellas: &BTreeSet<String>) -> bool {
@@ -387,8 +496,8 @@ mod pruebas {
 
     use crate::revision::pruebas_comunes::GIB;
 
-    fn hoy() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 11, 12).unwrap()
+    fn hoy() -> Dia {
+        crate::calendario::dia(2026, 11, 12)
     }
 
     fn fichero(nombre: &str, tamano: u64, huella: &str) -> FicheroDelRepositorio {
@@ -440,11 +549,45 @@ mod pruebas {
                 config,
                 vram_mib: 16 * 1024,
                 margen_vram_mib: 2048,
+                vram_maxima_mib: None,
+                ram_mib: None,
                 huellas,
                 ficheros_en_modelos: &modelos,
                 hoy: hoy(),
             },
         )
+    }
+
+    #[test]
+    fn a7_la_revision_aplica_el_tope_de_vram_y_suma_el_de_ram() {
+        let config = ConfigRevision::default();
+        let huellas = HuellasDelRegistro::default();
+        let modelos = BTreeSet::new();
+        let criterios = |vram_maxima_mib, ram_mib| Criterios {
+            config: &config,
+            vram_mib: 16 * 1024,
+            margen_vram_mib: 2048,
+            vram_maxima_mib,
+            ram_mib,
+            huellas: &huellas,
+            ficheros_en_modelos: &modelos,
+            hoy: hoy(),
+        };
+        let reserva = config.reserva_mib;
+        assert_eq!(criterios(None, None).cabe_mib(), 16 * 1024 - 2048 - reserva);
+        assert_eq!(
+            criterios(Some(8 * 1024), None).cabe_mib(),
+            8 * 1024 - 2048 - reserva
+        );
+        assert_eq!(
+            criterios(Some(64 * 1024), None).cabe_mib(),
+            16 * 1024 - 2048 - reserva,
+            "un tope mayor que la tarjeta no da más de la tarjeta"
+        );
+        assert_eq!(
+            criterios(Some(8 * 1024), Some(4096)).cabe_mib(),
+            8 * 1024 - 2048 - reserva + 4096
+        );
     }
 
     fn motivos(clasificacion: &Clasificacion) -> Vec<&MotivoDeDescarte> {
@@ -746,6 +889,56 @@ mod pruebas {
     }
 
     #[test]
+    fn ni_las_cabezas_mtp_ni_las_subcarpetas_de_precision_completa_son_modelos() {
+        let detalle = repositorio(
+            "unsloth/Qwen3.8-27B-GGUF",
+            "2026-11-01",
+            vec![
+                fichero("MTP/mtp-Qwen3.8-27B-Q4_0.gguf", GIB, "a"),
+                fichero("BF16/Qwen3.8-27B-BF16-Q4_0.gguf", GIB, "b"),
+                fichero("proyector/mmproj-Q4_0.gguf", GIB, "c"),
+                fichero("Qwen3.8-27B-Q4_0.gguf", GIB, "d"),
+            ],
+        );
+        let config = ConfigRevision {
+            cuantizaciones: vec!["Q4_0".into()],
+            ..ConfigRevision::default()
+        };
+        let resultado = clasificar_con(&[detalle], &config, &[], &[]);
+        let nombres: Vec<&str> = resultado
+            .candidatos
+            .iter()
+            .map(|c| c.fichero.as_str())
+            .collect();
+        assert_eq!(nombres, ["Qwen3.8-27B-Q4_0.gguf"]);
+    }
+
+    #[test]
+    fn un_gguf_en_otra_subcarpeta_sigue_siendo_modelo() {
+        assert!(es_modelo("Q4_K_M/m-Q4_K_M.gguf"));
+        assert!(!es_modelo("f16/m-Q4_K_M.gguf"));
+        assert!(!es_modelo("mmproj-F16.gguf"));
+    }
+
+    /// Visto en las pruebas manuales: las cabezas de borrador salían como candidatos.
+    #[test]
+    fn las_cabezas_de_borrador_no_son_modelos() {
+        for cabeza in [
+            "eagle3-gpt-oss-20b-Q8_0.gguf",
+            "dflash-gemma-4-26B-A4B-it-Q8_0.gguf",
+            "dspark-Inkling-2-Mini-Q8_0.gguf",
+            "MTP/mtp-Qwen3.8-27B-Q4_0.gguf",
+        ] {
+            assert!(!es_modelo(cabeza), "{cabeza}");
+        }
+        assert!(es_modelo("gpt-oss-20b-Q8_0.gguf"));
+        assert!(
+            es_modelo("Eagle-7B-Q4_K_M.gguf"),
+            "un modelo que se llama Eagle sí lo es"
+        );
+    }
+
+    #[test]
     fn la_cuantizacion_va_como_palabra_suelta() {
         assert!(lleva_la_cuantizacion("m-Q6_K.gguf", "Q6_K"));
         assert!(lleva_la_cuantizacion(
@@ -762,5 +955,38 @@ mod pruebas {
         assert!(!es_parte("m-Q8_0.gguf"));
         assert!(!es_parte("m-Q8_0-1-of-3.gguf"));
         assert!(!es_parte("m-Q8_0-00001-of-00003.bin"));
+    }
+
+    #[test]
+    fn t11_un_repositorio_de_la_tabla_da_su_detalle_con_sus_ficheros_en_orden() {
+        use crate::revision::tabla::lista::pruebas::{fichero, modelo};
+        let guardado = modelo(
+            "a/b",
+            vec![
+                fichero("b-Q4_K_M.gguf", Some("ab"), Some(5)),
+                fichero("b-Q8_0.gguf", None, Some(9)),
+            ],
+        );
+        assert_eq!(
+            detalle_de(&guardado),
+            DetalleDeRepositorio {
+                id: "a/b".into(),
+                ultima_modificacion: Some("2026-11-01T10:00:00.000Z".into()),
+                descargas: Some(100),
+                licencia: Some("apache-2.0".into()),
+                ficheros: vec![
+                    FicheroDelRepositorio {
+                        nombre: "b-Q4_K_M.gguf".into(),
+                        tamano: Some(5),
+                        huella_sha256: Some("ab".into()),
+                    },
+                    FicheroDelRepositorio {
+                        nombre: "b-Q8_0.gguf".into(),
+                        tamano: Some(9),
+                        huella_sha256: None,
+                    },
+                ],
+            }
+        );
     }
 }

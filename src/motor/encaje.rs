@@ -16,6 +16,7 @@ mod reparto;
 
 pub use en_cpu::EnCpu;
 
+use super::cabida::{cabida, Cabida};
 use super::gguf;
 use super::hardware::Gpu;
 use super::mensajes::{
@@ -101,12 +102,66 @@ pub fn resolver(
 /// (`vram_maxima_mib`) y descontado el margen. Sirve para saber si un modelo cabe en esta tarjeta,
 /// no para cargarlo ahora: no mira la memoria libre de este momento.
 pub fn encaje_en_tarjeta(config: &MotorConfig, modelo: &Path, gpu: &Gpu) -> Encaje {
+    calculo_en_tarjeta(config, modelo, gpu).encaje
+}
+
+fn calculo_en_tarjeta(config: &MotorConfig, modelo: &Path, gpu: &Gpu) -> Calculo {
     let mut entera = gpu.clone();
     entera.vram_libre = gpu.vram_total;
     let tope = config
         .vram_maxima_mib
         .map(|mib| mib.saturating_mul(BYTES_POR_MIB));
-    calcular(config, modelo, Some(&con_tope(&entera, tope))).encaje
+    calcular(config, modelo, Some(&con_tope(&entera, tope)))
+}
+
+/// Si se puede trabajar con el modelo en este equipo: la regla de la elección, la de la lista de
+/// modelos disponibles y la de la carga, que tienen que coincidir. Sin tope de RAM (`tope_ram`,
+/// ya recortado con `motor::topes::tope_de_ram`), la de la 1.2.0: tres cuartos de las capas en la
+/// tarjeta. Con él, cabe si lo que deja en la RAM no pasa del tope.
+pub fn cabida_en_el_equipo(
+    config: &MotorConfig,
+    modelo: &Path,
+    gpu: &Gpu,
+    tope_ram: Option<u64>,
+) -> Cabida {
+    let calculo = calculo_en_tarjeta(config, modelo, gpu);
+    let Some(tope) = tope_ram else {
+        return cabida(&calculo.encaje);
+    };
+    if let Encaje::NoCalculable { motivo } = &calculo.encaje {
+        return Cabida::NoSeSabe(motivo.clone());
+    }
+    let capas = capas_para_llama(&calculo.encaje, CAPAS_SI_NO_SE_SABE);
+    let Some(en_ram) = ram_calculada(config, modelo, capas, calculo.en_cpu) else {
+        return Cabida::NoSeSabe(mensajes::RAM_SIN_CALCULAR.to_string());
+    };
+    match (&calculo.encaje, en_ram <= tope) {
+        (Encaje::Completo { .. }, true) => Cabida::Entero,
+        (Encaje::Parcial { en_gpu, .. }, true) => Cabida::ConLaRam {
+            en_tarjeta: *en_gpu,
+            en_ram_mib: en_ram / BYTES_POR_MIB,
+        },
+        (_, true) => Cabida::ConLaRam {
+            en_tarjeta: 0,
+            en_ram_mib: en_ram / BYTES_POR_MIB,
+        },
+        (_, false) => Cabida::NoCabeEnLaRam {
+            necesita_mib: en_ram / BYTES_POR_MIB,
+            tope_mib: tope / BYTES_POR_MIB,
+        },
+    }
+}
+
+/// Los bytes que deja en la RAM una carga con `capas` en la tarjeta y `en_cpu` en la CPU. `None`
+/// si el modelo no se deja leer o le falta algún dato.
+pub fn ram_calculada(
+    config: &MotorConfig,
+    modelo: &Path,
+    capas: u32,
+    en_cpu: EnCpu,
+) -> Option<u64> {
+    let informe = gguf::leer_modelo(modelo).ok()?;
+    calculo::ram_de_la_carga(config, &informe, capas, en_cpu)
 }
 
 /// Los bytes de tarjeta que el cálculo atribuye a una carga ya hecha, con `capas` en la tarjeta y
@@ -131,6 +186,15 @@ fn con_tope(gpu: &Gpu, tope: Option<u64>) -> Gpu {
     vista
 }
 
+/// El `vram_maxima_mib` que limita de verdad: no uno mayor que la tarjeta, que se recorta a ella y
+/// ya se avisa al arrancar (en las pruebas manuales: el encaje decía «con el tope de 999999 MiB»). Sin
+/// tarjeta medida no se sabe, y se nombra tal cual.
+fn tope_que_se_aplica(config: &MotorConfig, gpu: Option<&Gpu>) -> Option<u64> {
+    config
+        .vram_maxima_mib
+        .filter(|mib| gpu.is_none_or(|gpu| mib.saturating_mul(BYTES_POR_MIB) <= gpu.vram_total))
+}
+
 fn resolver_auto(
     config: &MotorConfig,
     modelo: &Path,
@@ -139,19 +203,20 @@ fn resolver_auto(
     tope: Option<u64>,
 ) -> Resolucion {
     let vista = gpu.map(|g| con_tope(g, tope));
+    let tope_que_cuenta = tope_que_se_aplica(config, gpu);
     if let (Some(vista), Some(medida)) = (vista.as_ref(), medida) {
         if medida_aplicable(config, medida, vista.vram_libre) {
             return Resolucion {
                 capas: medida.capas,
                 // El aviso cuenta la libre de verdad, no la recortada al tope: el tope va aparte.
-                aviso: aviso_de_medida(medida, gpu.unwrap_or(vista), config.vram_maxima_mib),
+                aviso: aviso_de_medida(medida, gpu.unwrap_or(vista), tope_que_cuenta),
                 en_cpu: EnCpu::default(),
             };
         }
     }
     let calculo = calcular(config, modelo, vista.as_ref());
     let mut aviso = aviso_del_calculo(&calculo, vista.as_ref(), &config.reparto);
-    if let Some(mib) = config.vram_maxima_mib {
+    if let Some(mib) = tope_que_cuenta {
         aviso = if gpu.is_some() {
             aviso_con_tope(&aviso, mib)
         } else {
@@ -287,8 +352,12 @@ mod pruebas_resolver {
             bytes_por_token: 4,
             tiempo_lectura_segundos: crate::config::tiempo_lectura_motor_segundos_por_defecto(),
             tiempo_escritura_segundos: crate::config::tiempo_escritura_motor_segundos_por_defecto(),
+            tiempo_total_respuesta_segundos:
+                crate::config::tiempo_total_respuesta_segundos_por_defecto(),
             soltar_modelo: crate::config::SoltarModelo::Auto,
             vram_maxima_mib: None,
+            ram_maxima_mib: None,
+            reserva_ram_mib: crate::config::RESERVA_RAM_POR_DEFECTO_MIB,
             espera_de_carga_segundos: crate::config::ESPERA_DE_CARGA_POR_DEFECTO_SEGUNDOS,
             atencion_rapida: crate::config::AtencionRapida::default(),
             clave: crate::config::ClaveConfigurada::Auto,
@@ -559,6 +628,79 @@ mod pruebas_resolver {
         );
     }
 
+    /// A6: `vram_maxima_mib = 0` deja todo en la CPU, como en la 1.2.0.
+    #[test]
+    fn a6_con_tope_de_vram_cero_nada_va_a_la_tarjeta() {
+        let (_dir, ruta) = gguf_de_juguete();
+        let mut config = config(CapasGpu::Auto, 512);
+        config.vram_maxima_mib = Some(0);
+        let tarjeta = gpu(100 * BYTES_POR_MIB);
+        assert_eq!(
+            encaje_en_tarjeta(&config, &ruta, &tarjeta),
+            Encaje::NadaEnGpu
+        );
+        assert_eq!(resolver(&config, &ruta, Some(&tarjeta), None).capas, 0);
+    }
+
+    /// Con 2,5 MiB caben dos capas del modelo de juguete (1 MiB de pesos y unos 136 KiB de caché
+    /// cada una). En la RAM quedan las otras dos, los 256 KiB de fuera de capa y su caché: algo
+    /// más de 2,5 MiB.
+    #[test]
+    fn a4_a5_con_tope_de_ram_cabe_lo_que_deja_en_la_ram_dentro_del_tope() {
+        let (_dir, ruta) = gguf_de_juguete();
+        let config = config(CapasGpu::Auto, 512);
+        let tarjeta = gpu(5 * 512 * 1024);
+        let mib = BYTES_POR_MIB;
+
+        assert_eq!(
+            cabida_en_el_equipo(&config, &ruta, &tarjeta, None),
+            Cabida::Insuficiente {
+                en_tarjeta: 2,
+                total: 4
+            },
+            "sin tope, la regla de los tres cuartos de la 1.2.0"
+        );
+        assert!(matches!(
+            cabida_en_el_equipo(&config, &ruta, &tarjeta, Some(0)),
+            Cabida::NoCabeEnLaRam { tope_mib: 0, .. }
+        ));
+        assert!(matches!(
+            cabida_en_el_equipo(&config, &ruta, &tarjeta, Some(2 * mib)),
+            Cabida::NoCabeEnLaRam { tope_mib: 2, .. }
+        ));
+        assert_eq!(
+            cabida_en_el_equipo(&config, &ruta, &tarjeta, Some(3 * mib)),
+            Cabida::ConLaRam {
+                en_tarjeta: 2,
+                en_ram_mib: 2
+            }
+        );
+        assert_eq!(
+            cabida_en_el_equipo(&config, &ruta, &gpu(100 * mib), Some(0)),
+            Cabida::Entero,
+            "con tope 0, el que cabe entero en la tarjeta sí"
+        );
+    }
+
+    #[test]
+    fn la_ram_de_la_carga_cuenta_los_pesos_fuera_y_la_cache_de_sus_capas() {
+        let (_dir, ruta) = gguf_de_juguete();
+        let config = config(CapasGpu::Auto, 512);
+        let fuera = 256 * 1024;
+        let capa = BYTES_POR_MIB;
+        let en_ram = |capas| ram_calculada(&config, &ruta, capas, EnCpu::default()).unwrap();
+        let cache = (en_ram(0) - 4 * capa - fuera) / 4;
+        assert!(cache > 0, "la caché de una capa");
+        assert_eq!(en_ram(5), 0, "entero en la tarjeta, nada en la RAM");
+        assert_eq!(en_ram(2), 2 * capa + fuera + 2 * cache);
+        let mut cache_fuera = config.clone();
+        cache_fuera.reparto.cache_en_cpu = true;
+        assert_eq!(
+            ram_calculada(&cache_fuera, &ruta, 5, EnCpu::default()),
+            Some(4 * cache)
+        );
+    }
+
     #[test]
     fn la_medida_del_banco_no_vale_con_algo_en_la_cpu() {
         let (_dir, ruta) = gguf_de_juguete();
@@ -800,6 +942,25 @@ mod pruebas_resolver {
             "{}",
             resolucion.aviso
         );
+    }
+
+    /// Visto en las pruebas manuales: un tope mayor que la tarjeta se recorta a ella, así que el encaje no
+    /// lo nombra como si limitara. Uno igual a la tarjeta, sí.
+    #[test]
+    fn un_tope_mayor_que_la_tarjeta_no_sale_en_el_encaje() {
+        let (_dir, ruta) = gguf_de_juguete();
+        let tarjeta = gpu(16 << 20);
+
+        let mayor = resolver(
+            &con_tope(CapasGpu::Auto, 999_999),
+            &ruta,
+            Some(&tarjeta),
+            None,
+        );
+        assert!(!mayor.aviso.contains("tope"), "{}", mayor.aviso);
+
+        let igual = resolver(&con_tope(CapasGpu::Auto, 16), &ruta, Some(&tarjeta), None);
+        assert!(igual.aviso.contains("tope de 16 MiB"), "{}", igual.aviso);
     }
 
     #[test]

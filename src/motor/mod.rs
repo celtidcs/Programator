@@ -1,6 +1,7 @@
 //! Capa de inferencia. No sabe qué es un buzón, ni un agente, ni el protocolo: solo conversa.
 //! Esa ignorancia deliberada es lo que permite probar todo lo demás sin encender la GPU.
 
+pub mod binario;
 pub mod cabida;
 pub mod clave;
 pub mod consumo;
@@ -9,7 +10,9 @@ pub mod declaracion;
 pub mod doble;
 pub mod encaje;
 pub mod encaje_historico;
+pub mod escucha;
 pub mod fichero_de_modelo;
+pub mod flujo;
 pub mod gguf;
 pub mod hardware;
 pub mod llama;
@@ -17,6 +20,7 @@ pub mod mensajes;
 pub mod proceso;
 pub mod soltar;
 pub mod tipos_tensor;
+pub mod topes;
 
 /// Dirección local en la que se confina la comunicación con el motor de inferencia.
 ///
@@ -123,9 +127,48 @@ pub enum Respuesta {
     Cortada(String),
 }
 
+/// Lo que vigila una respuesta mientras se genera: si han cancelado el encargo, y cada cuánto se
+/// mira.
+#[derive(Clone, Copy)]
+pub struct Vigilancia<'a> {
+    /// Quién canceló el encargo, si alguien lo hizo.
+    pub cancelada: &'a dyn Fn() -> Option<String>,
+    /// `[ciclo] mirar_cancelacion_cada_ms`.
+    pub mirar_cada: std::time::Duration,
+}
+
+/// La comprobación de una vigilancia que no espera cancelaciones.
+fn nadie_cancela() -> Option<String> {
+    None
+}
+
+impl Vigilancia<'static> {
+    /// Una vigilancia que nunca corta: la de quien no tiene nada que cancelar.
+    pub fn ninguna() -> Self {
+        Self {
+            cancelada: &nadie_cancela,
+            mirar_cada: std::time::Duration::from_millis(
+                crate::config::MIRAR_CANCELACION_POR_DEFECTO_MS,
+            ),
+        }
+    }
+}
+
 /// Cualquier cosa capaz de responder a una conversación.
 pub trait Motor {
     fn responder(&mut self, conversacion: &[Mensaje]) -> Resultado<Respuesta>;
+
+    /// Como `responder`, pero cortando la respuesta en curso si `vigilancia` dice que cancelaron
+    /// el encargo: entonces devuelve `Error::MotorCancelado`. Por defecto no corta, y la
+    /// cancelación solo se ve entre una llamada y la siguiente.
+    fn responder_vigilando(
+        &mut self,
+        conversacion: &[Mensaje],
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Respuesta> {
+        let _ = vigilancia;
+        self.responder(conversacion)
+    }
 
     /// Comprueba la salud del motor de inferencia sin lanzar una inferencia completa.
     ///

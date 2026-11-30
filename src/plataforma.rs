@@ -31,6 +31,10 @@ pub const NOMBRE_DEL_VIGILANTE: &str = "gestor-vigilante.exe";
 #[cfg(not(windows))]
 pub const NOMBRE_DEL_VIGILANTE: &str = "gestor-vigilante";
 
+/// La extensión de los ejecutables en este sistema, con su punto (`.exe` en Windows), o vacía si
+/// no llevan. Sale de la biblioteca estándar (`std::env::consts::EXE_SUFFIX`).
+pub const EXTENSION_DE_LOS_EJECUTABLES: &str = std::env::consts::EXE_SUFFIX;
+
 /// Una ruta de ejemplo con la forma que tienen las rutas en este sistema.
 ///
 /// Sale en los mensajes que enseñan a usar «--ruta». Un ejemplo con letra de unidad en Linux, o

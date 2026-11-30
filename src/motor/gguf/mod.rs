@@ -15,6 +15,8 @@
 mod lector;
 mod mensajes;
 pub(super) mod tensores;
+#[cfg(test)]
+pub(crate) use tensores::pruebas_apoyo;
 
 use crate::error::{Error, Resultado};
 use lector::{LectorAcotado, TipoValor, ValorLeido};

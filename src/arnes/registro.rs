@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use crate::error::Resultado;
-use crate::motor::{proceso::EstadoServidor, Consumo, Mensaje, Motor, Papel, Respuesta};
+use crate::motor::{
+    proceso::EstadoServidor, Consumo, Mensaje, Motor, Papel, Respuesta, Vigilancia,
+};
 use crate::terminal::Terminal;
 
 /// Un motor que deja por escrito cada vuelta de la conversación antes de devolverla.
@@ -58,7 +60,15 @@ impl<'a> MotorRegistrado<'a> {
 
 impl Motor for MotorRegistrado<'_> {
     fn responder(&mut self, conversacion: &[Mensaje]) -> Resultado<Respuesta> {
-        let respuesta = self.interno.responder(conversacion);
+        self.responder_vigilando(conversacion, &Vigilancia::ninguna())
+    }
+
+    fn responder_vigilando(
+        &mut self,
+        conversacion: &[Mensaje],
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Respuesta> {
+        let respuesta = self.interno.responder_vigilando(conversacion, vigilancia);
         self.vuelta += 1;
         let lineas = lineas_de_la_vuelta(self.vuelta, conversacion, self.escritos, &respuesta);
         self.anotar(&lineas);

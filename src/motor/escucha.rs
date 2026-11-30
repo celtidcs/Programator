@@ -1,0 +1,291 @@
+//! La espera de la respuesta del motor, que se puede cortar a mitad.
+//!
+//! Un hilo aparte lee la conexión línea a línea y manda cada una por un canal
+//! ([`leer_en_otro_hilo`]). Quien espera ([`escuchar`]) no se bloquea en la lectura: espera en el
+//! canal con un tope y, en cada vuelta, llegue o no una línea, mira si han cancelado el encargo y
+//! si se han pasado los plazos. Así se corta también mientras el motor procesa el contexto, cuando
+//! todavía no manda nada.
+
+use std::io::{BufRead, BufReader, Read};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use super::flujo::{Paso, Reconstruccion};
+
+/// Lo que manda el hilo lector.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Trozo {
+    Linea(String),
+    /// La conexión se cerró: no hay más.
+    Fin,
+    /// La lectura falló.
+    Fallo(String),
+}
+
+/// Los plazos de la espera.
+#[derive(Debug, Clone, Copy)]
+pub struct Plazos {
+    /// Cuánto puede pasar sin que llegue nada (`[motor] tiempo_lectura_segundos`).
+    pub silencio: Duration,
+    /// Cuánto puede durar la respuesta entera (`[motor] tiempo_total_respuesta_segundos`).
+    pub total: Duration,
+    /// Cada cuánto se mira si han cancelado el encargo (`[ciclo] mirar_cancelacion_cada_ms`).
+    pub mirar_cada: Duration,
+}
+
+/// Por qué se dejó de esperar sin una respuesta completa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Corte {
+    /// Cancelaron el encargo; lleva quién.
+    Cancelada(String),
+    /// Pasó `silencio` sin que llegara nada.
+    Silencio,
+    /// La respuesta no terminó en `total`.
+    Total,
+    /// La lectura o la respuesta fallaron; lleva el motivo.
+    Fallo(String),
+}
+
+/// La espera mínima en el canal, para que un `mirar_cada` de cero no deje un bucle que no duerme.
+const ESPERA_MINIMA: Duration = Duration::from_millis(1);
+
+/// Lee `fuente` en un hilo propio y manda cada línea por el canal que devuelve. El hilo termina
+/// al acabarse la fuente, al fallar la lectura o en cuanto nadie escucha el canal.
+pub fn leer_en_otro_hilo(fuente: impl Read + Send + 'static) -> Receiver<Trozo> {
+    let (envio, recepcion) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lector = BufReader::new(fuente);
+        loop {
+            let mut linea = Vec::new();
+            let trozo = match lector.read_until(b'\n', &mut linea) {
+                Ok(0) => Trozo::Fin,
+                Ok(_) => Trozo::Linea(String::from_utf8_lossy(&linea).into_owned()),
+                Err(causa) => Trozo::Fallo(causa.to_string()),
+            };
+            let seguir = matches!(trozo, Trozo::Linea(_));
+            if envio.send(trozo).is_err() || !seguir {
+                break;
+            }
+        }
+    });
+    recepcion
+}
+
+/// Espera la respuesta entera en `lineas`, salvo que `cancelada` diga quién canceló o se pase un
+/// plazo. La cancelación se mira al empezar y luego cada `plazos.mirar_cada`, no con cada línea:
+/// en producción mirarla es leer un buzón.
+pub fn escuchar(
+    lineas: &Receiver<Trozo>,
+    mut reconstruccion: Reconstruccion,
+    plazos: &Plazos,
+    cancelada: &dyn Fn() -> Option<String>,
+) -> Result<Reconstruccion, Corte> {
+    let inicio = Instant::now();
+    let mut ultima_linea = inicio;
+    let mut ultima_mirada: Option<Instant> = None;
+    loop {
+        let ahora = Instant::now();
+        if ultima_mirada.is_none_or(|m| ahora.duration_since(m) >= plazos.mirar_cada) {
+            ultima_mirada = Some(ahora);
+            if let Some(quien) = cancelada() {
+                return Err(Corte::Cancelada(quien));
+            }
+        }
+        let quedan = |plazo: Duration, desde: Instant| plazo.saturating_sub(ahora - desde);
+        let total = quedan(plazos.total, inicio);
+        let silencio = quedan(plazos.silencio, ultima_linea);
+        if total.is_zero() {
+            return Err(Corte::Total);
+        }
+        if silencio.is_zero() {
+            return Err(Corte::Silencio);
+        }
+        let mirada = ultima_mirada.map_or(Duration::ZERO, |m| quedan(plazos.mirar_cada, m));
+        let espera = mirada.min(total).min(silencio).max(ESPERA_MINIMA);
+        match lineas.recv_timeout(espera) {
+            Ok(Trozo::Linea(linea)) => {
+                ultima_linea = Instant::now();
+                match reconstruccion.anadir_linea(&linea) {
+                    Paso::Sigue => {}
+                    Paso::Terminada => return Ok(reconstruccion),
+                    Paso::Fallida(motivo) => return Err(Corte::Fallo(motivo)),
+                }
+            }
+            Ok(Trozo::Fin) => return Ok(reconstruccion),
+            Ok(Trozo::Fallo(motivo)) => return Err(Corte::Fallo(motivo)),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Corte::Fallo(super::mensajes::lector_perdido()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::motor::flujo::Forma;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::Sender;
+    use std::sync::Arc;
+
+    const TROZO: &str = r#"data: {"choices":[{"finish_reason":null,"delta":{"content":"a"}}]}"#;
+    const FINAL: &str = r#"data: {"choices":[{"finish_reason":"stop","delta":{}}]}"#;
+
+    fn plazos(silencio_ms: u64, total_ms: u64, mirar_ms: u64) -> Plazos {
+        Plazos {
+            silencio: Duration::from_millis(silencio_ms),
+            total: Duration::from_millis(total_ms),
+            mirar_cada: Duration::from_millis(mirar_ms),
+        }
+    }
+
+    /// Cuántos trozos manda como mucho el motor de mentira: con un plazo roto, la prueba falla al
+    /// acabarse en vez de quedarse colgada.
+    const TROZOS_DEL_MOTOR_LENTO: u32 = 100;
+
+    /// Un motor de mentira: manda `TROZO` cada `cada` hasta que nadie escucha o hasta
+    /// `TROZOS_DEL_MOTOR_LENTO`, y entonces cierra con un fallo.
+    fn motor_lento(cada: Duration) -> Receiver<Trozo> {
+        let (envio, recepcion): (Sender<Trozo>, _) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..TROZOS_DEL_MOTOR_LENTO {
+                std::thread::sleep(cada);
+                if envio.send(Trozo::Linea(TROZO.into())).is_err() {
+                    return;
+                }
+            }
+            let _ = envio.send(Trozo::Fallo("el motor de mentira se cansó".into()));
+        });
+        recepcion
+    }
+
+    /// Una cancelación que llega a los `tras` de empezar.
+    fn cancelacion_a_los(tras: Duration) -> impl Fn() -> Option<String> {
+        let pedida = Arc::new(AtomicBool::new(false));
+        let marca = pedida.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(tras);
+            marca.store(true, Ordering::SeqCst);
+        });
+        move || {
+            pedida
+                .load(Ordering::SeqCst)
+                .then(|| "Claude 1".to_string())
+        }
+    }
+
+    #[test]
+    fn c1_una_cancelacion_a_mitad_corta_en_menos_de_una_mirada_y_un_trozo() {
+        let trozo = Duration::from_millis(100);
+        let mirar = Duration::from_millis(50);
+        let cancelada = cancelacion_a_los(Duration::from_millis(250));
+        let lineas = motor_lento(trozo);
+        let inicio = Instant::now();
+
+        let corte = escuchar(
+            &lineas,
+            Reconstruccion::nueva(Forma::Flujo),
+            &plazos(10_000, 10_000, 50),
+            &cancelada,
+        )
+        .unwrap_err();
+
+        assert_eq!(corte, Corte::Cancelada("Claude 1".into()));
+        let tardanza = inicio.elapsed() - Duration::from_millis(250);
+        assert!(tardanza < mirar + trozo, "tardó {tardanza:?} de más");
+    }
+
+    #[test]
+    fn c5_se_cancela_aunque_el_motor_no_haya_mandado_nada_todavia() {
+        let (_envio, lineas) = mpsc::channel::<Trozo>();
+        let cancelada = cancelacion_a_los(Duration::from_millis(100));
+        let inicio = Instant::now();
+
+        let corte = escuchar(
+            &lineas,
+            Reconstruccion::nueva(Forma::Flujo),
+            &plazos(10_000, 10_000, 50),
+            &cancelada,
+        )
+        .unwrap_err();
+
+        assert_eq!(corte, Corte::Cancelada("Claude 1".into()));
+        let tardanza = inicio.elapsed() - Duration::from_millis(100);
+        assert!(
+            tardanza < Duration::from_millis(50 + 100),
+            "tardó {tardanza:?} de más"
+        );
+    }
+
+    #[test]
+    fn una_cancelacion_previa_corta_antes_de_leer_nada() {
+        let (envio, lineas) = mpsc::channel();
+        envio.send(Trozo::Linea(FINAL.into())).unwrap();
+        let corte = escuchar(
+            &lineas,
+            Reconstruccion::nueva(Forma::Flujo),
+            &plazos(10_000, 10_000, 50),
+            &|| Some("quien lo encargó".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(corte, Corte::Cancelada("quien lo encargó".into()));
+    }
+
+    #[test]
+    fn c3_el_silencio_corta_aunque_quede_plazo_total() {
+        let (_envio, lineas) = mpsc::channel::<Trozo>();
+        let corte = escuchar(
+            &lineas,
+            Reconstruccion::nueva(Forma::Flujo),
+            &plazos(100, 10_000, 50),
+            &|| None,
+        )
+        .unwrap_err();
+        assert_eq!(corte, Corte::Silencio);
+    }
+
+    #[test]
+    fn c3_el_plazo_total_corta_aunque_lleguen_trozos() {
+        let lineas = motor_lento(Duration::from_millis(30));
+        let inicio = Instant::now();
+        let corte = escuchar(
+            &lineas,
+            Reconstruccion::nueva(Forma::Flujo),
+            &plazos(100, 300, 50),
+            &|| None,
+        )
+        .unwrap_err();
+        assert_eq!(corte, Corte::Total);
+        assert!(inicio.elapsed() >= Duration::from_millis(300));
+    }
+
+    #[test]
+    fn c2_sin_cancelacion_llega_la_respuesta_entera() {
+        let fuente = format!("{TROZO}\n\n{TROZO}\n\n{FINAL}\n\ndata: [DONE]\n\n");
+        let lineas = leer_en_otro_hilo(std::io::Cursor::new(fuente.into_bytes()));
+        let reconstruccion = escuchar(
+            &lineas,
+            Reconstruccion::nueva(Forma::Flujo),
+            &plazos(10_000, 10_000, 50),
+            &|| None,
+        )
+        .unwrap();
+        let json = reconstruccion.respuesta().unwrap();
+        assert_eq!(json["choices"][0]["message"]["content"], "aa");
+    }
+
+    #[test]
+    fn el_hilo_lector_avisa_del_fin_y_de_los_fallos() {
+        struct Rota;
+        impl Read for Rota {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("conexión rota"))
+            }
+        }
+        let vacia = leer_en_otro_hilo(std::io::Cursor::new(Vec::new()));
+        assert_eq!(vacia.recv().unwrap(), Trozo::Fin);
+        let rota = leer_en_otro_hilo(Rota);
+        assert!(matches!(rota.recv().unwrap(), Trozo::Fallo(m) if m.contains("rota")));
+    }
+}

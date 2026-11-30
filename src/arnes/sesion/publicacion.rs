@@ -135,8 +135,8 @@ pub(super) fn aviso_cancelado_en_curso(a_peticion_de: &str, propuestas: &[String
         format!("Lo que ya había dejado sigue en disco, como propuestas de este encargo: {lista}.")
     };
     format!(
-        "Cancelado a petición de {a_peticion_de} mientras se atendía: se cortó antes de la \
-         siguiente llamada al modelo. {dejado}"
+        "Cancelado a petición de {a_peticion_de} mientras se atendía: se cortó en cuanto se vio \
+         la cancelación, también la respuesta que el modelo estuviera escribiendo. {dejado}"
     )
 }
 

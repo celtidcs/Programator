@@ -264,7 +264,7 @@ mod pruebas {
     use crate::registro::modelo::{
         CodigoPuntuadoCon, EntradaDeModelo, NotaDeClase, NotasDeFamilia, Origen,
     };
-    use crate::revision::catalogo::{Busqueda, FicheroDelRepositorio, Repositorio, Respuesta};
+    use crate::revision::catalogo::{FicheroDelRepositorio, Pagina, Respuesta};
     use crate::revision::descarga::Fuente;
     use crate::revision::pruebas_comunes::{
         sobra_espacio, FuenteFija, CONTENIDO_DE_LA_FUENTE_FIJA as CONTENIDO,
@@ -286,8 +286,14 @@ mod pruebas {
     }
 
     impl CatalogoDeModelos for CatalogoDeDetalles {
-        fn buscar(&self, _: &Busqueda) -> Resultado<Respuesta<Vec<Repositorio>>> {
-            Err(Error::Revision("la reposición no busca".into()))
+        fn listar(&self, _: &str) -> Resultado<Pagina> {
+            Err(Error::Revision("la reposición no lista".into()))
+        }
+
+        fn fichero_de_texto(&self, _: &str) -> Resultado<Option<String>> {
+            Err(Error::Revision(
+                "la reposición no pide ficheros de texto".into(),
+            ))
         }
 
         fn detalle(&self, repositorio: &str) -> Resultado<Respuesta<DetalleDeRepositorio>> {

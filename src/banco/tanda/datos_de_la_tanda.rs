@@ -26,12 +26,12 @@ pub(super) struct Medido<'a> {
 /// La carpeta de una tanda nueva: en la de resultados del banco, con la fecha delante del modelo.
 pub(super) fn carpeta_de_la_tanda(
     carpeta_banco: &Path,
-    ahora: &chrono::DateTime<chrono::Local>,
+    ahora: &crate::calendario::FechaHoraLocal,
     nombre_modelo: &str,
 ) -> PathBuf {
     carpeta_banco.join(CARPETA_DE_RESULTADOS).join(format!(
         "{}-{nombre_modelo}",
-        ahora.format(FORMATO_DE_LA_CARPETA_DE_LA_TANDA)
+        ahora.strftime(FORMATO_DE_LA_CARPETA_DE_LA_TANDA)
     ))
 }
 
@@ -39,7 +39,7 @@ pub(super) fn carpeta_de_la_tanda(
 pub(super) fn datos_de_la_tanda(
     medido: Medido,
     version: &str,
-    ahora: &chrono::DateTime<chrono::Local>,
+    ahora: &crate::calendario::FechaHoraLocal,
     banco: &ConfigBanco,
     lugar: &LugarElegido,
     config: &Config,
@@ -51,7 +51,7 @@ pub(super) fn datos_de_la_tanda(
         compilacion_motor: medido.compilacion_motor,
         version_programator: version.to_string(),
         fecha: ahora
-            .format(crate::protocolo::canal::FORMATO_DE_LA_MARCA_DE_TIEMPO)
+            .strftime(crate::protocolo::canal::FORMATO_DE_LA_MARCA_DE_TIEMPO)
             .to_string(),
         semillas: banco.semillas.clone(),
         temperatura: decimal_de_la_configuracion(banco.temperatura),
@@ -94,7 +94,6 @@ fn ajustes_del_motor(config: &Config) -> AjustesDelMotor {
 #[cfg(test)]
 mod pruebas {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn la_temperatura_de_la_configuracion_se_guarda_como_se_escribio() {
@@ -103,9 +102,9 @@ mod pruebas {
 
     #[test]
     fn la_carpeta_de_la_tanda_va_en_resultados_con_la_fecha_delante_del_modelo() {
-        let ahora = chrono::Local
-            .with_ymd_and_hms(2026, 11, 23, 9, 5, 0)
-            .unwrap();
+        let ahora = crate::calendario::en_la_zona_del_sistema(
+            crate::calendario::dia(2026, 11, 23).at(9, 5, 0, 0),
+        );
 
         let carpeta = carpeta_de_la_tanda(Path::new("banco"), &ahora, "Devstral");
 

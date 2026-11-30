@@ -1,10 +1,12 @@
 //! Si alguien ha cancelado el encargo que se está atendiendo.
 //!
-//! El ciclo es de un solo hilo y una llamada al motor puede durar minutos: no se puede cortar a
-//! mitad de una. Lo que sí se puede es preguntar antes de cada llamada, en el mismo punto que el
-//! plazo ([`super::Plazo`]). Quien atiende el encargo pone aquí la comprobación (en producción,
-//! releer el buzón de quien lo encargó); el ciclo solo pregunta. Es una función, y no la lectura
-//! del canal directamente, para que las pruebas digan cuándo llega la cancelación.
+//! Una llamada al motor puede durar minutos, así que se pregunta en dos sitios: antes de cada
+//! llamada, en el mismo punto que el plazo ([`super::Plazo`]), y durante ella. Durante la llamada
+//! pregunta el motor, cada `[ciclo] mirar_cancelacion_cada_ms`, por la vigilancia que le pasa el
+//! ciclo (`motor::Vigilancia`); si alguien canceló, corta la respuesta en curso
+//! (`motor::escucha`). Quien atiende el encargo pone aquí la comprobación (en producción, releer
+//! el buzón de quien lo encargó); el ciclo y el motor solo preguntan. Es una función, y no la
+//! lectura del canal directamente, para que las pruebas digan cuándo llega la cancelación.
 
 use std::sync::Arc;
 

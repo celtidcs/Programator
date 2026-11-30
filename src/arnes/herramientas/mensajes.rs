@@ -7,6 +7,7 @@
 
 use crate::arnes::ficha::Ficha;
 use crate::concordancia::cantidad;
+use crate::protocolo::carpetas::FICHERO_DE_ESTADO;
 
 /// Lo que se contesta a una solicitud que el repertorio no reconoce.
 pub(super) const SOLICITUD_NO_RECONOCIDA: &str = "solicitud no reconocida";
@@ -14,9 +15,11 @@ pub(super) const SOLICITUD_NO_RECONOCIDA: &str = "solicitud no reconocida";
 /// Lo que se contesta cuando `publicar` queda anotado para el cierre del ciclo.
 pub(super) const PUBLICACION_ANOTADA: &str = "anotado; el arnés lo publicará al cerrar el ciclo";
 
-/// Lo que se contesta cuando la reserva queda anotada.
-pub(super) const RESERVA_ANOTADA: &str =
-    "reserva anotada en estado.md; se quita sola al cerrar el encargo";
+/// Lo que se contesta cuando la reserva queda anotada, con el nombre del fichero de hechos del
+/// canal donde queda.
+pub(super) fn reserva_anotada() -> String {
+    format!("reserva anotada en {FICHERO_DE_ESTADO}; se quita sola al cerrar el encargo")
+}
 
 /// Un verbo que no está en el repertorio, con la lista de los que sí.
 pub(super) fn fuera_del_repertorio(nombre: &str, reconocidos: &[&str]) -> String {
@@ -173,6 +176,16 @@ pub(super) fn linea_sin_verificar(citada: usize) -> String {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    /// La respuesta a una reserva nombra el fichero de hechos del canal donde queda, el mismo que
+    /// escribe `Canal`, y dice que se quita sola.
+    #[test]
+    fn la_reserva_anotada_nombra_el_fichero_de_estado_del_canal() {
+        assert_eq!(
+            reserva_anotada(),
+            "reserva anotada en estado.md; se quita sola al cerrar el encargo"
+        );
+    }
 
     /// La línea de una denegación lleva solo la primera línea no vacía del motivo: el resto lo
     /// recibe el modelo, no el canal.

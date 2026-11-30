@@ -18,10 +18,15 @@ pub(super) fn registrar_latido_fin_vuelta(
     modelo_cargado: Option<String>,
 ) {
     let latido = match estado {
-        EstadoFinVuelta::Reposo => Latido::en_reposo(chrono::Local::now(), intervalo_segundos),
-        EstadoFinVuelta::Error(detalle) => {
-            Latido::en_error(chrono::Local::now(), intervalo_segundos, None, detalle)
+        EstadoFinVuelta::Reposo => {
+            Latido::en_reposo(programator::calendario::ahora_local(), intervalo_segundos)
         }
+        EstadoFinVuelta::Error(detalle) => Latido::en_error(
+            programator::calendario::ahora_local(),
+            intervalo_segundos,
+            None,
+            detalle,
+        ),
     };
     latido
         .con_modelo_cargado(modelo_cargado)

@@ -1,6 +1,6 @@
 # Guía de uso de aviso-version-github para agentes
 
-Referencia de la API para el agente que integra esta biblioteca en un programa en Rust o mantiene esa integración. Describe la versión 0.2.3. **Cómo** se conecta en un programa lo fija `norma-de-integracion.md`, que es obligatoria; el punto de entrada de toda la documentación es `indice.md`. La referencia completa de cada función está en los comentarios de documentación del código (`cargo doc --no-deps --open`).
+Referencia de la API para el agente que integra esta biblioteca en un programa en Rust o mantiene esa integración. Describe la versión 0.3.0. **Cómo** se conecta en un programa lo fija `norma-de-integracion.md`, que es obligatoria; el punto de entrada de toda la documentación es `indice.md`. La referencia completa de cada función está en los comentarios de documentación del código (`cargo doc --no-deps --open`).
 
 ## 1. Qué hace y qué no
 
@@ -90,19 +90,59 @@ Ejemplo de preferencias en JSON:
 
 ## 6. Identificar al programa en la cabecera User-Agent
 
-GitHub pide que la cabecera User-Agent identifique a la aplicación. Por defecto la biblioteca envía `aviso-version-github/0.2.3`. Para presentar también al programa:
+GitHub pide que la cabecera User-Agent identifique a la aplicación. Por defecto la biblioteca envía `aviso-version-github/0.3.0`. Para presentar también al programa:
 
 ```rust
 use aviso_version_github::{ConsultaHttps, ProgramaQueConsulta};
 
 let programa = ProgramaQueConsulta::nuevo("mi-programa", env!("CARGO_PKG_VERSION"))?;
 let consulta = ConsultaHttps::para_programa(&origen, proxy_del_sistema(), &programa);
-// Cabecera: mi-programa/1.2.0 aviso-version-github/0.2.3
+// Cabecera: mi-programa/1.2.0 aviso-version-github/0.3.0
 ```
 
 - Nombre: de 1 a 64 caracteres. El primero es letra o cifra ASCII y el resto letras, cifras, `.`, `-` o `_`. Si no cumple, devuelve `Err(IdentificacionNoValida)`.
 - Versión: `X.Y.Z`, con `v` opcional. Si no cumple, devuelve `Err(EtiquetaNoValida)`.
 - Usa un nombre fijo del programa. No metas en él datos del usuario ni del equipo.
+
+### Saber la cabecera sin red (desde la 0.3.0)
+
+Por qué existe:
+- Hasta la 0.2.4 la cabecera solo vivía dentro del cliente `ureq` de `ConsultaHttps`. La única función que la leía (`configuracion_de`) es `pub(crate)`, para las pruebas de la biblioteca.
+- Un programa no podía probar sin red que se presenta con su nombre. Si su `consulta_real` caía en `ConsultaHttps::nueva` (por ejemplo, por un `NOMBRE_DEL_PROGRAMA` no válido), seguía funcionando y ninguna prueba lo veía.
+- Además, `nueva` y `para_programa` componían la cabecera cada una por su lado. Ahora hay un solo sitio.
+
+`cabecera_de_usuario_para(programa: Option<&ProgramaQueConsulta>) -> String`:
+- Función libre, reexportada en la raíz: `aviso_version_github::cabecera_de_usuario_para`.
+- Con `None`: la cabecera de `ConsultaHttps::nueva`, `aviso-version-github/<versión de la biblioteca>`.
+- Con `Some(&programa)`: la de `ConsultaHttps::para_programa`, `<nombre>/<versión> aviso-version-github/<versión de la biblioteca>`. La versión del programa sale sin `v`: `ProgramaQueConsulta::nuevo("mi-programa", "v1.2.0")` da `mi-programa/1.2.0`.
+- `ConsultaHttps::nueva` y `ConsultaHttps::para_programa` llaman a esta función para componer su cabecera. Por eso no pueden enviar otra.
+- No prepara ninguna consulta, no lee el proxy y no sale a la red.
+
+`ConsultaDeVersion::cabecera_de_usuario(&self) -> Option<String>`:
+- Método nuevo del rasgo, con implementación por defecto que devuelve `None`.
+- `ConsultaHttps` lo implementa: devuelve `Some` con la cabecera que lleva configurada su cliente, la que compuso `nueva` o `para_programa`.
+- Una consulta falsa no tiene que implementarlo: compila igual que con la 0.2 y da `None`.
+- El rasgo sigue admitiendo `dyn`: funciona sobre el `Box<dyn ConsultaDeVersion>` que devuelve `consulta_real` de la referencia.
+- No sale a la red.
+
+Ejemplo, en una prueba del programa:
+
+```rust
+use aviso_version_github::{cabecera_de_usuario_para, ProgramaQueConsulta};
+
+let programa = ProgramaQueConsulta::nuevo(NOMBRE_DEL_PROGRAMA, env!("CARGO_PKG_VERSION"))?;
+let esperada = cabecera_de_usuario_para(Some(&programa));
+assert_eq!(consulta_real(&origen).cabecera_de_usuario(), Some(esperada));
+```
+
+- Compara siempre con lo que da `cabecera_de_usuario_para`, no con un texto escrito a mano: la cabecera termina en la versión de la biblioteca, que cambia con cada copia nueva.
+- Preparar `consulta_real` no conecta: solo lee el proxy del sistema.
+
+Qué ganan los programas que ya usan la 0.2: nada es obligatorio. Si adoptan lo nuevo, una prueba de su módulo `aviso_de_version` vigila que la consulta real se presenta con su nombre (apartado 10 y norma N10).
+
+Pruebas de la biblioteca que lo vigilan (`src/pruebas.rs`):
+- `la_cabecera_de_usuario_se_conoce_sin_red`: la función da la misma cabecera que lleva `ConsultaHttps`, con y sin programa, también a través de `Box<dyn ConsultaDeVersion>`; una consulta falsa da `None`.
+- `la_consulta_https_se_prepara_desde_el_origen_validado`: la cabecera, el tiempo de espera y el límite de la consulta HTTPS. Desde la 0.3.0 lee la cabecera con el método `cabecera_de_usuario`.
 
 ## 7. Solo saber cuál es la última versión
 
@@ -159,9 +199,25 @@ impl ConsultaDeVersion for ConsultaFalsa {
 ```
 
 - El rasgo exige `Send`.
+- La consulta falsa no necesita implementar `cabecera_de_usuario`: la implementación por defecto da `None`.
+- Para vigilar la cabecera de la consulta real sin red (desde la 0.3.0), compara `consulta_real(&origen).cabecera_de_usuario()` con `Some(cabecera_de_usuario_para(Some(&programa)))`, con `programa` construido con `NOMBRE_DEL_PROGRAMA` y `env!("CARGO_PKG_VERSION")` (ejemplo en el apartado 6). Preparar la consulta no conecta; solo lee el proxy del sistema. Si da `Some(cabecera_de_usuario_para(None))`, la consulta real ha caído en `ConsultaHttps::nueva`.
 - Las funciones puras `interpretar_respuesta`, `decidir_aviso` y `VersionSemantica::desde_etiqueta` se pueden probar sin consulta.
 
-## 11. Pasar de la 0.1.0 a la 0.2.0
+## 11. Pasar de una versión a otra
+
+De la 0.2.x a la 0.3.0 no hay nada que adaptar: ninguna firma anterior cambia y la cabecera que se envía es la misma.
+
+Novedades (apartado 6):
+- `cabecera_de_usuario_para(programa: Option<&ProgramaQueConsulta>) -> String`, función nueva.
+- `ConsultaDeVersion::cabecera_de_usuario(&self) -> Option<String>`, método nuevo del rasgo con implementación por defecto (`None`).
+- `ConsultaHttps::nueva` y `ConsultaHttps::para_programa` componen su cabecera con `cabecera_de_usuario_para`. El texto enviado no cambia.
+
+Qué pasa con el código de la 0.2:
+- Las consultas falsas de los programas siguen compilando sin cambios.
+- Solo fallaría la compilación si el programa tuviera otro rasgo propio, en uso a la vez, con un método `cabecera_de_usuario` para el mismo tipo: el compilador avisa de que hay varios métodos aplicables. Se resuelve con la llamada completa, `ConsultaDeVersion::cabecera_de_usuario(&consulta)`, o renombrando el método propio.
+Qué gana el programa si adopta lo nuevo: una prueba sin red de que su `consulta_real` se presenta con `NOMBRE_DEL_PROGRAMA` (apartado 10). Es opcional (norma N10).
+
+De la 0.1.0 a la 0.2.0:
 
 La 0.2.0 rompe la compatibilidad en dos puntos:
 1. `ConsultaHttps::nueva` recibe `&OrigenDeLasVersiones` en vez de `&AjustesDeVersionNueva`. Cambia `ConsultaHttps::nueva(&ajustes, proxy)` por `ConsultaHttps::nueva(&origen, proxy)`, con el origen que ya obtenías con `desde_ajustes`.

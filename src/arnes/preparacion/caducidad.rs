@@ -3,8 +3,8 @@
 //! `[preparacion] dias_de_vida`. Cada copia lleva una marca con la propuesta y la fecha.
 
 use crate::arnes::entregas::{EstadoDeLaPropuesta, RegistroDeEntregas};
+use crate::calendario::FechaHora;
 use crate::error::{Error, Resultado};
-use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -26,20 +26,18 @@ pub struct Marca {
 pub fn sobra(
     marca: Option<&Marca>,
     registro: &RegistroDeEntregas,
-    ahora: NaiveDateTime,
+    ahora: FechaHora,
     dias_de_vida: u64,
 ) -> bool {
     let Some(marca) = marca else {
         return true;
     };
-    let Ok(creada) = NaiveDateTime::parse_from_str(&marca.creada, FORMATO_DE_LA_FECHA) else {
+    let Ok(creada) = crate::calendario::leer(&marca.creada, FORMATO_DE_LA_FECHA) else {
         return true;
     };
-    let vida = i64::try_from(dias_de_vida)
-        .ok()
-        .and_then(chrono::Duration::try_days)
-        .unwrap_or(chrono::Duration::MAX);
-    if ahora.signed_duration_since(creada) >= vida {
+    let vida =
+        i64::try_from(dias_de_vida).map_or(crate::calendario::Lapso::MAX, crate::calendario::dias);
+    if ahora.duration_since(creada) >= vida {
         return true;
     }
     registro
@@ -66,7 +64,7 @@ pub fn marcar(carpeta: &Path, marca: &Marca) -> Resultado<()> {
 pub fn limpiar(
     carpeta_de_las_copias: &Path,
     registro: &RegistroDeEntregas,
-    ahora: NaiveDateTime,
+    ahora: FechaHora,
     dias_de_vida: u64,
 ) -> Resultado<Vec<String>> {
     if !carpeta_de_las_copias.is_dir() {
@@ -103,8 +101,8 @@ mod pruebas {
         huella, EntradaDeEntrega, VeredictoDeLaEntrega, LO_DIO_PROGRAMATOR,
     };
 
-    fn hora(texto: &str) -> NaiveDateTime {
-        NaiveDateTime::parse_from_str(texto, FORMATO_DE_LA_FECHA).unwrap()
+    fn hora(texto: &str) -> FechaHora {
+        crate::calendario::leer(texto, FORMATO_DE_LA_FECHA).unwrap()
     }
 
     fn marca(propuesta: &str) -> Marca {

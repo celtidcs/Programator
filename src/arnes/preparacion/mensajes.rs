@@ -127,6 +127,7 @@ fn linea_de_la_orden(resultado: &ResultadoDeOrden) -> String {
         Desenlace::Fallo(Some(codigo)) => format!("falló (código {codigo})"),
         Desenlace::Fallo(None) => "falló (la cortó una señal)".to_string(),
         Desenlace::Agotada => "se cortó al pasar de su tiempo máximo".to_string(),
+        Desenlace::Cortada(motivo) => format!("se cortó: {motivo}"),
         Desenlace::NoSeLanzo(motivo) => format!("no se pudo lanzar: {motivo}"),
     };
     let mut linea = format!("- {como}, {clase}: {orden}");

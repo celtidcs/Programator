@@ -5,7 +5,7 @@
 //! modelo— con cuatro literales y sin tocar el hardware.
 
 use crate::carpeta::Memoria;
-use crate::motor::hardware::Gpu;
+use crate::motor::hardware::{Gpu, Ram};
 use crate::motor::proceso::MotorInstalado;
 use std::path::{Path, PathBuf};
 
@@ -36,6 +36,11 @@ pub struct DatosDeArranque<'a> {
     /// carpeta puede no conocerse todavía.
     pub carpeta: Option<&'a Path>,
     pub gpu: Option<&'a Gpu>,
+    /// La RAM medida, o `None` si no se pudo medir.
+    pub ram: Option<Ram>,
+    /// El tope de RAM que vale, en bytes, ya recortado (`motor::topes::tope_de_ram`); `None` sin
+    /// tope.
+    pub tope_ram: Option<u64>,
     pub motor: &'a MotorInstalado,
     /// La cadena tal cual viene de `config.motor.binario` (relativa, tal como está en el TOML),
     /// para decir junto a qué CUDA se encontró o no se encontró, cuando hay más de un
@@ -68,6 +73,7 @@ pub fn componer_informe(datos: &DatosDeArranque) -> String {
         datos.version
     ));
     lineas.push(fila("GPU:", &describir_gpu(datos.gpu)));
+    lineas.push(fila("RAM:", &describir_ram(datos.ram, datos.tope_ram)));
     lineas.push(fila(
         "Motor:",
         &describir_motor(datos.motor, datos.ruta_motor),
@@ -155,6 +161,21 @@ fn describir_gpu(gpu: Option<&Gpu>) -> String {
     }
 }
 
+fn describir_ram(ram: Option<Ram>, tope: Option<u64>) -> String {
+    let medida = match ram {
+        Some(r) => format!(
+            "{} disponibles de {}",
+            en_gib(r.disponible),
+            en_gib(r.total)
+        ),
+        None => "no se ha podido medir".to_string(),
+    };
+    match tope {
+        Some(t) => format!("{medida} · tope para el modelo: {}", en_gib(t)),
+        None => format!("{medida} · sin tope para el modelo"),
+    }
+}
+
 fn describir_motor(motor: &MotorInstalado, ruta_motor: Option<&str>) -> String {
     match motor {
         // Sin la extension a proposito: el nombre real del fichero ya va detrás, en la ruta que
@@ -206,7 +227,7 @@ pub(crate) use crate::unidades::en_gib;
 #[cfg(test)]
 mod pruebas {
     use super::*;
-    use crate::motor::hardware::Gpu;
+    use crate::motor::hardware::{Gpu, Ram};
 
     #[test]
     fn la_linea_de_encaje_no_repite_las_capas_que_el_aviso_ya_nombra() {
@@ -234,6 +255,8 @@ mod pruebas {
             version: "0.5.0",
             carpeta: Some(Path::new("O:/proyecto/prueba1")),
             gpu: None,
+            ram: None,
+            tope_ram: None,
             motor: &MotorInstalado::ListoConCuda,
             ruta_motor: None,
             modelo: ResumenModelo::NoDeclarado,
@@ -311,6 +334,32 @@ mod pruebas {
         assert!(
             !texto.contains("última carpeta guardada"),
             "el informe no ofrece la carpeta guardada si preguntar_siempre está activo:\n{texto}"
+        );
+    }
+
+    #[test]
+    fn a3_la_fila_de_la_ram_dice_lo_disponible_el_total_y_el_tope() {
+        let gib = 1024 * 1024 * 1024;
+        let sin_tope = componer_informe(&DatosDeArranque {
+            ram: Some(Ram {
+                total: 32 * gib,
+                disponible: 20 * gib,
+            }),
+            ..datos_completos()
+        });
+        assert!(
+            sin_tope.contains("RAM:") && sin_tope.contains("20,0 GiB disponibles de 32,0 GiB"),
+            "{sin_tope}"
+        );
+        assert!(sin_tope.contains("sin tope"), "{sin_tope}");
+        let con_tope = componer_informe(&DatosDeArranque {
+            tope_ram: Some(8 * gib),
+            ..datos_completos()
+        });
+        assert!(
+            con_tope.contains("no se ha podido medir")
+                && con_tope.contains("tope para el modelo: 8,0 GiB"),
+            "{con_tope}"
         );
     }
 

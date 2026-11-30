@@ -1,14 +1,16 @@
 //! `--descargar-modelo <repositorio> <fichero>`: traer a la carpeta de modelos un candidato de la
-//! búsqueda más reciente.
+//! búsqueda más reciente o un fichero de la tabla de modelos.
 //!
-//! Solo se baja lo que está en la lista, con la huella y el tamaño de la lista, no con lo que diga
-//! el servidor en ese momento: así un error al teclear no baja cualquier cosa.
+//! Solo se baja lo que está en una de las dos listas, con la huella y el tamaño de la lista, no
+//! con lo que diga el servidor en ese momento: así un error al teclear no baja cualquier cosa.
 
 use std::path::{Path, PathBuf};
 
 use super::candidatos::FicheroCandidato;
 use super::descarga::{descargar, Aviso, Descarga, Descargado, Fuente};
 use super::lista::{self, NOMBRE_DE_LA_LISTA};
+use super::tabla::lista::{self as lista_de_modelos, NOMBRE_DE_LA_LISTA_DE_MODELOS};
+use super::tabla::CARPETA_DE_LA_TABLA;
 use super::{mensajes, mes, BYTES_POR_MIB};
 use crate::error::{Error, Resultado};
 use crate::ficheros;
@@ -38,7 +40,7 @@ pub fn traer(
     entorno: &Entorno,
     avisar: &mut dyn FnMut(Aviso),
 ) -> Resultado<Traido> {
-    let candidato = de_la_lista(&entorno.carpeta_de_revisiones, repositorio, fichero)?;
+    let candidato = de_las_listas(&entorno.carpeta_de_revisiones, repositorio, fichero)?;
     let (Some(huella), Some(tamano)) = (&candidato.huella_sha256, candidato.tamano) else {
         return Err(Error::Revision(mensajes::sin_huella_o_tamano(
             repositorio,
@@ -112,6 +114,62 @@ pub(crate) fn que_hay_en(destino: &Path, huella: &str) -> Resultado<EnElDestino>
     } else {
         EnElDestino::Otro
     })
+}
+
+/// El fichero pedido, de la lista de la búsqueda más reciente o, si no está, de la tabla de
+/// modelos (apartado 5 de la especificación de la 1.4.0). Si no está en ninguna, el motivo de la
+/// lista del mes y dónde está la tabla.
+fn de_las_listas(
+    carpeta_de_revisiones: &Path,
+    repositorio: &str,
+    fichero: &str,
+) -> Resultado<FicheroCandidato> {
+    let fallo = match de_la_lista(carpeta_de_revisiones, repositorio, fichero) {
+        Ok(candidato) => return Ok(candidato),
+        Err(fallo) => fallo,
+    };
+    let tabla = carpeta_de_revisiones
+        .join(CARPETA_DE_LA_TABLA)
+        .join(NOMBRE_DE_LA_LISTA_DE_MODELOS);
+    if let Some(candidato) = de_la_tabla(&tabla, repositorio, fichero)? {
+        return Ok(candidato);
+    }
+    Err(Error::Revision(mensajes::tampoco_en_la_tabla(
+        &causa_de(&fallo),
+        &tabla,
+    )))
+}
+
+fn causa_de(fallo: &Error) -> String {
+    match fallo {
+        Error::Revision(causa) => causa.clone(),
+        otro => otro.to_string(),
+    }
+}
+
+/// El fichero de la tabla, si está entero, con huella y con tamaño. Sin tabla, `None`.
+fn de_la_tabla(
+    tabla: &Path,
+    repositorio: &str,
+    fichero: &str,
+) -> Resultado<Option<FicheroCandidato>> {
+    if !tabla.is_file() {
+        return Ok(None);
+    }
+    let leida = lista_de_modelos::leer(&ficheros::leer(tabla)?)?;
+    let modelo = leida.modelo(repositorio);
+    Ok(leida
+        .descargable(repositorio, fichero)
+        .map(|guardado| FicheroCandidato {
+            repositorio: repositorio.to_string(),
+            fichero: guardado.nombre.clone(),
+            cuantizacion: guardado.cuantizacion.clone(),
+            tamano: guardado.tamano,
+            huella_sha256: guardado.huella_sha256.clone(),
+            licencia: modelo.and_then(|m| m.licencia.clone()),
+            ultima_modificacion: modelo.and_then(|m| m.ultima_modificacion.clone()),
+            descargas: modelo.and_then(|m| m.descargas),
+        }))
 }
 
 /// El candidato con ese repositorio y ese fichero en la lista de la revisión más reciente.
@@ -226,6 +284,70 @@ mod pruebas {
             .unwrap_err()
             .to_string();
         assert!(fallo.contains("--revision-buscar"), "{fallo}");
+        assert_eq!(pedidas.get(), 0);
+    }
+
+    /// Escribe una tabla de modelos con `fichero` en `a/b`, entero o partido.
+    fn escribir_tabla(raiz: &Path, fichero: &str, partes: Option<usize>) {
+        use crate::revision::tabla::lista::pruebas::{fichero as guardado, modelo};
+        use crate::revision::tabla::lista::ListaDeModelos;
+        let carpeta = raiz.join("revisiones").join(CARPETA_DE_LA_TABLA);
+        ficheros::crear_carpeta(&carpeta).unwrap();
+        let mut entrada = guardado(
+            fichero,
+            Some(&huella(CONTENIDO)),
+            Some(CONTENIDO.len() as u64),
+        );
+        entrada.partes = partes;
+        let tabla = ListaDeModelos {
+            hecha_el: "2026-11-28T20:00:00".into(),
+            sin_pedir: Vec::new(),
+            modelos: vec![modelo("a/b", vec![entrada])],
+        };
+        ficheros::escribir(
+            &carpeta.join(NOMBRE_DE_LA_LISTA_DE_MODELOS),
+            &lista_de_modelos::escribir(&tabla).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn t10_un_fichero_de_la_tabla_se_descarga_aunque_no_haya_busqueda() {
+        let raiz = tempfile::tempdir().unwrap();
+        escribir_tabla(raiz.path(), "t.gguf", None);
+        let pedidas = Cell::new(0);
+        let traido = traer_en(raiz.path(), "t.gguf", &pedidas).unwrap();
+        let destino = raiz.path().join("modelos").join("t.gguf");
+        assert!(matches!(traido, Traido::Descargado(ref d) if d.ruta == destino));
+        assert_eq!(std::fs::read(destino).unwrap(), CONTENIDO);
+    }
+
+    #[test]
+    fn t10_un_fichero_de_la_tabla_se_descarga_aunque_la_busqueda_no_lo_tenga() {
+        let raiz = tempfile::tempdir().unwrap();
+        escribir_lista(raiz.path(), "2026-11", "m.gguf");
+        escribir_tabla(raiz.path(), "t.gguf", None);
+        let pedidas = Cell::new(0);
+        assert!(traer_en(raiz.path(), "t.gguf", &pedidas).is_ok());
+        assert_eq!(pedidas.get(), 1);
+    }
+
+    #[test]
+    fn t10_lo_que_no_esta_en_ninguna_lista_se_niega_y_nombra_las_dos() {
+        let raiz = tempfile::tempdir().unwrap();
+        escribir_lista(raiz.path(), "2026-11", "m.gguf");
+        escribir_tabla(raiz.path(), "partido.gguf", Some(2));
+        let pedidas = Cell::new(0);
+        for pedido in ["otro.gguf", "partido.gguf"] {
+            let fallo = traer_en(raiz.path(), pedido, &pedidas)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                fallo.contains("candidatos.md") && fallo.contains("modelos.toml"),
+                "{fallo}"
+            );
+            assert!(fallo.contains("--modelos"), "{fallo}");
+        }
         assert_eq!(pedidas.get(), 0);
     }
 

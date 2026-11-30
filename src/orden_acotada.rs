@@ -23,6 +23,12 @@ pub trait Contencion {
     fn al_terminar(&mut self) {}
     /// En cada latido de la espera, mientras el hijo sigue en marcha. Para vigilar lo que hace.
     fn mientras_espera(&mut self) {}
+    /// Si lo que vio vigilando obliga a cortar la orden sin esperar a que termine, el motivo. Se
+    /// pregunta tras cada [`Contencion::mientras_espera`]; la orden acaba en
+    /// [`DesenlaceDeOrden::Cortada`].
+    fn motivo_para_cortar(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Mata al hijo al cortar. Lo que el hijo hubiera lanzado puede seguir vivo.
@@ -61,6 +67,8 @@ pub enum DesenlaceDeOrden {
     },
     /// Seguía en marcha al llegar al tiempo máximo y se cortó.
     Agotada,
+    /// La contención la cortó antes de que terminara por algo que vio; el texto es el motivo.
+    Cortada(String),
     /// No se pudo lanzar: el programa no existe o no se deja ejecutar.
     NoSeLanzo(String),
     /// Se lanzó, pero no se pudo esperar a que terminara.
@@ -219,6 +227,8 @@ enum Interrupcion {
     Vencio,
     /// El sistema no dejó preguntar por el hijo; el texto es su motivo.
     Fallo(String),
+    /// La contención pidió cortar; el texto es su motivo.
+    PorLaContencion(String),
 }
 
 /// Cómo acabó la espera.
@@ -244,6 +254,9 @@ fn esperar(
             }
             Ok(None) => {
                 contencion.mientras_espera();
+                if let Some(motivo) = contencion.motivo_para_cortar() {
+                    return FinDeLaEspera::SinTerminar(Interrupcion::PorLaContencion(motivo));
+                }
                 std::thread::sleep(LATIDO_ESPERA);
             }
             Err(e) => return FinDeLaEspera::SinTerminar(Interrupcion::Fallo(e.to_string())),
@@ -268,6 +281,7 @@ fn cerrar_sin_terminar(
     match interrupcion {
         Interrupcion::Vencio => DesenlaceDeOrden::Agotada,
         Interrupcion::Fallo(motivo) => DesenlaceDeOrden::NoSePudoEsperar(motivo),
+        Interrupcion::PorLaContencion(motivo) => DesenlaceDeOrden::Cortada(motivo),
     }
 }
 
@@ -425,9 +439,17 @@ mod pruebas {
         cortes: usize,
         terminadas: usize,
         latidos: usize,
+        /// A partir de cuántos latidos pide cortar; `None`, nunca.
+        cortar_tras_latidos: Option<usize>,
     }
 
     impl Contencion for ContencionDePrueba {
+        fn motivo_para_cortar(&self) -> Option<String> {
+            self.cortar_tras_latidos
+                .filter(|latidos| self.latidos >= *latidos)
+                .map(|_| "vio algo".to_string())
+        }
+
         fn tras_lanzar(&mut self, _hijo: &mut Child) -> Result<(), String> {
             if self.fallar {
                 Err("sin Job".into())
@@ -488,6 +510,36 @@ mod pruebas {
         );
 
         assert_eq!(desenlace, DesenlaceDeOrden::NoSeLanzo("sin Job".into()));
+    }
+
+    /// Si la contención pide cortar, la orden se corta en ese latido, mucho antes del plazo, y el
+    /// desenlace lleva su motivo.
+    #[test]
+    fn si_la_contencion_pide_cortar_se_corta_sin_esperar_al_plazo() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let orden = crate::plataforma::ordenes_de_prueba::tardar_mucho();
+        let mut contencion = ContencionDePrueba {
+            cortar_tras_latidos: Some(2),
+            ..ContencionDePrueba::default()
+        };
+        let inicio = Instant::now();
+
+        let desenlace = ejecutar_con_tope_entorno_y_contencion(
+            &orden[0],
+            &orden[1..],
+            carpeta.path(),
+            Duration::from_secs(60),
+            &[],
+            &mut contencion,
+        );
+
+        assert_eq!(desenlace, DesenlaceDeOrden::Cortada("vio algo".into()));
+        assert_eq!((contencion.latidos, contencion.cortes), (2, 1));
+        assert!(
+            inicio.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            inicio.elapsed()
+        );
     }
 
     #[test]

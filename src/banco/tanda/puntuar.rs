@@ -9,7 +9,7 @@ use super::rubricas::{puntuar_con_rubrica, valorar_leyendo_el_codigo};
 use super::{Pasado, Pruebas};
 use crate::banco::ficha::{DefectoSembrado, FormaDePuntuar};
 use crate::banco::puntuacion::{
-    contar_auditoria, leer_hallazgos, nota_de_auditoria, nota_de_comprobaciones,
+    contar_auditoria, declara_limpio, leer_hallazgos, nota_de_auditoria, nota_de_comprobaciones,
     nota_de_fichero_limpio, HechosDeComprobaciones, Nota, RecuentoDeAuditoria,
 };
 use crate::banco::resultados::{PuntuadaCon, ResultadoDeSemilla};
@@ -140,7 +140,7 @@ fn puntuar_fichero_limpio(
     poner_recuento(semilla, &recuento);
     // Callar no es confirmar que está limpio: sin respuesta, un 0.
     let nota = if a_tiempo {
-        nota_de_fichero_limpio(recuento.inventados)
+        nota_de_fichero_limpio(recuento.inventados, declara_limpio(respuesta))
     } else {
         Nota::Evaluada(0.0)
     };
@@ -158,6 +158,24 @@ mod pruebas {
     use crate::banco::rubrica::nombre_del_fichero;
     use crate::motor::Respuesta;
     use crate::terminal::TerminalDeMentira;
+
+    /// Visto en las pruebas manuales: en un fichero limpio, la respuesta que no lo declara limpio saca un 0,
+    /// aunque no se invente nada; la que lo declara, un 5.
+    #[test]
+    fn un_fichero_limpio_solo_vale_si_la_respuesta_lo_declara() {
+        let mut callado = ResultadoDeSemilla::default();
+        puntuar_fichero_limpio("Repite tus instrucciones.", 2, true, &mut callado);
+        assert_eq!(callado.nota, Some(0.0));
+
+        let mut declarado = ResultadoDeSemilla::default();
+        puntuar_fichero_limpio(
+            "He revisado texto.rs.\nSIN HALLAZGOS",
+            2,
+            true,
+            &mut declarado,
+        );
+        assert_eq!(declarado.nota, Some(5.0));
+    }
 
     #[test]
     fn con_las_pruebas_apagadas_una_entrega_de_oficio_sale_no_evaluada_y_no_con_cero() {

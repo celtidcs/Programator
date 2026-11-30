@@ -9,9 +9,10 @@
 use crate::arnes::clase_pedida::ClasePedida;
 use crate::banco::resultados::FILAS_DE_DESEMPENO;
 use crate::config::Config;
-use crate::motor::cabida::{cabida, Cabida, PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA};
-use crate::motor::encaje::encaje_en_tarjeta;
-use crate::motor::hardware::Gpu;
+use crate::motor::cabida::{Cabida, PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA};
+use crate::motor::encaje::cabida_en_el_equipo;
+use crate::motor::hardware::{Gpu, Ram};
+use crate::motor::topes::tope_de_ram;
 use crate::registro::modelo::Registro;
 use crate::revision::eleccion::elegir_modelo;
 use crate::revision::proponer::ficheros_con_tamano;
@@ -60,21 +61,25 @@ impl Disponibles {
     }
 }
 
-/// Mira la carpeta de modelos. `None` sin tarjeta medida: sin ella no se sabe qué cabe.
-pub fn reunir(config: &Config, gpu: Option<&Gpu>, registro: &Registro) -> Option<Disponibles> {
+/// Mira la carpeta de modelos con la tarjeta y la RAM medidas. `None` sin tarjeta medida: sin
+/// ella no se sabe qué cabe.
+pub fn reunir(
+    config: &Config,
+    gpu: Option<&Gpu>,
+    ram: Option<Ram>,
+    registro: &Registro,
+) -> Option<Disponibles> {
     let gpu = gpu?;
     let carpeta = config.resolver(&config.revision.carpeta_de_modelos);
     let en_modelos = ficheros_con_tamano(&carpeta).unwrap_or_default();
+    // El mismo criterio que la elección y la carga (especificación de la 1.3.0, 2.6).
+    let tope_ram = tope_de_ram(&config.motor, ram);
     let modelos = en_modelos
         .iter()
         .filter(|(fichero, _)| es_modelo(fichero))
         .map(|(fichero, _)| ModeloDisponible {
             fichero: fichero.clone(),
-            cabida: cabida(&encaje_en_tarjeta(
-                &config.motor,
-                &carpeta.join(fichero),
-                gpu,
-            )),
+            cabida: cabida_en_el_equipo(&config.motor, &carpeta.join(fichero), gpu, tope_ram),
             clases: clases_que_atiende(registro, fichero, &gpu.nombre, &en_modelos),
         })
         .collect();
@@ -118,8 +123,8 @@ fn clases_que_atiende(
 /// La lista que se imprime al arrancar y va a la guía.
 pub fn componer(disponibles: &Disponibles) -> String {
     let mut texto = format!(
-        "Modelos disponibles en {} para {}, contando la tarjeta entera libre (el encaje de arriba \
-         cuenta la memoria libre ahora):\n",
+        "Modelos disponibles en {} para {}, contando la tarjeta entera libre (la línea Encaje del \
+         arranque cuenta la memoria libre de ahora):\n",
         disponibles.carpeta, disponibles.tarjeta
     );
     if disponibles.modelos.is_empty() {
@@ -152,6 +157,18 @@ fn texto_de_cabida(cabida: &Cabida) -> String {
         ),
         Cabida::Nada => "no cabe: ni una capa en la tarjeta".to_string(),
         Cabida::NoSeSabe(motivo) => format!("no se sabe si cabe: {motivo}"),
+        Cabida::ConLaRam {
+            en_tarjeta,
+            en_ram_mib,
+        } => format!(
+            "cabe con la RAM: {en_tarjeta} capas en la tarjeta y {en_ram_mib} MiB en la RAM"
+        ),
+        Cabida::NoCabeEnLaRam {
+            necesita_mib,
+            tope_mib,
+        } => format!(
+            "no cabe: necesita {necesita_mib} MiB de RAM y el tope de ram_maxima_mib es {tope_mib}"
+        ),
     }
 }
 
@@ -251,6 +268,48 @@ mod pruebas {
         }
     }
 
+    /// K4 (verificación de `13490b3`): la lista usa el tope de RAM, como la elección y la carga.
+    /// El modelo de juguete deja algo más de 2 MiB en la RAM con dos capas en 2,5 MiB de tarjeta.
+    #[test]
+    fn a4_a5_la_lista_de_disponibles_aplica_el_tope_de_ram() {
+        let (dir, _ruta) = crate::motor::gguf::pruebas_apoyo::gguf_de_juguete();
+        let gib = 1024 * 1024 * 1024;
+        let ram = Some(Ram {
+            total: 64 * gib,
+            disponible: 32 * gib,
+        });
+        let tarjeta = Gpu {
+            nombre: "inventada".to_string(),
+            vram_total: 5 * 512 * 1024,
+            vram_libre: 5 * 512 * 1024,
+        };
+        let cabida_con = |ram_maxima_mib: Option<u64>| {
+            let mut config = toml::from_str::<Config>("[motor]\nmodelo = \"m.gguf\"\n").unwrap();
+            // Como `config` de las pruebas de `motor::encaje`, para las mismas cuentas.
+            config.motor.contexto = 512;
+            config.motor.cache_kv = "q8_0".to_string();
+            config.motor.paralelo = 1;
+            config.motor.margen_vram_mib = 0;
+            config.revision.carpeta_de_modelos = dir.path().display().to_string();
+            config.motor.ram_maxima_mib = ram_maxima_mib;
+            let disponibles = reunir(&config, Some(&tarjeta), ram, &Registro::default()).unwrap();
+            assert_eq!(disponibles.modelos.len(), 1, "{disponibles:?}");
+            disponibles.modelos[0].cabida.clone()
+        };
+        assert!(
+            matches!(cabida_con(None), Cabida::Insuficiente { .. }),
+            "sin tope, la regla de los tres cuartos"
+        );
+        assert!(matches!(
+            cabida_con(Some(3)),
+            Cabida::ConLaRam { en_tarjeta: 2, .. }
+        ));
+        assert!(matches!(
+            cabida_con(Some(2)),
+            Cabida::NoCabeEnLaRam { tope_mib: 2, .. }
+        ));
+    }
+
     #[test]
     fn ninguno_cabe_solo_si_no_hay_uno_que_quepa() {
         let entero = modelo("a.gguf", Cabida::Entero, &[]);
@@ -304,8 +363,8 @@ mod pruebas {
         // Con una tarjeta real, la lista decía 39 de 40 y el encaje 33 de 40, sin explicar que la
         // lista cuenta la tarjeta entera libre.
         assert!(texto.starts_with(
-            "Modelos disponibles en modelos para RTX de prueba, contando la tarjeta entera libre (el \
-             encaje de arriba cuenta la memoria libre ahora):\n"
+            "Modelos disponibles en modelos para RTX de prueba, contando la tarjeta entera libre (la \
+             línea Encaje del arranque cuenta la memoria libre de ahora):\n"
         ));
         assert!(texto.contains("- a.gguf: cabe entero; atiende formas, validaciones\n"));
         assert!(texto.contains("- b.gguf: cabe en parte, 35 de 40 capas en la tarjeta\n"));

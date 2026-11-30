@@ -4,11 +4,12 @@
 //! de entonces se mantiene: ninguna fila sale sin cifra y sin fecha.** Una clase que el banco no
 //! pudo medir dice «sin medir», nunca una estimación.
 
+use crate::banco::puntuacion::NOTA_MAXIMA;
 use crate::banco::resultados::{FilaDeDesempeno, FILAS_DE_DESEMPENO};
 use crate::config::{CapasGpu, MotorConfig};
 
 use super::mensajes::{texto_de_cifra, SIN_MEDIR};
-use super::modelo::{EntradaDeModelo, Registro};
+use super::modelo::{EntradaDeModelo, NotaDeClase, Registro};
 
 /// El título de la sección, el mismo con cifras que sin ellas.
 const TITULO: &str = "## En qué acierta y en qué no, medido";
@@ -49,20 +50,40 @@ fn con_cifras(entrada: &EntradaDeModelo, motor: &MotorConfig) -> String {
     let capas = entrada
         .capas_en_gpu
         .map_or_else(|| SIN_MEDIR.to_string(), |c| c.to_string());
+    let de_un_banco_anterior = entrada.de_un_banco_anterior();
+    let filas: Vec<(&NotaDeClase, String)> = entrada
+        .clase
+        .iter()
+        .map(|clase| {
+            let nota = if de_un_banco_anterior && clase.clase == FilaDeDesempeno::FicheroLimpio {
+                NO_CUENTA.to_string()
+            } else {
+                texto_de_cifra(clase.nota)
+            };
+            (clase, nota)
+        })
+        .collect();
+    let aviso_sin_medir = if filas.iter().any(|(_, nota)| nota == SIN_MEDIR) {
+        format!(" Una fila que dice «{SIN_MEDIR}» no se pudo medir: no la des por buena.")
+    } else {
+        String::new()
+    };
     let mut texto = format!(
         "{TITULO}\n\nLo midió el banco de modelos de Programator el {fecha}, con {}, en {}, {capas} \
-         capas en la GPU y {} tokens de contexto (tanda «{}»). Las notas van **de 0 a 5**. Una \
-         fila que dice «{SIN_MEDIR}» no se pudo medir: no la des por buena.\n\n\
-         | Clase de encargo | Nota (sobre 5) | Inventados | Fecha |\n|---|---|---|---|\n",
+         capas en la GPU y {} tokens de contexto (tanda «{}»). Las notas van **de 0 a \
+         {NOTA_MAXIMA}**.{aviso_sin_medir}\n\n\
+         | Clase de encargo | Nota (sobre {NOTA_MAXIMA}) | Inventados | Fecha |\n|---|---|---|---|\n",
         entrada.nombre, entrada.tarjeta, entrada.contexto, entrada.tanda,
     );
-    for clase in &entrada.clase {
+    for (clase, nota) in &filas {
         texto.push_str(&format!(
-            "| {} | {} | {} | {fecha} |\n",
+            "| {} | {nota} | {} | {fecha} |\n",
             clase.clase.titulo(),
-            texto_de_cifra(clase.nota),
             clase.inventados,
         ));
+    }
+    if de_un_banco_anterior {
+        texto.push_str(&format!("\n{}\n", nota_que_no_cuenta_en_el_desempeno()));
     }
     texto.push_str(&format!(
         "\nVa a unos **{} tokens por segundo** generando y {} leyendo.\n",
@@ -73,6 +94,36 @@ fn con_cifras(entrada: &EntradaDeModelo, motor: &MotorConfig) -> String {
         texto.push_str(&format!("\n{aviso}\n"));
     }
     texto
+}
+
+/// Lo que dice la nota de fichero limpio de una medida hecha con un banco anterior a la 1.4.0
+/// (`EntradaDeModelo::de_un_banco_anterior`): se midió, pero no cuenta.
+const NO_CUENTA: &str = "no cuenta";
+
+/// Por qué una regla anterior del banco no vale: la que daba la nota máxima a un fichero limpio.
+const POR_QUE_NO_CUENTA: &str = "se midió con un banco anterior a la 1.4.0, que daba la nota \
+     máxima a una respuesta sin hallazgos aunque no dijera nada";
+
+/// Debajo de la tabla de desempeño de un modelo medido con un banco anterior. Los inventados sí
+/// valen: el banco los cuenta igual (`banco::puntuacion::nota_de_fichero_limpio`); solo cambió la
+/// nota, que ahora exige la línea `SIN HALLAZGOS`.
+fn nota_que_no_cuenta_en_el_desempeno() -> String {
+    format!(
+        "La nota de «{}» {POR_QUE_NO_CUENTA}: por eso dice «{NO_CUENTA}». Los inventados de esa \
+         fila sí valen: son hallazgos que el modelo dio en un fichero sin fallos, y se cuentan igual \
+         que ahora.",
+        FilaDeDesempeno::FicheroLimpio.titulo()
+    )
+}
+
+/// Debajo de la tabla por clase, si algún modelo de la tabla tiene notas de un banco anterior.
+fn nota_que_no_cuenta_por_clase(nombres: &[&str]) -> String {
+    format!(
+        "En `{}` no salen las notas de {}: cada una {POR_QUE_NO_CUENTA}. Hasta que se vuelvan a \
+         medir, esa clase no elige a ninguno de ellos por su nota.",
+        FilaDeDesempeno::FicheroLimpio.nombre_corto(),
+        nombres.join(", ")
+    )
 }
 
 /// El título de la tabla de modelos por clase.
@@ -99,8 +150,8 @@ pub fn componer_modelos_por_clase(
     let mut texto = format!(
         "{TITULO_POR_CLASE}\n\nCon una línea `Clase:` en el encargo, Programator carga el modelo \
          que mejor hace esa clase según el banco. Sin ella, o si ningún modelo tiene nota en esa \
-         clase, lo atiende {EL_DE_POR_DEFECTO}. Las notas van de 0 a 5.\n\n\
-         | Se escribe | Clase de encargo | Modelos aprobados (nota) | Lo atiende |\n\
+         clase, lo atiende {EL_DE_POR_DEFECTO}. Las notas van de 0 a {NOTA_MAXIMA}.\n\n\
+         | Se escribe | Clase de encargo | Modelos medidos (nota) | Lo atiende |\n\
          |---|---|---|---|\n"
     );
     for fila in FILAS_DE_DESEMPENO {
@@ -125,6 +176,17 @@ pub fn componer_modelos_por_clase(
             "| `{}` | {} | {lista} | **{atiende}** |\n",
             fila.nombre_corto(),
             fila.titulo()
+        ));
+    }
+    let de_un_banco_anterior: Vec<&str> = aprobados
+        .iter()
+        .filter(|entrada| entrada.de_un_banco_anterior())
+        .map(|entrada| entrada.nombre.as_str())
+        .collect();
+    if !de_un_banco_anterior.is_empty() {
+        texto.push_str(&format!(
+            "\n{}\n",
+            nota_que_no_cuenta_por_clase(&de_un_banco_anterior)
         ));
     }
     texto
@@ -359,6 +421,7 @@ mod pruebas {
             "{acotada}"
         );
         assert!(acotada.contains("qwen-coder (3,5)"), "{acotada}");
+        assert!(tabla.contains("Las notas van de 0 a 5."), "{tabla}");
         assert!(
             acotada.ends_with(&format!("**{}** |", uno.nombre)),
             "{acotada}"
@@ -420,6 +483,141 @@ mod pruebas {
             acotada.contains("(4)") && !acotada.contains("(1)"),
             "{acotada}"
         );
+    }
+
+    /// Una entrada con nota de fichero limpio y 9 inventados en esa clase, medida con `version`.
+    fn con_fichero_limpio(nombre: &str, version: &str) -> EntradaDeModelo {
+        let mut entrada = entrada_de_ejemplo();
+        entrada.nombre = nombre.into();
+        entrada.version_programator = version.into();
+        entrada.clase.push(NotaDeClase {
+            clase: FilaDeDesempeno::FicheroLimpio,
+            nota: None,
+            inventados: 9,
+            tokens_por_segundo: None,
+        });
+        entrada
+    }
+
+    fn fila_de_fichero_limpio(texto: &str) -> &str {
+        let titulo = format!("| {} |", FilaDeDesempeno::FicheroLimpio.titulo());
+        texto.lines().find(|l| l.starts_with(&titulo)).unwrap()
+    }
+
+    /// P2: medida con un banco anterior a la 1.4.0, la nota de fichero limpio «no cuenta» (no
+    /// «sin medir»), y debajo se dice por qué y que los inventados sí valen.
+    #[test]
+    fn el_desempeno_de_un_banco_anterior_dice_que_la_nota_no_cuenta() {
+        let entrada = con_fichero_limpio("viejo", "1.2.0");
+
+        let texto = componer_desempeno(&entrada.nombre, Some(&entrada), &como_se_midio());
+
+        let fila = fila_de_fichero_limpio(&texto);
+        assert!(fila.contains(&format!("| {NO_CUENTA} | 9 |")), "{fila}");
+        assert!(!fila.contains(SIN_MEDIR), "{fila}");
+        assert!(
+            texto.contains(&nota_que_no_cuenta_en_el_desempeno()),
+            "{texto}"
+        );
+        let otra = texto
+            .lines()
+            .find(|l| l.starts_with(&format!("| {} |", FilaDeDesempeno::FuncionAcotada.titulo())))
+            .unwrap();
+        assert!(otra.contains("| 5 |"), "{otra}");
+    }
+
+    /// Q2: la frase de qué es «sin medir» solo sale si alguna fila lo dice.
+    #[test]
+    fn el_aviso_de_sin_medir_sale_solo_si_alguna_fila_lo_dice() {
+        let aviso = "no se pudo medir: no la des por buena";
+
+        let mut medida = entrada_de_ejemplo();
+        medida.clase.retain(|c| c.nota.is_some());
+        let texto = componer_desempeno(&medida.nombre, Some(&medida), &como_se_midio());
+        assert!(!texto.contains(aviso), "{texto}");
+
+        let con_hueco = entrada_de_ejemplo();
+        let texto = componer_desempeno(&con_hueco.nombre, Some(&con_hueco), &como_se_midio());
+        assert!(texto.contains(aviso), "{texto}");
+
+        let vieja = con_fichero_limpio("viejo", "1.2.0");
+        let mut solo_limpio = vieja.clone();
+        solo_limpio
+            .clase
+            .retain(|c| c.clase == FilaDeDesempeno::FicheroLimpio);
+        let texto = componer_desempeno(&solo_limpio.nombre, Some(&solo_limpio), &como_se_midio());
+        assert!(!texto.contains(aviso), "{texto}");
+    }
+
+    #[test]
+    fn el_desempeno_de_la_1_4_0_no_dice_que_algo_no_cuente() {
+        let entrada = con_fichero_limpio("nuevo", "1.4.0");
+
+        let texto = componer_desempeno(&entrada.nombre, Some(&entrada), &como_se_midio());
+
+        let fila = fila_de_fichero_limpio(&texto);
+        assert!(fila.contains(&format!("| {SIN_MEDIR} | 9 |")), "{fila}");
+        assert!(!texto.contains(POR_QUE_NO_CUENTA), "{texto}");
+    }
+
+    /// P1: la tabla por clase dice debajo qué modelos tienen notas de un banco anterior y por qué
+    /// no salen en `fichero-limpio`; solo los de la tabla, y nada si no hay ninguno.
+    #[test]
+    fn la_tabla_por_clase_dice_que_modelos_no_cuentan_en_fichero_limpio() {
+        let registro = Registro {
+            modelo: vec![
+                con_fichero_limpio("viejo", "1.2.0"),
+                con_fichero_limpio("nuevo", "1.4.0"),
+                con_fichero_limpio("viejo-sin-fichero", "1.3.0"),
+            ],
+        };
+
+        let tabla = componer_modelos_por_clase(
+            &registro,
+            |entrada| entrada.nombre != "viejo-sin-fichero",
+            |_| None,
+        );
+
+        let nota = tabla
+            .lines()
+            .find(|l| l.contains(POR_QUE_NO_CUENTA))
+            .unwrap();
+        assert_eq!(nota, nota_que_no_cuenta_por_clase(&["viejo"]));
+        assert!(nota.contains("`fichero-limpio`"), "{nota}");
+    }
+
+    #[test]
+    fn sin_notas_de_un_banco_anterior_la_tabla_por_clase_no_lo_menciona() {
+        let registro = Registro {
+            modelo: vec![con_fichero_limpio("nuevo", "1.4.0")],
+        };
+
+        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None);
+
+        assert!(!tabla.contains(POR_QUE_NO_CUENTA), "{tabla}");
+    }
+
+    /// G1: la columna lista todos los modelos medidos, también los que sacan un 0, así que no puede
+    /// llamarlos «aprobados».
+    #[test]
+    fn la_cabecera_dice_modelos_medidos_y_no_aprobados() {
+        let mut cero = entrada_de_ejemplo();
+        cero.clase[0].nota = Some(0.0);
+        let registro = Registro { modelo: vec![cero] };
+
+        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None);
+
+        let cabecera = tabla
+            .lines()
+            .find(|linea| linea.starts_with("| Se escribe |"))
+            .unwrap();
+        assert!(
+            cabecera.contains("| Modelos medidos (nota) |"),
+            "{cabecera}"
+        );
+        assert!(!cabecera.to_lowercase().contains("aprobado"), "{cabecera}");
+        let acotada = fila_de(&tabla, FilaDeDesempeno::FuncionAcotada);
+        assert!(acotada.contains("(0)"), "{acotada}");
     }
 
     #[test]

@@ -24,7 +24,7 @@ use std::time::Duration;
 use crate::orden_acotada::{ejecutar_con_tope_y_temporales_dentro, DesenlaceDeOrden};
 
 /// Marcador que se sustituye por la ruta de la propuesta en los argumentos del comprobador.
-const MARCADOR_FICHERO: &str = "{fichero}";
+pub(crate) const MARCADOR_FICHERO: &str = "{fichero}";
 
 /// Qué se sabe de una propuesta después de intentar comprobarla.
 ///
@@ -215,6 +215,9 @@ pub fn verificar(
                 motivo: mensajes::sin_esperar(programa, &e),
             }
         }
+        // La verificación lanza sin vigilancia (`SoloElHijo`), que nunca corta; si algún día la
+        // lleva, el motivo es suyo y ya va redactado.
+        DesenlaceDeOrden::Cortada(motivo) => return Veredicto::NoSePudo { motivo },
         DesenlaceDeOrden::SalidaIlegible(e) => {
             return Veredicto::NoSePudo {
                 motivo: mensajes::salida_ilegible(programa, &e),

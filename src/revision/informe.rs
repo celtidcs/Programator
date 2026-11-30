@@ -2,15 +2,22 @@
 //! y con su tamaño, para que se vea qué se dejó fuera y por qué.
 
 use super::candidatos::{Descartado, MotivoDeDescarte};
+use super::config::ConfigRevision;
 use super::lista::{enlace_del_repositorio, EntradaDeLaLista, ListaDeCandidatos};
-use super::mensajes::{motivo_de_descarte, motivo_sin_reponer};
+use super::mensajes::{de_que_tabla, motivo_de_descarte, motivo_sin_reponer};
 use super::reponer::Reposicion;
+use super::tabla::filas::en_que_destaca;
+use super::tabla::filtros::clase_de_licencia;
+use super::tabla::lista::ListaDeModelos;
+use super::tabla::redaccion::{destaca_en, licencia, muestreo};
+use super::tabla::DeDonde;
 use super::{BYTES_POR_MIB, LARGO_DE_LA_FECHA};
 use crate::informe::en_gib;
 use crate::motor::fichero_de_modelo::con_extension;
 
 const CABECERA_DE_LA_TABLA: &str = "| Repositorio | Fichero | Cuantización | Tamaño | Licencia | \
-                                    Modificado | Descargas |\n|---|---|---|---|---|---|---|\n";
+                                    Contexto | Destaca en | Muestreo de su autor | Modificado | \
+                                    Descargas |\n|---|---|---|---|---|---|---|---|---|---|\n";
 /// Lo que sale en una celda de la tabla cuando Hugging Face no dio el dato.
 const SIN_DATO: &str = "?";
 /// La licencia de un repositorio que no la declara en sus metadatos.
@@ -18,26 +25,43 @@ const SIN_LICENCIA: &str = "sin licencia declarada";
 /// Lo que dice una sección vacía de los informes de la revisión.
 pub(super) const NINGUNO: &str = "Ninguno.\n";
 
+/// La tabla de modelos de la que salen los candidatos, para las columnas que ya conoce.
+pub struct DeLaTabla<'a> {
+    pub tabla: &'a ListaDeModelos,
+    pub de_donde: &'a DeDonde,
+    pub config: &'a ConfigRevision,
+}
+
 /// El documento entero.
 pub fn componer(
     lista: &ListaDeCandidatos,
     descartados: &[Descartado],
     reposicion: &Reposicion,
-    sitio: &str,
+    de_la_tabla: &DeLaTabla,
 ) -> String {
     let mut texto = format!(
         "# Candidatos de la revisión del {}\n\n\
          Tarjeta: {}, {}. Cabe un fichero de hasta {}: la VRAM menos el margen de `[motor]` y la \
-         reserva de `[revision]`.\n\n",
+         reserva de `[revision]`.\n\n{} Todos admiten herramientas: la tabla solo deja entrar a \
+         los que las traen en su plantilla.\n\n",
         lista.fecha,
         lista.tarjeta,
         en_gib(lista.vram_mib.saturating_mul(BYTES_POR_MIB)),
         en_gib(lista.cabe_mib.saturating_mul(BYTES_POR_MIB)),
+        de_que_tabla(
+            de_la_tabla.de_donde,
+            &de_la_tabla.tabla.hecha_el,
+            &de_la_tabla.tabla.sin_pedir
+        ),
     );
     texto += &seccion_de_la_reposicion(reposicion);
-    texto += &seccion_de_ficheros("Candidatos", &lista.candidatos);
-    texto += &seccion_de_ficheros("Ya descargados, sin medir", &lista.ya_descargados);
-    texto += &seccion_de_descartados(descartados, sitio);
+    texto += &seccion_de_ficheros("Candidatos", &lista.candidatos, de_la_tabla);
+    texto += &seccion_de_ficheros(
+        "Ya descargados, sin medir",
+        &lista.ya_descargados,
+        de_la_tabla,
+    );
+    texto += &seccion_de_descartados(descartados, &de_la_tabla.config.sitio);
     texto
 }
 
@@ -88,7 +112,11 @@ fn seccion_de_la_reposicion(reposicion: &Reposicion) -> String {
     texto + "\n"
 }
 
-fn seccion_de_ficheros(titulo: &str, entradas: &[EntradaDeLaLista]) -> String {
+fn seccion_de_ficheros(
+    titulo: &str,
+    entradas: &[EntradaDeLaLista],
+    de_la_tabla: &DeLaTabla,
+) -> String {
     let mut texto = format!("## {titulo} ({})\n\n", entradas.len());
     if entradas.is_empty() {
         return texto + NINGUNO + "\n";
@@ -96,19 +124,47 @@ fn seccion_de_ficheros(titulo: &str, entradas: &[EntradaDeLaLista]) -> String {
     texto += CABECERA_DE_LA_TABLA;
     for entrada in entradas {
         let f = &entrada.fichero;
+        let columnas = columnas_de_la_tabla(&f.repositorio, f.licencia.as_deref(), de_la_tabla);
         texto += &format!(
-            "| [{}]({}) | {} | {} | {} | {} | {} | {} |\n",
+            "| [{}]({}) | {} | {} | {} | {columnas} | {} | {} |\n",
             f.repositorio,
             entrada.enlace,
             f.fichero,
             f.cuantizacion,
             tamano(f.tamano),
-            f.licencia.as_deref().unwrap_or(SIN_LICENCIA),
             dia(f.ultima_modificacion.as_deref()),
             f.descargas.map_or(SIN_DATO.to_string(), |d| d.to_string()),
         );
     }
     texto + "\n"
+}
+
+/// Licencia con su aviso, contexto, en qué destaca y muestreo, de la fila de la tabla del
+/// repositorio. Uno que no está en la tabla da su licencia y nada más.
+fn columnas_de_la_tabla(
+    repositorio: &str,
+    su_licencia: Option<&str>,
+    de_la_tabla: &DeLaTabla,
+) -> String {
+    let Some(modelo) = de_la_tabla.tabla.modelo(repositorio) else {
+        return format!(
+            "{} | {SIN_DATO} | {SIN_DATO} | {SIN_DATO}",
+            su_licencia.unwrap_or(SIN_LICENCIA)
+        );
+    };
+    let config = de_la_tabla.config;
+    format!(
+        "{} | {} | {} | {}",
+        licencia(
+            clase_de_licencia(modelo.licencia.as_deref(), config),
+            modelo.licencia.as_deref()
+        ),
+        modelo
+            .contexto
+            .map_or(SIN_DATO.to_string(), |c| c.to_string()),
+        destaca_en(&en_que_destaca(&modelo.etiquetas, &config.destaca_en)),
+        modelo.muestreo.map_or(SIN_DATO.to_string(), muestreo),
+    )
 }
 
 fn seccion_de_descartados(descartados: &[Descartado], sitio: &str) -> String {
@@ -243,6 +299,62 @@ mod pruebas {
         );
     }
 
+    /// `componer` con una tabla vacía: las columnas de la tabla salen sin dato.
+    fn componer_sin_tabla(
+        lista: &ListaDeCandidatos,
+        descartados: &[Descartado],
+        reposicion: &Reposicion,
+    ) -> String {
+        let config = ConfigRevision::default();
+        let tabla = ListaDeModelos {
+            hecha_el: "2026-11-28T20:00:00".into(),
+            ..ListaDeModelos::default()
+        };
+        componer(
+            lista,
+            descartados,
+            reposicion,
+            &DeLaTabla {
+                tabla: &tabla,
+                de_donde: &DeDonde::Guardada,
+                config: &config,
+            },
+        )
+    }
+
+    #[test]
+    fn t11_un_candidato_de_la_tabla_lleva_su_licencia_con_aviso_contexto_destaca_y_muestreo() {
+        use crate::revision::tabla::lista::pruebas::{fichero, modelo};
+        let config = ConfigRevision::default();
+        let mut de_la_tabla = modelo("a/b", vec![fichero("m-Q4_K_M.gguf", Some("ab"), Some(1))]);
+        de_la_tabla.licencia = Some("gemma".into());
+        de_la_tabla.etiquetas = vec!["code".into()];
+        let tabla = ListaDeModelos {
+            hecha_el: "2026-11-28T20:00:00".into(),
+            sin_pedir: Vec::new(),
+            modelos: vec![de_la_tabla],
+        };
+        let texto = componer(
+            &lista(vec![entrada("a/b", Some("gemma"))]),
+            &[],
+            &Reposicion::default(),
+            &DeLaTabla {
+                tabla: &tabla,
+                de_donde: &DeDonde::Nueva,
+                config: &config,
+            },
+        );
+        assert!(
+            texto.contains(
+                "| gemma: tiene condiciones de uso, léela antes de usarlo | 131072 | \
+                 código | temperature 0,15, top_p 0,95 |"
+            ),
+            "{texto}"
+        );
+        assert!(texto.contains("pedida ahora (2026-11-28 20:00)"), "{texto}");
+        assert!(texto.contains("Todos admiten herramientas"), "{texto}");
+    }
+
     fn lista(candidatos: Vec<EntradaDeLaLista>) -> ListaDeCandidatos {
         ListaDeCandidatos {
             fecha: "2026-11-12".into(),
@@ -256,11 +368,10 @@ mod pruebas {
 
     #[test]
     fn cada_candidato_sale_con_enlace_tamano_licencia_y_fecha() {
-        let texto = componer(
+        let texto = componer_sin_tabla(
             &lista(vec![entrada("a/b", Some("mit"))]),
             &[],
             &Reposicion::default(),
-            SITIO,
         );
         assert!(
             texto.contains("Cabe un fichero de hasta 12,0 GiB"),
@@ -269,8 +380,8 @@ mod pruebas {
         assert!(texto.contains("## Candidatos (1)"), "{texto}");
         assert!(
             texto.contains(
-                "| [a/b](https://huggingface.co/a/b) | m-Q4_K_M.gguf | Q4_K_M | 4,0 GiB | mit | \
-                 2026-11-01 | 7 |"
+                "| [a/b](https://huggingface.co/a/b) | m-Q4_K_M.gguf | Q4_K_M | 4,0 GiB | mit | ? | \
+                 ? | ? | 2026-11-01 | 7 |"
             ),
             "{texto}"
         );
@@ -282,11 +393,10 @@ mod pruebas {
 
     #[test]
     fn sin_licencia_se_dice_y_no_se_deja_en_blanco() {
-        let texto = componer(
+        let texto = componer_sin_tabla(
             &lista(vec![entrada("a/b", None)]),
             &[],
             &Reposicion::default(),
-            SITIO,
         );
         assert!(texto.contains(SIN_LICENCIA), "{texto}");
     }
@@ -318,7 +428,7 @@ mod pruebas {
                 motivo: MotivoDeDescarte::SinCuantizacion,
             },
         ];
-        let texto = componer(&lista(vec![]), &descartados, &Reposicion::default(), SITIO);
+        let texto = componer_sin_tabla(&lista(vec![]), &descartados, &Reposicion::default());
         let no_caben = texto.find("### No caben en la tarjeta (1)").unwrap();
         let plazo = texto.find("### Fuera de plazo (1)").unwrap();
         assert!(no_caben < plazo, "{texto}");
@@ -345,7 +455,7 @@ mod pruebas {
             descartado("a/falta", MotivoDeDescarte::RegistradoSinFichero),
             descartado("a/esta", MotivoDeDescarte::YaRegistrado),
         ];
-        let texto = componer(&lista(vec![]), &descartados, &Reposicion::default(), SITIO);
+        let texto = componer_sin_tabla(&lista(vec![]), &descartados, &Reposicion::default());
         let registrados = texto.find("### Ya en el registro (1)").unwrap();
         let sin_fichero = texto.find("### En el registro, sin fichero (1)").unwrap();
         assert!(registrados < sin_fichero, "{texto}");

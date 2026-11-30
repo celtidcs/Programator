@@ -10,7 +10,6 @@ use crate::arnes::preparacion::pedido::reconocer;
 use crate::banco::comprobacion::lanzador::{FormaDeLanzar, LanzadorLocal};
 use crate::banco::config::ComprobacionLocal;
 use crate::protocolo::Encargo;
-use chrono::Local;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -39,15 +38,17 @@ pub(super) fn preparar_las_propuestas(
     let comprobacion = comprobacion_de(ajustes.preparacion);
     let sistema: BTreeMap<String, String> = std::env::vars().collect();
     let candidatos = carpeta.join(crate::arnes::herramientas::carpeta_de_candidatos(agente));
+    let copias = carpeta.join(ajustes.preparacion.carpeta_de_las_copias(agente));
     let entorno = Entorno {
         raiz: carpeta,
         candidatos: &candidatos,
         entregas: &entregas,
         preparacion: ajustes.preparacion,
+        copias: &copias,
         comprobacion: &comprobacion,
         sistema: &sistema,
         maximo_salida: ajustes.verificacion.maximo_salida_al_modelo,
-        ahora: Local::now().naive_local(),
+        ahora: crate::calendario::ahora(),
     };
     let mut sin_aislar = LanzadorLocal::nuevo(FormaDeLanzar::Directa);
     let mut aislado = LanzadorLocal::para(&comprobacion);
@@ -82,9 +83,9 @@ pub(super) fn limpiar_las_copias(carpeta: &Path, agente: &str, ajustes: &Ajustes
         return;
     };
     if let Err(fallo) = limpiar(
-        &carpeta.join(&ajustes.preparacion.carpeta),
+        &carpeta.join(ajustes.preparacion.carpeta_de_las_copias(agente)),
         &entregas,
-        Local::now().naive_local(),
+        crate::calendario::ahora(),
         ajustes.preparacion.dias_de_vida,
     ) {
         ajustes

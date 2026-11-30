@@ -325,6 +325,11 @@ fn envejecer_buzon(carpeta: &std::path::Path, nombre: &str, atras: std::time::Du
         .unwrap();
 }
 
+/// El plazo para dar un buzón por quieto en estas pruebas: mucho más de lo que tarda una pasada,
+/// aunque la máquina vaya lenta, y menos que los 60 s que se envejece el buzón quieto. Con 1,5 s,
+/// una pasada lenta en la máquina de Windows de pruebas ya veía quieto el buzón recién escrito.
+const QUIETO_TRAS: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Un buzón leído a medio escribir (cortado dentro de la línea del encargo) no da un encargo
 /// cortado: la pasada espera, y cuando el buzón lleva quieto el plazo se atiende uno, el entero.
 #[test]
@@ -335,7 +340,7 @@ fn un_buzon_a_medio_escribir_espera_y_se_atiende_entero() {
     let (_dir, carpeta) = canal_con(&ENTERO[..corte]);
     let mut motores = MotoresDeMentira::default();
     let estable = |ajustes: &mut Ajustes| {
-        ajustes.buzon_estable_tras = std::time::Duration::from_millis(1500);
+        ajustes.buzon_estable_tras = QUIETO_TRAS;
     };
 
     assert!(matches!(
@@ -370,7 +375,7 @@ fn un_buzon_a_medias_no_frena_a_los_demas() {
     envejecer_buzon(&carpeta, "gemini.md", std::time::Duration::from_secs(60));
     let mut motores = MotoresDeMentira::default();
     let estable = |ajustes: &mut Ajustes| {
-        ajustes.buzon_estable_tras = std::time::Duration::from_millis(1500);
+        ajustes.buzon_estable_tras = QUIETO_TRAS;
     };
 
     match pasar_ajustando(&carpeta, &mut motores, estable) {
@@ -461,7 +466,7 @@ fn un_preparar_lo_atiende_el_arnes_en_una_copia() {
 #[test]
 fn cada_pasada_borra_las_copias_que_sobran() {
     let (_dir, carpeta) = canal_con("");
-    let copias = carpeta.join(crate::config::preparacion::CARPETA_POR_DEFECTO);
+    let copias = carpeta.join(".gestor/programator/preparacion");
     std::fs::create_dir_all(copias.join("sin-marca/proyecto")).unwrap();
     let mut motores = MotoresDeMentira::default();
 

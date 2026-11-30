@@ -26,6 +26,12 @@ pub enum Error {
     #[error("configuración inválida: {0}")]
     ConfiguracionDeLaCarpeta(String),
 
+    /// Se cerró sin elegir la ventana que pide la carpeta de trabajo. No es un fallo de la
+    /// configuración, que puede pedir a propósito que se pregunte siempre
+    /// (`[carpeta] preguntar_siempre`): lo decidió la persona.
+    #[error("{0}")]
+    SinCarpetaElegida(String),
+
     /// Un fallo de configuración del motor: su binario, su modelo o su arranque. Se lee igual que
     /// `Configuracion`, por la misma razón que `ConfiguracionDeLaCarpeta`.
     #[error("configuración inválida: {0}")]
@@ -36,6 +42,10 @@ pub enum Error {
 
     #[error("el motor local no respondió: {0}")]
     MotorSinRespuesta(String),
+
+    /// Se cortó la respuesta del motor a mitad porque cancelaron el encargo; lleva quién.
+    #[error("respuesta cortada: {0} canceló el encargo")]
+    MotorCancelado(String),
 
     #[error("propuesta de poda descartada: {0}")]
     PodaInvalida(String),

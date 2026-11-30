@@ -45,12 +45,15 @@ pub enum Orden {
     /// Buscar en Hugging Face los modelos candidatos de la revisión mensual, y dejarlos en la
     /// carpeta del mes.
     RevisionBuscar,
+    /// Escribir o reutilizar la tabla de modelos para este equipo.
+    Modelos,
     /// Comparar el registro clase a clase y escribir qué modelos se quedan y cuáles se proponen
     /// para retirar.
     RevisionProponer,
     /// Anotar en el registro que se retira un modelo y borrar su fichero de la carpeta de modelos.
     RetirarModelo { fichero: String },
-    /// Descargar un fichero de la última búsqueda a la carpeta de modelos, comprobando su huella.
+    /// Descargar un fichero de la última búsqueda o de la tabla de modelos a la carpeta de
+    /// modelos, comprobando su huella.
     DescargarModelo {
         repositorio: String,
         fichero: String,
@@ -151,6 +154,10 @@ pub fn interpretar(argumentos: &[String]) -> Orden {
                 None => Orden::RevisionBuscar,
                 Some(sobrante) => Orden::NoEntendido(sobrante.clone()),
             },
+            OPCION_MODELOS => match argumentos.get(1) {
+                None => Orden::Modelos,
+                Some(sobrante) => Orden::NoEntendido(sobrante.clone()),
+            },
             OPCION_REVISION_PROPONER => match argumentos.get(1) {
                 None => Orden::RevisionProponer,
                 Some(sobrante) => Orden::NoEntendido(sobrante.clone()),
@@ -233,11 +240,13 @@ pub const OPCION_BANCO_COMPARAR: &str = "--banco-comparar";
 pub const OPCION_REGISTRO_ANOTAR: &str = "--registro-anotar";
 /// Busca candidatos en Hugging Face.
 pub const OPCION_REVISION_BUSCAR: &str = "--revision-buscar";
+/// Escribe o reutiliza la tabla de modelos para este equipo.
+pub const OPCION_MODELOS: &str = "--modelos";
 /// Propone qué modelos se quedan y cuáles se retiran.
 pub const OPCION_REVISION_PROPONER: &str = "--revision-proponer";
 /// Retira un modelo.
 pub const OPCION_RETIRAR_MODELO: &str = "--retirar-modelo";
-/// Descarga un candidato de la última búsqueda.
+/// Descarga un candidato de la última búsqueda o un fichero de la tabla de modelos.
 pub const OPCION_DESCARGAR_MODELO: &str = "--descargar-modelo";
 
 /// `orden`, si no queda nada desde `desde`; si queda algo, no se entiende. Una orden no ignora en
@@ -335,6 +344,7 @@ mod pruebas {
             OPCION_BANCO_COMPARAR,
             OPCION_REGISTRO_ANOTAR,
             OPCION_REVISION_BUSCAR,
+            OPCION_MODELOS,
             OPCION_REVISION_PROPONER,
             OPCION_RETIRAR_MODELO,
             OPCION_DESCARGAR_MODELO,
@@ -680,6 +690,16 @@ mod pruebas {
             Orden::NoEntendido("x".to_string())
         );
         assert!(texto_de_ayuda("0.0.0").contains("--revision-buscar"));
+    }
+
+    #[test]
+    fn t10_la_tabla_de_modelos_no_lleva_valores() {
+        assert_eq!(interpretar(&argumentos(&["--modelos"])), Orden::Modelos);
+        assert_eq!(
+            interpretar(&argumentos(&["--modelos", "x"])),
+            Orden::NoEntendido("x".to_string())
+        );
+        assert!(texto_de_ayuda("0.0.0").contains("--modelos "));
     }
 
     #[test]

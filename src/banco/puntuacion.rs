@@ -7,7 +7,8 @@
 //!   fracción de comprobaciones superadas, contando los requisitos de texto como comprobaciones.
 //! - **Auditoría**: cinco por aciertos entre sembrados más inventados. Se pierde tanto por lo que
 //!   se escapa como por lo que se inventa.
-//! - **Fichero limpio**: 5 sin inventados, un punto menos por cada uno, sin bajar de 0.
+//! - **Fichero limpio**: 5 sin inventados si la respuesta lo declara con la línea `SIN HALLAZGOS`,
+//!   0 si no dice nada, y un punto menos por cada inventado, sin bajar de 0.
 //!
 //! Todas se redondean a medio punto. Lo que no se pudo comprobar es [`Nota::NoEvaluado`], que no
 //! cuenta como 0 en ninguna media.
@@ -224,10 +225,30 @@ pub fn nota_de_auditoria(recuento: &RecuentoDeAuditoria) -> Nota {
     ))
 }
 
-/// Auditoría de un fichero limpio: todo hallazgo formal es inventado.
-pub fn nota_de_fichero_limpio(inventados: usize) -> Nota {
+/// Auditoría de un fichero limpio: todo hallazgo formal es inventado. Sin ninguno, solo vale si la
+/// respuesta declara que está limpio (`declarado_limpio`): callar no es auditar (en las pruebas manuales
+/// de la 1.4.0, un modelo de 350M que repetía sus instrucciones sacaba 5,0).
+pub fn nota_de_fichero_limpio(inventados: usize, declarado_limpio: bool) -> Nota {
+    if inventados == 0 && !declarado_limpio {
+        return Nota::Evaluada(0.0);
+    }
     let nota = NOTA_MAXIMA - PUNTOS_POR_INVENTADO * inventados as f64;
     Nota::Evaluada(redondear(nota.max(0.0)))
+}
+
+/// La línea con que una respuesta declara limpio el fichero auditado, como la piden los
+/// enunciados de la clase `fichero_limpio` (`evaluacion/banco/encargos/U05/enunciado.md`).
+pub const DECLARACION_DE_LIMPIO: &str = "SIN HALLAZGOS";
+
+/// Si alguna línea de la respuesta es la declaración de limpio, sin mirar mayúsculas, espacios a
+/// los lados ni el punto final.
+pub fn declara_limpio(respuesta: &str) -> bool {
+    respuesta.lines().any(|linea| {
+        linea
+            .trim()
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(DECLARACION_DE_LIMPIO)
+    })
 }
 
 /// La media y la dispersión de un encargo entre semillas.
@@ -504,13 +525,29 @@ mod pruebas {
 
     #[test]
     fn fichero_limpio_sin_inventados_es_un_cinco_y_baja_un_punto_por_cada_uno() {
-        assert_eq!(nota_de_fichero_limpio(0), Nota::Evaluada(5.0));
-        assert_eq!(nota_de_fichero_limpio(2), Nota::Evaluada(3.0));
+        assert_eq!(nota_de_fichero_limpio(0, true), Nota::Evaluada(5.0));
+        assert_eq!(nota_de_fichero_limpio(2, false), Nota::Evaluada(3.0));
     }
 
     #[test]
     fn fichero_limpio_no_baja_de_cero() {
-        assert_eq!(nota_de_fichero_limpio(9), Nota::Evaluada(0.0));
+        assert_eq!(nota_de_fichero_limpio(9, false), Nota::Evaluada(0.0));
+    }
+
+    /// Visto en las pruebas manuales: sin hallazgos y sin declararlo limpio, un 0.
+    #[test]
+    fn fichero_limpio_callado_es_un_cero() {
+        assert_eq!(nota_de_fichero_limpio(0, false), Nota::Evaluada(0.0));
+    }
+
+    #[test]
+    fn la_declaracion_de_limpio_va_en_una_linea_propia() {
+        assert!(declara_limpio("He revisado texto.rs.\n\nSIN HALLAZGOS\n"));
+        assert!(declara_limpio("  sin hallazgos.  "));
+        assert!(!declara_limpio(
+            "Repito: usa el formato exacto, sin hallazgos inventados."
+        ));
+        assert!(!declara_limpio(""));
     }
 
     // --- Resumen entre semillas

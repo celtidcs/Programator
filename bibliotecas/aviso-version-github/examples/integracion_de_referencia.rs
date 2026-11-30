@@ -1,6 +1,6 @@
 //! Integración de referencia de aviso-version-github en un programa.
 //!
-//! Es la forma única de conectar la biblioteca que describe documentacion/norma-de-integracion.md.
+//! Es la forma única de conectar la biblioteca, la que siguen todos los programas que la usan.
 //! El módulo aviso_de_version se copia en el programa, se cambian sus dos constantes y se adapta
 //! el tipo de las preferencias al archivo de configuración del programa. Cargo compila este
 //! ejemplo, lo revisa con clippy y ejecuta sus pruebas con cargo test, así que la plantilla no
@@ -176,7 +176,7 @@ fn main() {
     }
 }
 
-/// Las cinco pruebas mínimas que la norma exige a toda integración, más la de las constantes.
+/// Las cinco pruebas mínimas que debe tener toda integración, más la de las constantes.
 /// Ninguna sale a la red.
 #[cfg(test)]
 mod pruebas {

@@ -190,6 +190,22 @@ pub fn ejecutable_desconocido(causa: &dyn std::fmt::Display) -> String {
     format!("no se sabe dónde está el propio Programator: {causa}")
 }
 
+/// La orden se cortó en cuanto se la vio intentar conectarse fuera del equipo.
+pub fn orden_cortada_por_intento_de_red(intentos: &[String]) -> String {
+    format!(
+        "se cortó al verla intentar conectarse fuera del equipo, a {}",
+        intentos.join(", ")
+    )
+}
+
+/// No se pudo leer la tabla de conexiones del espacio de red de la orden, en Linux.
+pub fn tabla_de_red_ilegible(ruta: &std::path::Path, causa: &std::io::Error) -> String {
+    format!(
+        "no se pudo leer la tabla de conexiones «{}»: {causa}",
+        ruta.display()
+    )
+}
+
 /// La orden con que se lanza al ayudante aislado salió sin programa.
 pub fn orden_del_ayudante_vacia() -> String {
     "la orden del ayudante salió vacía".to_string()
@@ -227,9 +243,9 @@ pub fn motivo_del_desenlace(desenlace: &DesenlaceDeOrden) -> String {
         DesenlaceDeOrden::NoSeLanzo(causa) => {
             format!("no se pudo lanzar; ¿está instalado y en esa ruta? ({causa})")
         }
-        DesenlaceDeOrden::NoSePudoEsperar(causa) | DesenlaceDeOrden::SalidaIlegible(causa) => {
-            causa.clone()
-        }
+        DesenlaceDeOrden::NoSePudoEsperar(causa)
+        | DesenlaceDeOrden::SalidaIlegible(causa)
+        | DesenlaceDeOrden::Cortada(causa) => causa.clone(),
     }
 }
 

@@ -4,6 +4,7 @@
 //! La regla dura es *mover, nunca reescribir*: un bloque se archiva tal cual o se queda donde está.
 //! `verificar_integridad` lo comprueba byte a byte antes de que nada llegue al disco.
 
+use super::carpetas::{CARPETA_DE_CANDIDATOS, CARPETA_DE_LA_PODA, EXTENSION_DEL_BUZON};
 use crate::error::{Error, Resultado};
 use std::path::{Path, PathBuf};
 
@@ -373,50 +374,39 @@ pub fn proponer_poda_por_cierre(
     Some(propuesta)
 }
 
-/// Guarda una propuesta de poda en `.gestor/candidatos/poda/<agente>.md` y
-/// `.gestor/candidatos/poda/<agente>-archivo.md`.
-///
-/// Devuelve las rutas absolutas del fichero podado y del archivo histórico.
 /// El nombre del buzón sin la extensión `.md`, se escriba como se escriba (`Claude.MD`): si solo
 /// se quitara en minúsculas, saldría `claude.md.md`.
 pub fn nombre_del_buzon(fichero: &str) -> &str {
-    const EXTENSION: &str = ".md";
-    let corte = fichero.len().saturating_sub(EXTENSION.len());
+    let corte = fichero.len().saturating_sub(EXTENSION_DEL_BUZON.len());
     match fichero.get(corte..) {
-        Some(final_) if final_.eq_ignore_ascii_case(EXTENSION) => &fichero[..corte],
+        Some(final_) if final_.eq_ignore_ascii_case(EXTENSION_DEL_BUZON) => &fichero[..corte],
         _ => fichero,
     }
 }
 
+/// Guarda una propuesta de poda en `.gestor/candidatos/poda/<agente>.md` y
+/// `.gestor/candidatos/poda/<agente>-archivo.md`.
+///
+/// Devuelve las rutas absolutas del fichero podado y del archivo histórico.
 pub fn guardar_propuesta_poda(
     carpeta_trabajo: &Path,
     agente_origen: &str,
     propuesta: &Propuesta,
 ) -> Resultado<(PathBuf, PathBuf)> {
     let dir_poda = super::carpetas::carpeta_del_gestor(carpeta_trabajo)
-        .join("candidatos")
-        .join("poda");
-    std::fs::create_dir_all(&dir_poda).map_err(|causa| Error::Escritura {
-        ruta: dir_poda.clone(),
-        causa,
-    })?;
+        .join(CARPETA_DE_CANDIDATOS)
+        .join(CARPETA_DE_LA_PODA);
+    crate::ficheros::crear_carpeta(&dir_poda)?;
 
     let nombre_limpio = nombre_del_buzon(agente_origen.trim()).to_lowercase();
     let ruta_podado = dir_poda.join(format!("{nombre_limpio}.md"));
     let ruta_archivo = dir_poda.join(format!("{nombre_limpio}-archivo.md"));
 
-    std::fs::write(&ruta_podado, &propuesta.podado).map_err(|causa| Error::Escritura {
-        ruta: ruta_podado.clone(),
-        causa,
-    })?;
+    crate::ficheros::escribir(&ruta_podado, &propuesta.podado)?;
 
     // Acumular en archivo histórico respetando separaciones previas si ya existía
     if ruta_archivo.exists() {
-        let mut contenido_archivo =
-            std::fs::read_to_string(&ruta_archivo).map_err(|causa| Error::Lectura {
-                ruta: ruta_archivo.clone(),
-                causa,
-            })?;
+        let mut contenido_archivo = crate::ficheros::leer(&ruta_archivo)?;
         if !contenido_archivo.contains(propuesta.archivo.trim()) {
             if !contenido_archivo.is_empty() && !contenido_archivo.ends_with('\n') {
                 contenido_archivo.push('\n');
@@ -425,16 +415,10 @@ pub fn guardar_propuesta_poda(
                 contenido_archivo.push_str("\n---\n\n");
             }
             contenido_archivo.push_str(&propuesta.archivo);
-            std::fs::write(&ruta_archivo, contenido_archivo).map_err(|causa| Error::Escritura {
-                ruta: ruta_archivo.clone(),
-                causa,
-            })?;
+            crate::ficheros::escribir(&ruta_archivo, &contenido_archivo)?;
         }
     } else {
-        std::fs::write(&ruta_archivo, &propuesta.archivo).map_err(|causa| Error::Escritura {
-            ruta: ruta_archivo.clone(),
-            causa,
-        })?;
+        crate::ficheros::escribir(&ruta_archivo, &propuesta.archivo)?;
     }
 
     Ok((ruta_podado, ruta_archivo))

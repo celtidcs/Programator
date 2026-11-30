@@ -348,12 +348,27 @@ pub struct MotorConfig {
     /// Por defecto: 60 segundos.
     #[serde(default = "tiempo_escritura_motor_segundos_por_defecto")]
     pub tiempo_escritura_segundos: u64,
+    /// Tiempo máximo en segundos que puede durar una respuesta entera del motor, llegue o no algo
+    /// por el camino. Por defecto, [`TIEMPO_TOTAL_RESPUESTA_POR_DEFECTO_SEGUNDOS`].
+    #[serde(default = "tiempo_total_respuesta_segundos_por_defecto")]
+    pub tiempo_total_respuesta_segundos: u64,
     /// Cuándo se suelta el modelo de la tarjeta entre encargos. Por defecto, `"auto"`.
     #[serde(default)]
     pub soltar_modelo: SoltarModelo,
     /// Tope de VRAM, en MiB, que el encaje no supera nunca. Sin él, el encaje usa toda la libre.
+    /// Con 0, nada del modelo va a la tarjeta. Mayor que la tarjeta, se usa la tarjeta y se avisa.
     #[serde(default)]
     pub vram_maxima_mib: Option<u64>,
+    /// Tope de RAM, en MiB, para la parte del modelo y de su caché que va a la memoria del equipo.
+    /// Sin él, como hasta la 1.2.0: lo que no cabe en la tarjeta va a la RAM sin tope, y la
+    /// elección exige tres cuartos de las capas en la tarjeta. Con 0, nada del modelo en la RAM.
+    /// Nunca pasa de la RAM total menos `reserva_ram_mib`.
+    #[serde(default)]
+    pub ram_maxima_mib: Option<u64>,
+    /// RAM, en MiB, que se deja siempre al sistema y a los demás programas. Por defecto,
+    /// [`RESERVA_RAM_POR_DEFECTO_MIB`].
+    #[serde(default = "reserva_ram_por_defecto")]
+    pub reserva_ram_mib: u64,
     /// Segundos que se espera a que cargue un modelo pedido a mitad de una pasada. Por defecto,
     /// [`ESPERA_DE_CARGA_POR_DEFECTO_SEGUNDOS`].
     #[serde(default = "espera_de_carga_por_defecto")]
@@ -457,6 +472,23 @@ pub(crate) const fn tiempo_lectura_motor_segundos_por_defecto() -> u64 {
 /// Tiempo máximo de escritura por defecto al enviar la petición al motor: 60 segundos.
 pub const TIEMPO_ESCRITURA_MOTOR_POR_DEFECTO_SEGUNDOS: u64 = 60;
 
+/// Cuatro GiB: un criterio, no una medida. Es lo que suele necesitar un escritorio con el
+/// navegador y el editor abiertos para no tirar del disco (especificación de la 1.3.0, 2.3).
+pub const RESERVA_RAM_POR_DEFECTO_MIB: u64 = 4096;
+
+pub(crate) const fn reserva_ram_por_defecto() -> u64 {
+    RESERVA_RAM_POR_DEFECTO_MIB
+}
+
+/// Lo mismo que el plazo de lectura: hasta la 1.2.0, sin streaming, el plazo de lectura era en la
+/// práctica el de la respuesta entera, y así nadie ve cortada una respuesta que antes llegaba.
+pub const TIEMPO_TOTAL_RESPUESTA_POR_DEFECTO_SEGUNDOS: u64 =
+    TIEMPO_LECTURA_MOTOR_POR_DEFECTO_SEGUNDOS;
+
+pub(crate) const fn tiempo_total_respuesta_segundos_por_defecto() -> u64 {
+    TIEMPO_TOTAL_RESPUESTA_POR_DEFECTO_SEGUNDOS
+}
+
 pub(crate) const fn tiempo_escritura_motor_segundos_por_defecto() -> u64 {
     TIEMPO_ESCRITURA_MOTOR_POR_DEFECTO_SEGUNDOS
 }
@@ -507,6 +539,18 @@ pub struct Ciclo {
     /// defecto, [`BUZON_ESTABLE_POR_DEFECTO_MS`].
     #[serde(default = "buzon_estable_por_defecto")]
     pub buzon_estable_tras_ms: u64,
+    /// Cada cuántos milisegundos se mira, mientras el motor responde, si han cancelado el encargo.
+    /// Por defecto, [`MIRAR_CANCELACION_POR_DEFECTO_MS`].
+    #[serde(default = "mirar_cancelacion_por_defecto")]
+    pub mirar_cancelacion_cada_ms: u64,
+}
+
+/// Medio segundo: una espera así no se nota al cancelar, y mirar es releer un buzón, que cuesta
+/// poco (especificación de la 1.3.0, apartado 4).
+pub const MIRAR_CANCELACION_POR_DEFECTO_MS: u64 = 500;
+
+pub(crate) const fn mirar_cancelacion_por_defecto() -> u64 {
+    MIRAR_CANCELACION_POR_DEFECTO_MS
 }
 
 /// Un segundo y medio: quien escribe su buzón por trozos (un editor que guarda, una
@@ -623,6 +667,7 @@ impl Default for Ciclo {
             entregas_en_contexto: entregas_en_contexto_por_defecto(),
             olvidar_lo_cerrado_tras_minutos: olvidar_lo_cerrado_por_defecto(),
             buzon_estable_tras_ms: buzon_estable_por_defecto(),
+            mirar_cancelacion_cada_ms: mirar_cancelacion_por_defecto(),
         }
     }
 }
@@ -794,14 +839,23 @@ impl Default for Entregas {
 }
 
 impl Config {
-    /// Carga la configuración y valida que estén los campos sin valor razonable por defecto.
+    /// Carga la configuración del fichero `ruta`: lo lee y lo interpreta con [`Config::interpretar`].
+    ///
+    /// Errores: [`Error::Lectura`] si no se puede leer, y los de [`Config::interpretar`].
     pub fn cargar(ruta: &Path) -> Resultado<Self> {
-        let texto = std::fs::read_to_string(ruta).map_err(|causa| Error::Lectura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })?;
+        let texto = crate::ficheros::leer(ruta)?;
+        Self::interpretar(&texto, ruta)
+    }
 
-        let (mut config, avisos) = interpretar_sin_claves_retiradas(&texto)
+    /// La configuración que dice `texto`, el contenido del fichero `ruta`, saneada con las reglas
+    /// de abajo. No toca el disco: `ruta` solo sirve para nombrar el fichero en los errores y para
+    /// fijar la carpeta contra la que se resuelven las rutas relativas.
+    ///
+    /// Errores: [`Error::Configuracion`] si el TOML no se entiende, y
+    /// [`Error::ConfiguracionDelMotor`] si falta `[motor] modelo`, que no tiene valor razonable
+    /// por defecto. Lo que se corrige sin parar va a [`Config::avisos`].
+    pub fn interpretar(texto: &str, ruta: &Path) -> Resultado<Self> {
+        let (mut config, avisos) = interpretar_sin_claves_retiradas(texto)
             .map_err(|e| Error::Configuracion(toml_ininteligible(ruta, &e)))?;
 
         if config.motor.modelo.is_none() {
@@ -894,6 +948,15 @@ impl Config {
     /// resuelven sus rutas relativas y ahí se hace la revisión de modelos.
     pub fn carpeta_de_instalacion(&self) -> &Path {
         &self.base
+    }
+
+    /// Dónde se busca `llama-server`: `[motor] binario` resuelto contra la carpeta de la
+    /// configuración y con el nombre de este sistema (`motor::binario`). `None` sin esa clave.
+    pub fn ruta_del_motor(&self) -> Option<crate::motor::binario::RutaDelMotor> {
+        self.motor
+            .binario
+            .as_deref()
+            .map(|binario| crate::motor::binario::ruta_del_motor(&self.resolver(binario)))
     }
 
     /// Resuelve una ruta relativa contra el directorio del fichero de configuración.
@@ -1140,6 +1203,9 @@ modelo = "modelos/devstral.gguf"
             motor.bytes_por_token,
             motor.tiempo_lectura_segundos,
             motor.tiempo_escritura_segundos,
+            motor.tiempo_total_respuesta_segundos,
+            motor.ram_maxima_mib,
+            motor.reserva_ram_mib,
             motor.soltar_modelo,
             motor.espera_de_carga_segundos,
             motor.clave,
@@ -1161,6 +1227,7 @@ modelo = "modelos/devstral.gguf"
             ciclo.entregas_en_contexto,
             ciclo.olvidar_lo_cerrado_tras_minutos,
             ciclo.buzon_estable_tras_ms,
+            ciclo.mirar_cancelacion_cada_ms,
             actualizaciones.comprobar,
             actualizaciones.repositorio,
             actualizaciones.tiempo_espera_segundos,
@@ -1170,6 +1237,16 @@ modelo = "modelos/devstral.gguf"
             agente.plantilla_normas,
             agente.preambulo,
             agente.recordatorio,
+            revision.procedencias,
+            revision.tareas_admitidas,
+            revision.etiquetas_excluidas,
+            revision.licencias_libres,
+            revision.licencias_con_condiciones,
+            revision.licencias_excluidas,
+            revision.destaca_en,
+            revision.modelos_por_procedencia,
+            revision.refrescar_tabla_cada_dias,
+            revision.recordar_la_tabla,
         );
         // Las cifras de fábrica, para que pasarlas a constantes no cambie ninguna.
         assert_eq!(
@@ -1515,6 +1592,30 @@ maximo_salida_al_modelo = 0
             config.ciclo.intervalo_segundos, 5,
             "el suelo no puede pisar un valor que el usuario eligió a conciencia"
         );
+    }
+
+    /// Las reglas de saneado no necesitan el disco: `interpretar` las aplica sobre el texto, con
+    /// una ruta que no existe, y la carpeta de esa ruta queda como base de las rutas relativas.
+    #[test]
+    fn interpretar_sanea_sin_leer_ningun_fichero() {
+        let ruta = Path::new("no-existe").join("programator.toml");
+        let texto =
+            "[motor]\nmodelo = \"x.gguf\"\nparalelo = 0\n\n[ciclo]\nintervalo_segundos = 0\n\n\
+                     [verificacion]\nmaximo_salida_al_modelo = 0\n";
+
+        let config = Config::interpretar(texto, &ruta).unwrap();
+
+        assert_eq!(config.ciclo.intervalo_segundos, INTERVALO_MINIMO_SEGUNDOS);
+        assert_eq!(config.motor.paralelo, 1);
+        assert_eq!(
+            config.verificacion.maximo_salida_al_modelo,
+            MAXIMO_SALIDA_AL_MODELO_POR_DEFECTO
+        );
+        assert_eq!(config.carpeta_de_instalacion(), Path::new("no-existe"));
+        assert!(matches!(
+            Config::interpretar("[motor]\n", &ruta),
+            Err(Error::ConfiguracionDelMotor(_))
+        ));
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub(super) fn pasar_con_el_motor<'a>(
     let config = &banco.para_la_tanda(config);
     let (ruta_modelo, nombre_modelo) = modelo_que_se_mide(config)?;
 
-    let ahora = chrono::Local::now();
+    let ahora = crate::calendario::ahora_local();
     let carpeta = carpeta_de_la_tanda(carpeta_banco, &ahora, &nombre_modelo);
     let trabajo = carpeta.join(CARPETA_DE_TRABAJO);
     crear_carpeta(&trabajo)?;
@@ -71,7 +71,7 @@ pub(super) fn pasar_con_el_motor<'a>(
 
     terminal.avisar(&mensajes::mensaje_calculando_huella(&ruta_modelo));
     let huella = huella_sha256(&ruta_modelo)?;
-    let binario = config.motor.binario.as_ref().map(|b| config.resolver(b));
+    let binario = config.ruta_del_motor().map(|motor| motor.ruta);
     let compilacion = compilacion_del_motor(binario.as_deref());
 
     let tope = Duration::from_secs(banco.tiempo_maximo_encargo_segundos);

@@ -3,11 +3,11 @@
 //! las pruebas.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::catalogo::{
-    leer_busqueda, leer_detalle, Busqueda, CatalogoDeModelos, DetalleDeRepositorio,
-    FicheroDelRepositorio, Repositorio, Respuesta,
+    leer_detalle, CatalogoDeModelos, DetalleDeRepositorio, FicheroDelRepositorio, Pagina, Respuesta,
 };
 use super::descarga::{Apertura, Fuente};
 use crate::error::{Error, Resultado};
@@ -38,36 +38,31 @@ pub fn sobra_espacio(_: &Path) -> Resultado<u64> {
     Ok(u64::MAX)
 }
 
-/// Una respuesta guardada de la búsqueda de Hugging Face.
-pub const BUSQUEDA: &str = include_str!("pruebas/busqueda.json");
 /// Un detalle guardado de un repositorio de bartowski, con licencia.
 pub const CON_LICENCIA: &str = include_str!("pruebas/detalle-con-licencia.json");
 
-/// Contesta cada búsqueda con la respuesta guardada y cada detalle con el de bartowski,
-/// cambiándole el nombre. Anota qué se le pidió, y falla en lo que se le diga.
+/// Contesta cada detalle con el de bartowski, cambiándole el nombre, y cada página y fichero de
+/// texto con lo que se le dé. Anota qué se le pidió, y falla en el detalle que se le diga.
 #[derive(Default)]
 pub struct CatalogoFalso {
     pub pedidos: RefCell<Vec<String>>,
+    /// El repositorio cuyo detalle falla, como sin red.
     pub falla_en: Option<String>,
     /// Ficheros que se ponen delante en cada detalle, para que se elijan antes que los de
     /// bartowski de su misma cuantización.
     pub anadidos: Vec<FicheroDelRepositorio>,
+    /// Las páginas de la lista, por su URL. Una URL que no está es un fallo de red.
+    pub paginas: BTreeMap<String, Pagina>,
+    /// Los ficheros de texto, por su URL. Uno que no está no existe.
+    pub ficheros_de_texto: BTreeMap<String, String>,
 }
 
 impl CatalogoDeModelos for CatalogoFalso {
-    fn buscar(&self, busqueda: &Busqueda) -> Resultado<Respuesta<Vec<Repositorio>>> {
-        self.pedidos.borrow_mut().push(busqueda.texto.clone());
-        if self.falla_en.as_deref() == Some(busqueda.texto.as_str()) {
-            return Err(Error::Revision("sin red".into()));
-        }
-        Ok(Respuesta {
-            datos: leer_busqueda(BUSQUEDA)?,
-            en_bruto: BUSQUEDA.into(),
-        })
-    }
-
     fn detalle(&self, repositorio: &str) -> Resultado<Respuesta<DetalleDeRepositorio>> {
         self.pedidos.borrow_mut().push(repositorio.to_string());
+        if self.falla_en.as_deref() == Some(repositorio) {
+            return Err(Error::Revision("sin red".into()));
+        }
         let mut datos = leer_detalle(CON_LICENCIA)?;
         datos.id = repositorio.to_string();
         datos.ficheros.splice(0..0, self.anadidos.iter().cloned());
@@ -75,5 +70,18 @@ impl CatalogoDeModelos for CatalogoFalso {
             datos,
             en_bruto: CON_LICENCIA.into(),
         })
+    }
+
+    fn listar(&self, url: &str) -> Resultado<Pagina> {
+        self.pedidos.borrow_mut().push(url.to_string());
+        self.paginas
+            .get(url)
+            .cloned()
+            .ok_or_else(|| Error::Revision(format!("sin red para «{url}»")))
+    }
+
+    fn fichero_de_texto(&self, url: &str) -> Resultado<Option<String>> {
+        self.pedidos.borrow_mut().push(url.to_string());
+        Ok(self.ficheros_de_texto.get(url).cloned())
     }
 }

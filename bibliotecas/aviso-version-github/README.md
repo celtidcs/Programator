@@ -14,9 +14,9 @@ aviso-version-github = { path = "bibliotecas/aviso-version-github" }
 
 Después, el programa prepara los ajustes con AjustesDeVersionNueva::para_repositorio, pasándole su repositorio con la forma dueño/nombre; los valida con OrigenDeLasVersiones::desde_ajustes; crea la consulta con ConsultaHttps::nueva, pasándole el origen ya validado y el resultado de proxy_del_sistema; y llama a comprobar con su propia versión, por ejemplo la que da env!("CARGO_PKG_VERSION"). El resultado es Ok(Some(aviso)) si hay una versión más nueva, Ok(None) si no la hay, y Err con un FalloDeComprobacion si algo falló. La llamada espera a la red, así que un programa con interfaz gráfica debe hacerla en un hilo de trabajo y recoger el resultado cuando llegue.
 
-Si el programa solo quiere saber cuál es la última versión publicada, sin compararla con la suya, llama a ultima_version con el origen y la consulta, y recibe una VersionSemantica. Y si quiere presentarse ante GitHub con su nombre y su versión, crea un ProgramaQueConsulta y prepara la consulta con ConsultaHttps::para_programa; la cabecera User-Agent queda entonces como mi-programa/1.2.0 seguido de aviso-version-github y su versión.
+Si el programa solo quiere saber cuál es la última versión publicada, sin compararla con la suya, llama a ultima_version con el origen y la consulta, y recibe una VersionSemantica. Y si quiere presentarse ante GitHub con su nombre y su versión, crea un ProgramaQueConsulta y prepara la consulta con ConsultaHttps::para_programa; la cabecera User-Agent queda entonces como mi-programa/1.2.0 seguido de aviso-version-github y su versión. Para comprobar sin red qué cabecera se enviará, cabecera_de_usuario_para la compone para un programa dado, o para ninguno, y el método cabecera_de_usuario de ConsultaDeVersion la da para una consulta ya preparada; en una consulta falsa no hace falta escribirlo. Por ejemplo, con un ProgramaQueConsulta de nombre mi-programa y versión 1.2.0, cabecera_de_usuario_para(Some(&programa)) da mi-programa/1.2.0 aviso-version-github/0.3.0, y cabecera_de_usuario_para(None) da aviso-version-github/0.3.0. Una prueba del programa puede así comparar la cabecera de su consulta real con la que espera, sin conectarse a ningún sitio.
 
-La carpeta documentacion reúne todo lo necesario para conectar la biblioteca de la misma forma en cualquier programa. Su punto de entrada es indice.md. La norma de integración fija la forma única de hacerlo, y el ejemplo integracion_de_referencia de la carpeta examples la aplica en código: Cargo lo compila y cargo test ejecuta sus pruebas. La carpeta también tiene la guía de la API y los problemas frecuentes. Qué programas usan la biblioteca, y los fallos que encuentran en ella, constan en el registro común de proyectos y bibliotecas, un archivo aparte que se guarda junto al repositorio de la biblioteca y no va con las copias.
+El ejemplo integracion_de_referencia de la carpeta examples es la integración de referencia: muestra en código la forma única de conectar la biblioteca, y los programas que la usan copian de él su módulo aviso_de_version, el único que hace la comprobación. Cargo lo compila y cargo test ejecuta sus pruebas, así que no puede quedarse atrás respecto de la biblioteca.
 
 Configuración
 
@@ -56,7 +56,7 @@ cargo doc --no-deps
 
 cargo audit
 
-Una de las pruebas lee este documento y los comentarios de documentación del código, y falla si encuentra marcas de Markdown o referencias al proceso con que se escribió.
+Una de las pruebas lee este documento y los comentarios de documentación del código, y falla si encuentra marcas de Markdown.
 
 Licencia
 
@@ -64,11 +64,15 @@ GPL-3.0 o posterior, la misma que el programa del que se separó. El texto ínte
 
 Historial de cambios
 
+Versión 0.3.0, del 28 de noviembre de 2026. No rompe la compatibilidad con la 0.2: añade cabecera_de_usuario_para, que dice sin red qué cabecera User-Agent enviará la consulta para un programa dado, y el método cabecera_de_usuario del rasgo ConsultaDeVersion, que la da para una consulta ya preparada y que las consultas falsas no tienen que escribir. Así un programa puede comprobar en sus pruebas que se presenta con su nombre. Hasta ahora no tenía forma de saberlo sin hacer una petición real: la cabecera quedaba guardada dentro del cliente HTTPS y no se podía consultar desde fuera de la biblioteca. ConsultaHttps::nueva y ConsultaHttps::para_programa componen ahora su cabecera con esa misma función, así que lo que dice cabecera_de_usuario_para es siempre lo que se envía. La cabecera sigue siendo la misma que en la 0.2, con la versión de la biblioteca al final, y un programa que no use lo nuevo no tiene que cambiar nada. Sube la versión menor porque crece la interfaz pública.
+
+Versión 0.2.4, del 24 de noviembre de 2026. Solo cambian las pruebas y la documentación del paquete. El README y los comentarios de Cargo.toml y del ejemplo de referencia ya no remiten a otros documentos: presentan el ejemplo integracion_de_referencia como la integración de referencia que copian los programas que usan la biblioteca. La prueba que busca en la documentación referencias al proceso de desarrollo pasa a un archivo de pruebas propio, aparte del código de la biblioteca, y la que busca marcas de Markdown sigue con las demás. El código y su comportamiento no cambian.
+
 Versión 0.2.3, del 23 de noviembre de 2026. Ningún archivo de la biblioteca contiene ya datos del equipo en que se desarrolla: ni rutas, ni nombres de personas, programas o máquinas, ni el correo personal del autor, que pasa a ser el que asigna GitHub. Una prueba nueva lo vigila en todos los archivos que se versionan, no solo en la documentación. El código y su comportamiento no cambian.
 
-Versión 0.2.2, del 23 de noviembre de 2026. Solo cambia la documentación: ya no cita rutas del equipo en que se escribe ni el nombre del programa del que se separó, para que pueda publicarse con la copia de cualquier programa. Una prueba nueva vigila que los documentos de la carpeta documentacion tampoco las citen. El código y su comportamiento no cambian.
+Versión 0.2.2, del 23 de noviembre de 2026. Solo cambia la documentación: ya no cita rutas del equipo en que se escribe ni el nombre del programa del que se separó, para que pueda publicarse con la copia de cualquier programa. Una prueba nueva vigila que los demás documentos de la biblioteca tampoco las citen. El código y su comportamiento no cambian.
 
-Versión 0.2.1, del 23 de noviembre de 2026. Solo cambia la documentación: el apartado de uso del README indica la ruta de la copia que lleva cada programa, bibliotecas/aviso-version-github, como manda la norma de integración, en lugar de una carpeta hermana. El código y su comportamiento no cambian.
+Versión 0.2.1, del 23 de noviembre de 2026. Solo cambia la documentación: el apartado de uso del README indica la ruta de la copia que lleva cada programa, bibliotecas/aviso-version-github, en lugar de una carpeta hermana. El código y su comportamiento no cambian.
 
 Versión 0.2.0, del 23 de noviembre de 2026. Rompe la compatibilidad en dos puntos: ConsultaHttps::nueva recibe ahora el origen ya validado en lugar de los ajustes, y FalloDeComprobacion tiene una variante nueva, IdentificacionNoValida. Añade ultima_version, para pedir la última versión sin compararla, y ProgramaQueConsulta con ConsultaHttps::para_programa, para que el programa se identifique en la cabecera User-Agent. Valida el nombre del servidor parte por parte, de modo que ahora se rechazan nombres como a..b o -a.com, que antes se aceptaban. Y prohíbe en la propia biblioteca el código inseguro y las llamadas que pueden acabar en pánico.
 

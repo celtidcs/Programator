@@ -39,6 +39,7 @@ pub(crate) fn atender(orden: Orden) -> Option<Orden> {
         }
         Orden::RegistroAnotar { tanda } => banco::anotar_en_el_registro(Path::new(&tanda)),
         Orden::RevisionBuscar => revision::buscar(),
+        Orden::Modelos => revision::modelos(),
         Orden::RevisionProponer => revision::proponer(),
         Orden::RetirarModelo { fichero } => revision::retirar(&fichero),
         Orden::DescargarModelo {

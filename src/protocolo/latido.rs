@@ -9,9 +9,9 @@
 //! no— declarando su estado (`reposo`, `atendiendo` o `error`), el encargo en curso si lo hay, y,
 //! salvo mientras atiende, cuándo será el próximo sondeo.
 
+use crate::calendario::FechaHoraLocal;
 use crate::error::{Error, Resultado};
 use crate::terminal::Terminal;
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -179,20 +179,20 @@ impl Latido {
 
     /// Crea un latido en estado de reposo calculando los tiempos a partir del momento actual
     /// y del intervalo en segundos del ciclo.
-    pub fn en_reposo(ahora: DateTime<Local>, intervalo_segundos: u64) -> Self {
+    pub fn en_reposo(ahora: FechaHoraLocal, intervalo_segundos: u64) -> Self {
         let (inicio, proximo) = calcular_tiempos_sondeo(ahora, intervalo_segundos);
         Self::reposo(inicio, proximo)
     }
 
     /// Crea un latido en estado de atención en el momento `ahora`. No lleva próximo sondeo.
-    pub fn en_atencion(ahora: DateTime<Local>, encargo: DetalleEncargo) -> Self {
+    pub fn en_atencion(ahora: FechaHoraLocal, encargo: DetalleEncargo) -> Self {
         Self::atendiendo(formatear_marca_tiempo(ahora), encargo)
     }
 
     /// Crea un latido en estado de error calculando los tiempos a partir del momento actual
     /// y del intervalo en segundos del ciclo.
     pub fn en_error(
-        ahora: DateTime<Local>,
+        ahora: FechaHoraLocal,
         intervalo_segundos: u64,
         encargo: Option<DetalleEncargo>,
         detalle_error: impl Into<String>,
@@ -203,32 +203,12 @@ impl Latido {
 
     /// Carga el latido desde disco. Si el fichero no existe, devuelve `None`.
     pub fn cargar(ruta: &Path) -> Resultado<Option<Self>> {
-        if !ruta.exists() {
-            return Ok(None);
-        }
-        let texto = std::fs::read_to_string(ruta).map_err(|causa| Error::Lectura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })?;
-        let latido =
-            serde_json::from_str(&texto).map_err(|e| super::lectura::fichero_corrupto(ruta, &e))?;
-        Ok(Some(latido))
+        super::json::cargar(ruta)
     }
 
     /// Guarda el latido en disco en formato JSON con sangría, creando los directorios padre si faltan.
     pub fn guardar(&self, ruta: &Path) -> Resultado<()> {
-        if let Some(padre) = ruta.parent() {
-            std::fs::create_dir_all(padre).map_err(|causa| Error::Escritura {
-                ruta: padre.to_path_buf(),
-                causa,
-            })?;
-        }
-        let texto = serde_json::to_string_pretty(self)
-            .map_err(|e| Error::Configuracion(mensaje_latido_sin_serializar(&e)))?;
-        std::fs::write(ruta, texto).map_err(|causa| Error::Escritura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })
+        super::json::guardar(self, ruta, mensaje_latido_sin_serializar)
     }
 
     /// Intenta guardar el latido en disco; si falla, avisa por la salida de errores de `terminal`
@@ -258,8 +238,8 @@ pub fn advertencia_escritura_fallida(error: &Error) -> String {
 }
 
 /// Formatea una fecha y hora local con el patrón estándar ISO sin microsegundos.
-fn formatear_marca_tiempo(dt: DateTime<Local>) -> String {
-    dt.format(super::canal::FORMATO_DE_LA_HORA_DEL_LATIDO)
+fn formatear_marca_tiempo(dt: FechaHoraLocal) -> String {
+    dt.strftime(super::canal::FORMATO_DE_LA_HORA_DEL_LATIDO)
         .to_string()
 }
 
@@ -268,14 +248,14 @@ fn formatear_marca_tiempo(dt: DateTime<Local>) -> String {
 ///
 /// **Función pura:** no llama al reloj del sistema, lo que permite probar los cálculos de sondeo
 /// con valores deterministas.
-fn calcular_tiempos_sondeo(ahora: DateTime<Local>, intervalo_segundos: u64) -> (String, String) {
+fn calcular_tiempos_sondeo(ahora: FechaHoraLocal, intervalo_segundos: u64) -> (String, String) {
     // Con sumas comprobadas: un intervalo enorme entraría en pánico, y uno por encima de
     // `i64::MAX` se volvería negativo. Si no se puede sumar, el más lejano posible.
     let proximo = i64::try_from(intervalo_segundos)
         .ok()
-        .and_then(chrono::TimeDelta::try_seconds)
-        .and_then(|intervalo| ahora.checked_add_signed(intervalo))
-        .unwrap_or(DateTime::<Local>::MAX_UTC.with_timezone(&Local));
+        .map(crate::calendario::segundos)
+        .and_then(|intervalo| crate::calendario::sumar_en_su_zona(&ahora, intervalo))
+        .unwrap_or_else(|| crate::calendario::lo_mas_lejano_en_su_zona(&ahora));
     (
         formatear_marca_tiempo(ahora),
         formatear_marca_tiempo(proximo),
@@ -326,7 +306,6 @@ mod pruebas {
         assert_eq!(acotada.chars().count(), TOPE_CARACTERES_RESUMEN - 2);
         assert!(acotada.ends_with("áá…"), "{acotada}");
     }
-    use chrono::TimeZone;
 
     /// Un intervalo enorme en el TOML no hace entrar en pánico la suma de fechas.
     #[test]
@@ -334,16 +313,15 @@ mod pruebas {
         for enorme in [100_000_000_000_000_000, u64::MAX] {
             let (inicio, proximo) = calcular_tiempos_sondeo(fecha_fija(10, 0, 0), enorme);
             assert_eq!(inicio, formatear_marca_tiempo(fecha_fija(10, 0, 0)));
-            // La fecha más lejana que se puede escribir: el año va con signo, «+262143-…».
-            assert!(proximo.starts_with('+'), "{enorme}: {proximo}");
+            // La fecha más lejana que el calendario sabe escribir, en el año 9999.
+            assert!(proximo.starts_with("9999-12-"), "{enorme}: {proximo}");
         }
     }
 
-    fn fecha_fija(hora: u32, minuto: u32, segundo: u32) -> DateTime<Local> {
-        Local
-            .with_ymd_and_hms(2026, 9, 25, hora, minuto, segundo)
-            .single()
-            .expect("fecha válida")
+    fn fecha_fija(hora: i8, minuto: i8, segundo: i8) -> FechaHoraLocal {
+        crate::calendario::en_la_zona_del_sistema(
+            crate::calendario::dia(2026, 9, 25).at(hora, minuto, segundo, 0),
+        )
     }
 
     #[test]
@@ -477,7 +455,7 @@ mod pruebas {
     #[test]
     fn constructores_semanticos_usan_reloj_inyectado_correctamente() {
         let ahora = fecha_fija(10, 30, 0);
-        let latido_reposo = Latido::en_reposo(ahora, 120);
+        let latido_reposo = Latido::en_reposo(ahora.clone(), 120);
         assert_eq!(latido_reposo.estado, EstadoLatido::Reposo);
         assert_eq!(latido_reposo.marca_tiempo, "2026-09-25 10:30:00");
         assert_eq!(
@@ -486,7 +464,7 @@ mod pruebas {
         );
 
         let detalle = DetalleEncargo::nuevo("claude.md", "encargo");
-        let latido_atendiendo = Latido::en_atencion(ahora, detalle);
+        let latido_atendiendo = Latido::en_atencion(ahora.clone(), detalle);
         assert_eq!(latido_atendiendo.estado, EstadoLatido::Atendiendo);
         // Uso real del 26/11: mientras se atiende no se sondea hasta terminar la llamada en curso,
         // así que el latido no promete ninguna hora.

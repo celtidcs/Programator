@@ -307,8 +307,6 @@ if [ -f "$TOML" ]; then
 else
     cp "$AQUI/programator.ejemplo.toml" "$TOML"
     bien "Creado «programator.toml» a partir del ejemplo."
-    nota "Repasalo, y cambia «[motor] binario» a «herramientas/llama-server», sin «.exe»:"
-    nota "el ejemplo viene escrito para Windows."
 fi
 
 titulo "Comprobacion"

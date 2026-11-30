@@ -69,6 +69,12 @@ pub fn ruta_del_latido(carpeta: &Path, agente: &str, nombre_fichero: &str) -> Pa
     carpeta_del_agente(carpeta, agente).join(nombre_fichero)
 }
 
+/// La ruta del latido como la lee otro agente desde la raíz del proyecto, con barras `/` en todos
+/// los sistemas: la que da la guía. La misma carpeta que `ruta_del_latido`.
+pub fn ruta_del_latido_en_la_guia(agente: &str, nombre_fichero: &str) -> String {
+    crate::protocolo::carpetas::en_el_espacio_del_agente(agente, nombre_fichero)
+}
+
 /// Dónde se añade cada línea del historial de encaje, una por arranque.
 pub fn ruta_del_encaje_historico(carpeta: &Path, agente: &str) -> PathBuf {
     carpeta_del_agente(carpeta, agente).join(NOMBRE_DEL_ENCAJE_HISTORICO)
@@ -149,6 +155,17 @@ mod pruebas {
         assert_eq!(
             calculada,
             Path::new("/trabajo/.gestor/programator/latido.json")
+        );
+    }
+
+    /// P3: la guía da la misma ruta que usa el latido, con el nombre y el fichero configurados.
+    #[test]
+    fn la_ruta_del_latido_de_la_guia_es_la_del_latido() {
+        let en_la_guia = ruta_del_latido_en_la_guia("Ayudante", "estado.json");
+        assert_eq!(en_la_guia, ".gestor/ayudante/estado.json");
+        assert_eq!(
+            Path::new("/trabajo").join(&en_la_guia),
+            ruta_del_latido(Path::new("/trabajo"), "Ayudante", "estado.json")
         );
     }
 

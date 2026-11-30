@@ -8,7 +8,6 @@ use super::sin_atender::fecha_de_ahora;
 use super::ResumenPasada;
 use crate::arnes::registro_de_encargos::{EstadoDelEncargo, RegistroDeEncargos};
 use crate::protocolo::{DetalleEncargo, Encargo, Latido};
-use chrono::Local;
 
 /// Quien atiende, en lugar del modelo, los encargos que no son para el modelo: los de la revisión
 /// de modelos. El modelo no los ve nunca.
@@ -63,8 +62,11 @@ pub(super) fn atender_con_el_revisor(
 ) {
     let terminal = pasada.ajustes.terminal;
     for encargo in encargos {
-        Latido::en_atencion(Local::now(), DetalleEncargo::del_encargo(&encargo))
-            .guardar_con_aviso(pasada.ruta_latido, terminal);
+        Latido::en_atencion(
+            crate::calendario::ahora_local(),
+            DetalleEncargo::del_encargo(&encargo),
+        )
+        .guardar_con_aviso(pasada.ruta_latido, terminal);
         let quien = pasada.canal.cabecera_de(&encargo);
         let cuerpo = revisor.atender(
             &encargo.de,
@@ -136,9 +138,12 @@ fn publicar_lo_del_arnes(
         Ok(()) => {
             resumen.atendidos += 1;
             // Como tras un encargo del modelo: publicada, ya no se está atendiendo.
-            Latido::en_reposo(Local::now(), pasada.ajustes.intervalo_segundos)
-                .con_modelo_cargado(modelo_cargado.clone())
-                .guardar_con_aviso(pasada.ruta_latido, terminal);
+            Latido::en_reposo(
+                crate::calendario::ahora_local(),
+                pasada.ajustes.intervalo_segundos,
+            )
+            .con_modelo_cargado(modelo_cargado.clone())
+            .guardar_con_aviso(pasada.ruta_latido, terminal);
         }
         Err(fallo) => {
             resumen.fallidos += 1;

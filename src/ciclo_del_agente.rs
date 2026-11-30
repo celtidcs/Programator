@@ -10,6 +10,7 @@ mod informe_de_arranque;
 mod modelos_que_faltan;
 mod ninguno_cabe;
 mod preparacion;
+mod recordatorio_de_la_tabla;
 mod version_nueva;
 mod vigilancia;
 
@@ -33,7 +34,13 @@ pub(crate) fn ejecutar(orden: Orden) -> Resultado<()> {
     let aviso_de_version = version_nueva::arrancar_el_aviso_de_version(&config);
     let encaje = informe_de_arranque::informar_del_arranque(&config, &orden);
     let registro = guia_del_equipo::leer_el_registro_de_modelos(&config);
-    let disponibles = arranque::disponibles::reunir(&config, encaje.gpu.as_ref(), &registro);
+    guia_del_equipo::avisar_de_las_notas_de_un_banco_anterior(&registro);
+    let disponibles = arranque::disponibles::reunir(
+        &config,
+        encaje.gpu.as_ref(),
+        programator::motor::hardware::describir_ram(),
+        &registro,
+    );
     if let Some(disponibles) = &disponibles {
         eprintln!(
             "{}",

@@ -21,7 +21,6 @@ use crate::arnes::preparacion::pedido::es_preparacion;
 use crate::arnes::registro_de_encargos::{disco, migracion, EstadoDelEncargo, RegistroDeEncargos};
 use crate::error::Resultado;
 use crate::protocolo::{Canal, Delta, Encargo, Latido, RegistroLectura, ResumenLeido};
-use chrono::Local;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -248,10 +247,8 @@ fn registrar_lo_nuevo(
     disco::guardar_las_cambiadas(carpeta_encargos, fichas)?;
     let (presentes, existentes) = encargos_presentes(nuevo.agente, nuevo.buzones, nuevo.deltas);
     let plazo = i64::try_from(ajustes.olvidar_lo_cerrado_tras_minutos)
-        .ok()
-        .and_then(chrono::Duration::try_minutes)
-        .unwrap_or(chrono::Duration::MAX);
-    for id in fichas.podar(&presentes, &existentes, Local::now().naive_local(), plazo) {
+        .map_or(crate::calendario::Lapso::MAX, crate::calendario::minutos);
+    for id in fichas.podar(&presentes, &existentes, crate::calendario::ahora(), plazo) {
         disco::borrar(carpeta_encargos, &id)?;
     }
     disco::guardar_las_cambiadas(carpeta_encargos, fichas)
@@ -419,7 +416,7 @@ fn confirmar_las_propuestas(
 /// pasada sigue: es información, no trabajo pendiente.
 fn poner_al_dia_las_entregas(carpeta: &Path, agente: &str, ajustes: &Ajustes) {
     let ruta = crate::arnes::espacio::ruta_de_las_entregas(carpeta, agente);
-    let ahora = Local::now().naive_local();
+    let ahora = crate::calendario::ahora();
     let candidatos = carpeta.join(crate::arnes::herramientas::carpeta_de_candidatos(agente));
     match crate::arnes::entregas::al_dia::poner_al_dia(
         &ruta,
@@ -468,7 +465,7 @@ fn preparar_el_primer_grupo(
         Ok(preparacion) => PrimerGrupo::Preparado(grupo, Ok(preparacion)),
         Err(fallo) => {
             Latido::en_error(
-                Local::now(),
+                crate::calendario::ahora_local(),
                 ajustes.intervalo_segundos,
                 None,
                 fallo.to_string(),

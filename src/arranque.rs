@@ -9,7 +9,7 @@ mod pruebas;
 mod sondeo;
 pub mod vigilante;
 
-pub use self::guia::{instalar_normas, publicar_guia};
+pub use self::guia::{componer_la_guia, instalar_normas, publicar_guia, DatosDeLaGuia};
 pub use self::mensajes::{
     bloque, cadencia_sondeo, mensaje_argumento_falta_valor, mensaje_argumento_no_entendido,
     mensaje_atendiendo_pendientes, mensaje_canal_parcialmente_ilegible, mensaje_carpeta_de_trabajo,

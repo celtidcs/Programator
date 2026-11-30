@@ -1,6 +1,7 @@
 //! Las llamadas a Windows que aíslan la comprobación local: la integridad baja y el Job Object.
 //!
-//! Es el único fichero del proyecto con `unsafe`. Cada bloque dice qué garantiza el código que lo
+//! Es uno de los tres ficheros del proyecto con `unsafe`, con `src/motor/hardware/dxgi.rs` y
+//! `src/motor/hardware/memoria_windows.rs`. Cada bloque dice qué garantiza el código que lo
 //! rodea para que la llamada sea correcta. Lo que decide cuándo y con qué se llama vive fuera, en
 //! código seguro.
 //!

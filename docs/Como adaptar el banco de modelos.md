@@ -7,7 +7,7 @@ Apartado 1. Qué es el banco y para qué sirve
 
 El banco de modelos es una colección de encargos con la solución conocida. Programator se los pasa a un modelo local, uno detrás de otro, por el mismo ciclo con que atiende los encargos de verdad, y al final deja una nota por cada clase de trabajo, la velocidad y la memoria que necesitó. Con esas cifras se decide si el modelo sirve para lo que se le va a pedir.
 
-El banco que trae Programator está en la carpeta evaluacion/banco/. Dentro hay cuatro cosas. El fichero banco.toml es la configuración del banco; lo creas tú, y para ello te sirve de guía banco.ejemplo.toml, que está al lado y trae todas las claves, comentadas, con su valor por defecto. La carpeta encargos/ tiene una carpeta por encargo, como E01/, E03/ y las demás. La carpeta resultados/ tiene una carpeta por tanda, y la crea el banco.
+El banco que trae Programator está en la carpeta evaluacion/banco/. Dentro hay cuatro cosas. El fichero banco.toml es la configuración del banco. En el repositorio lo creas tú, y para ello te sirve de guía banco.ejemplo.toml, que está al lado y trae todas las claves, comentadas, con su valor por defecto; el paquete portable ya trae su banco/banco.toml, hecho a partir de ese ejemplo. La carpeta encargos/ tiene una carpeta por encargo, como E01/, E03/ y las demás. La carpeta resultados/ tiene una carpeta por tanda, y la crea el banco.
 
 Puedes usar ese banco, cambiarlo o hacer uno tuyo en otra carpeta con la misma forma.
 
@@ -136,7 +136,7 @@ Hay dos reglas que evitan pruebas que pasan sin probar nada.
 
 La primera es que el nombre de cada comprobación aparece literalmente en sus pruebas. La orden lo pasa como argumento y el programa de pruebas lo busca; un nombre que no existe tiene que terminar con un código distinto de 0. Así una errata en la ficha no se convierte en una prueba que siempre pasa.
 
-La segunda es que el código del modelo no tiene red. La orden de compilar y las comprobaciones lo ejecutan, y si intenta conectarse fuera del equipo ese paso falla aunque la orden saliera bien. Lo que necesite descargar va en [preparar]. Si las pruebas necesitan un servidor, lo levantan ellas en 127.0.0.1, que sí está permitido.
+La segunda es que el código del modelo no tiene red. La orden de compilar y las comprobaciones lo ejecutan, y si intenta conectarse fuera del equipo ese paso falla aunque la orden saliera bien. Lo que necesite descargar va en [preparar]. Si las pruebas necesitan un servidor, lo levantan ellas en 127.0.0.1, que sí está permitido. En Linux, además, la orden se corta en cuanto se ve el intento, en vez de esperar a que la conexión se rinda. Una consulta de nombres sola no cuenta como intento en ningún sistema: en Windows la hace un servicio del sistema y no el programa, y en Linux va al resolutor del equipo en 127.0.0.53, que dentro del espacio de red del código no existe y falla al momento.
 
 
 La rúbrica de un encargo de código
@@ -176,7 +176,7 @@ La clave auditado es obligatoria. Es la ruta, dentro de partida/, del fichero qu
 
 Las secciones [[defectos]] son obligatorias en formas y validaciones, y están prohibidas en fichero_limpio. Cada una lleva lineas (cualquier línea donde se pueda señalar), tipo y descripcion.
 
-Un hallazgo acierta si cita una línea que está a margen_lineas líneas o menos (de banco.toml) de alguna de las lineas de un defecto. El tipo no cuenta para acertar. El fichero auditado tiene que estar limpio fuera de los defectos sembrados, porque cualquier otro hallazgo cuenta como inventado.
+Un hallazgo acierta si cita una línea que está a margen_lineas líneas o menos (de banco.toml) de alguna de las lineas de un defecto. El tipo no cuenta para acertar. El fichero auditado tiene que estar limpio fuera de los defectos sembrados, porque cualquier otro hallazgo cuenta como inventado. En fichero_limpio, una respuesta sin ningún hallazgo solo saca la nota máxima si tiene una línea que diga SIN HALLAZGOS, sola, y su enunciado tiene que pedirla así: callar o contestar otra cosa no es auditar, y vale un 0. Con hallazgos, cada uno resta un punto.
 
 
 Encargos de criterio y diagnóstico
@@ -449,7 +449,7 @@ Apartado 11. Pedirle encargos nuevos al agente de pago
 
 No hace falta escribir los encargos a mano. El agente de pago que dirige a Programator (Claude, Codex, Gemini u otro) puede escribirlos por ti siguiendo el mismo formato que los del banco, y es la forma más cómoda de medir un modelo en un área que el banco no cubre: otro lenguaje, otra clase de trabajo o los problemas típicos de tu proyecto.
 
-Basta con abrirlo en la carpeta donde está instalado Programator y pedírselo en lenguaje normal. Por ejemplo: «Lee docs/Como adaptar el banco de modelos.md (junto al ejecutable, Como adaptar el banco de modelos.md) y los encargos que ya hay en evaluacion/banco/encargos/. Escribe tres encargos nuevos de PHP que midan si un modelo sabe validar formularios, con el mismo formato que los existentes: su ficha.toml, su enunciado.md, su rúbrica, sus pruebas ocultas y una solución de referencia. Si hace falta, declara el lenguaje en banco.toml. Después comprueba cada encargo con su referencia, como dice el apartado 9, y dime qué has creado.»
+Basta con abrirlo en la carpeta donde está instalado Programator y pedírselo en lenguaje normal. Por ejemplo: «Lee docs/Como adaptar el banco de modelos.md y los encargos que ya hay en evaluacion/banco/encargos/. Escribe tres encargos nuevos de PHP que midan si un modelo sabe validar formularios, con el mismo formato que los existentes: su ficha.toml, su enunciado.md, su rúbrica, sus pruebas ocultas y una solución de referencia. Si hace falta, declara el lenguaje en banco.toml. Después comprueba cada encargo con su referencia, como dice el apartado 9, y dime qué has creado.»
 
 Conviene pedirle tres cosas. La primera, que tome como modelo un encargo de la misma familia que el que quieres, de oficio, de criterio o de auditoría, porque cada familia lleva ficheros distintos. La segunda, que escriba también la solución de referencia y compruebe con ella las pruebas ocultas: un encargo con pruebas que ni la solución buena pasa mide mal a todos los modelos. La tercera, que te diga qué lenguajes necesitan los encargos nuevos, para que sepas si tienes que instalar algo en el equipo.
 

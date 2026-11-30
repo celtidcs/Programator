@@ -1,0 +1,333 @@
+[
+ {
+  "id": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+  "cardData": {
+   "license": "apache-2.0",
+   "base_model": [
+    "Qwen/Qwen3-0.6B-Base"
+   ]
+  },
+  "gated": false,
+  "lastModified": "2025-07-14T23:19:36.000Z",
+  "likes": 595,
+  "downloads": 200788,
+  "gguf": {
+   "total": 595776512,
+   "architecture": "qwen3",
+   "context_length": 32768,
+   "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+   "bos_token": "<|endoftext|>",
+   "eos_token": "<|endoftext|>",
+   "pooling_type": 3,
+   "totalFileSize": 1197629632
+  },
+  "tags": [
+   "gguf",
+   "arxiv:2506.05176",
+   "base_model:Qwen/Qwen3-0.6B-Base",
+   "base_model:quantized:Qwen/Qwen3-0.6B-Base",
+   "license:apache-2.0",
+   "endpoints_compatible",
+   "region:us",
+   "feature-extraction"
+  ]
+ },
+ {
+  "id": "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+  "cardData": {
+   "license": "other",
+   "license_name": "qwen-research",
+   "base_model": [
+    "Qwen/Qwen2.5-Coder-3B-Instruct"
+   ]
+  },
+  "gated": false,
+  "lastModified": "2024-11-11T13:42:52.000Z",
+  "likes": 206,
+  "downloads": 95864,
+  "gguf": {
+   "total": 3397103616,
+   "architecture": "qwen2",
+   "context_length": 32768,
+   "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+   "bos_token": "<|endoftext|>",
+   "eos_token": "<|im_end|>",
+   "totalFileSize": 6800646592
+  },
+  "tags": [
+   "transformers",
+   "gguf",
+   "code",
+   "codeqwen",
+   "chat",
+   "qwen",
+   "qwen-coder",
+   "text-generation",
+   "en",
+   "arxiv:2409.12186",
+   "arxiv:2407.10671",
+   "base_model:Qwen/Qwen2.5-Coder-3B-Instruct",
+   "base_model:quantized:Qwen/Qwen2.5-Coder-3B-Instruct",
+   "license:other",
+   "endpoints_compatible",
+   "region:us",
+   "conversational"
+  ],
+  "pipeline_tag": "text-generation"
+ },
+ {
+  "id": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+  "cardData": {
+   "license": "apache-2.0",
+   "base_model": [
+    "Qwen/Qwen3-VL-8B-Instruct"
+   ]
+  },
+  "gated": false,
+  "lastModified": "2025-11-01T03:21:00.000Z",
+  "likes": 233,
+  "downloads": 2727208,
+  "gguf": {
+   "total": 8190735360,
+   "architecture": "qwen3vl",
+   "context_length": 262144,
+   "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+   "bos_token": "<|endoftext|>",
+   "eos_token": "<|im_end|>",
+   "totalFileSize": 16388044896
+  },
+  "tags": [
+   "transformers",
+   "gguf",
+   "image-text-to-text",
+   "arxiv:2505.09388",
+   "arxiv:2502.13923",
+   "arxiv:2409.12191",
+   "arxiv:2308.12966",
+   "base_model:Qwen/Qwen3-VL-8B-Instruct",
+   "base_model:quantized:Qwen/Qwen3-VL-8B-Instruct",
+   "license:apache-2.0",
+   "endpoints_compatible",
+   "region:us",
+   "conversational"
+  ],
+  "pipeline_tag": "image-text-to-text"
+ },
+ {
+  "id": "google/gemma-3-4b-it-qat-q4_0-gguf",
+  "cardData": {
+   "base_model": "google/gemma-3-4b-it",
+   "license": "gemma"
+  },
+  "gated": "manual",
+  "lastModified": "2025-04-11T00:58:36.000Z",
+  "likes": 345,
+  "downloads": 1988,
+  "gguf": {
+   "total": 3880099328,
+   "architecture": "gemma3",
+   "context_length": 131072,
+   "chat_template": "{%- for message in messages %}{{- message.content }}{%- endfor %}",
+   "bos_token": "<bos>",
+   "eos_token": "<eos>",
+   "totalFileSize": 3155051328
+  },
+  "tags": [
+   "gguf",
+   "gemma3",
+   "gemma",
+   "google",
+   "image-text-to-text",
+   "arxiv:1905.07830",
+   "arxiv:1905.10044",
+   "arxiv:1911.11641",
+   "arxiv:1904.09728",
+   "arxiv:1705.03551",
+   "arxiv:1911.01547",
+   "arxiv:1907.10641",
+   "arxiv:1903.00161",
+   "arxiv:2009.03300",
+   "arxiv:2304.06364",
+   "arxiv:2103.03874",
+   "arxiv:2110.14168",
+   "arxiv:2311.12022",
+   "arxiv:2108.07732",
+   "arxiv:2107.03374",
+   "arxiv:2210.03057",
+   "arxiv:2106.03193",
+   "arxiv:1910.11856",
+   "arxiv:2502.12404",
+   "arxiv:2502.21228",
+   "arxiv:2404.16816",
+   "arxiv:2104.12756",
+   "arxiv:2311.16502",
+   "arxiv:2203.10244",
+   "arxiv:2404.12390",
+   "arxiv:1810.12440",
+   "arxiv:1908.02660",
+   "arxiv:2312.11805",
+   "base_model:google/gemma-3-4b-it",
+   "base_model:quantized:google/gemma-3-4b-it",
+   "license:gemma",
+   "endpoints_compatible",
+   "region:us",
+   "conversational"
+  ],
+  "pipeline_tag": "image-text-to-text"
+ },
+ {
+  "id": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+  "cardData": {
+   "license": "apache-2.0",
+   "base_model": [
+    "google/gemma-4-E4B-it-qat-q4_0-unquantized"
+   ]
+  },
+  "gated": false,
+  "lastModified": "2026-07-17T21:23:49.000Z",
+  "likes": 210,
+  "downloads": 1027542,
+  "gguf": {
+   "total": 7463013674,
+   "architecture": "gemma4",
+   "context_length": 131072,
+   "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+   "bos_token": "<bos>",
+   "eos_token": "<eos>",
+   "totalFileSize": 5154941280
+  },
+  "tags": [
+   "gguf",
+   "any-to-any",
+   "arxiv:2607.02770",
+   "base_model:google/gemma-4-E4B-it-qat-q4_0-unquantized",
+   "base_model:quantized:google/gemma-4-E4B-it-qat-q4_0-unquantized",
+   "license:apache-2.0",
+   "endpoints_compatible",
+   "region:us",
+   "conversational"
+  ],
+  "pipeline_tag": "any-to-any"
+ },
+ {
+  "id": "microsoft/VibeVoice-ASR-BitNet",
+  "cardData": {
+   "license": "mit"
+  },
+  "gated": false,
+  "lastModified": "2026-07-24T06:03:32.000Z",
+  "likes": 218,
+  "downloads": 103414,
+  "gguf": {
+   "total": 1777088000,
+   "architecture": "qwen2",
+   "context_length": 65536,
+   "chat_template": "{%- for message in messages %}{{- message.content }}{%- endfor %}",
+   "totalFileSize": 992877600
+  },
+  "tags": [
+   "ggml",
+   "safetensors",
+   "gguf",
+   "vibevoice",
+   "ASR",
+   "quantization",
+   "cpu-inference",
+   "bitnet",
+   "multilingual",
+   "automatic-speech-recognition",
+   "en",
+   "zh",
+   "fr",
+   "it",
+   "ko",
+   "pt",
+   "vi",
+   "arxiv:2607.21075",
+   "license:mit",
+   "endpoints_compatible",
+   "region:us",
+   "conversational"
+  ],
+  "pipeline_tag": "automatic-speech-recognition"
+ },
+ {
+  "id": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+  "cardData": {
+   "base_model": "meta-llama/Meta-Llama-3.1-8B-Instruct",
+   "license": "llama3.1"
+  },
+  "gated": false,
+  "lastModified": "2024-12-01T04:12:27.000Z",
+  "likes": 440,
+  "downloads": 397482,
+  "gguf": {
+   "total": 8030261312,
+   "architecture": "llama",
+   "context_length": 131072,
+   "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+   "bos_token": "<|begin_of_text|>",
+   "eos_token": "<|eot_id|>",
+   "totalFileSize": 32128885888
+  },
+  "tags": [
+   "gguf",
+   "facebook",
+   "meta",
+   "pytorch",
+   "llama",
+   "llama-3",
+   "text-generation",
+   "en",
+   "de",
+   "fr",
+   "it",
+   "pt",
+   "hi",
+   "es",
+   "th",
+   "base_model:meta-llama/Llama-3.1-8B-Instruct",
+   "base_model:quantized:meta-llama/Llama-3.1-8B-Instruct",
+   "license:llama3.1",
+   "endpoints_compatible",
+   "region:us",
+   "conversational"
+  ],
+  "pipeline_tag": "text-generation"
+ },
+ {
+  "id": "unsloth/Qwen3.8-27B-GGUF",
+  "cardData": {
+   "base_model": [
+    "Qwen/Qwen3.8-27B"
+   ],
+   "license": "apache-2.0"
+  },
+  "gated": false,
+  "lastModified": "2026-11-12T02:15:52.000Z",
+  "likes": 7205,
+  "downloads": 8456306,
+  "gguf": {
+   "total": 27320697856,
+   "architecture": "qwen35",
+   "context_length": 262144,
+   "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+   "bos_token": "<|endoftext|>",
+   "eos_token": "<|im_end|>",
+   "totalFileSize": 16056478688
+  },
+  "tags": [
+   "gguf",
+   "qwen3_5",
+   "unsloth",
+   "qwen",
+   "base_model:Qwen/Qwen3.8-27B",
+   "base_model:quantized:Qwen/Qwen3.8-27B",
+   "license:apache-2.0",
+   "endpoints_compatible",
+   "region:us",
+   "imatrix",
+   "conversational"
+  ]
+ }
+]

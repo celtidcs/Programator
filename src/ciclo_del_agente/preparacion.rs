@@ -8,7 +8,7 @@ use super::ninguno_cabe::avisar_de_que_ninguno_cabe;
 use programator::arnes::{espacio, normas, sesion};
 use programator::arranque::{self, instalar_normas};
 use programator::config::Config;
-use programator::error::{Error, Resultado};
+use programator::error::Resultado;
 use std::path::{Path, PathBuf};
 
 /// Deja la carpeta de trabajo lista para el ciclo: las instrucciones del agente, el canal, su foto
@@ -22,10 +22,7 @@ pub(super) fn preparar_la_carpeta(
     instalar_las_instrucciones(carpeta, config)?;
 
     let carpeta_del_canal = programator::protocolo::carpetas::carpeta_del_canal(carpeta);
-    std::fs::create_dir_all(&carpeta_del_canal).map_err(|causa| Error::Escritura {
-        ruta: carpeta_del_canal.clone(),
-        causa,
-    })?;
+    programator::ficheros::crear_carpeta(&carpeta_del_canal)?;
 
     // La foto, antes de publicar nada en el buzón propio: un aviso publicado antes haría creer
     // que Programator ya respondió en este canal, y se darían por vistos encargos sin atender.
@@ -50,10 +47,7 @@ pub(super) fn preparar_la_carpeta(
 /// instala en el espacio propio del agente, no en la raíz de un repositorio que no es suyo.
 fn instalar_las_instrucciones(carpeta: &Path, config: &Config) -> Resultado<()> {
     let plantilla = config.resolver(&config.agente.plantilla_normas);
-    let texto_plantilla = std::fs::read_to_string(&plantilla).map_err(|causa| Error::Lectura {
-        ruta: plantilla.clone(),
-        causa,
-    })?;
+    let texto_plantilla = programator::ficheros::leer(&plantilla)?;
     let instrucciones = normas::componer(&texto_plantilla, &config.verificacion.comprobadores);
     let destino_normas = espacio::normas_en_uso(carpeta, &config.agente.nombre);
     if instalar_normas(&destino_normas, &instrucciones)? {

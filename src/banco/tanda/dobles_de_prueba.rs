@@ -87,7 +87,7 @@ pub(super) fn datos() -> DatosDeTanda {
         modelo: "doble".into(),
         huella_sha256: "00".repeat(32),
         compilacion_motor: COMPILACION_DESCONOCIDA.into(),
-        version_programator: "0.11.0".into(),
+        version_programator: "1.4.0".into(),
         fecha: "2026-11-11 10:00".into(),
         semillas: vec![42],
         temperatura: 0.2,

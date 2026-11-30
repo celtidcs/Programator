@@ -8,8 +8,9 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-/// Dentro del espacio de Programator en el proyecto: lo que no se versiona y se puede borrar.
-pub const CARPETA_POR_DEFECTO: &str = ".gestor/programator/preparacion";
+/// La subcarpeta del espacio del agente donde se hacen las copias si `[preparacion] carpeta` no
+/// dice otra: lo que no se versiona y se puede borrar, junto a lo demás del agente.
+pub const CARPETA_EN_EL_ESPACIO_DEL_AGENTE: &str = "preparacion";
 /// Medio gigabyte: un proyecto de código con su historia cabe de sobra, y una carpeta de datos o
 /// de compilaciones que se coló en git no llena el disco a escondidas.
 pub const TOPE_MIB_POR_DEFECTO: u64 = 512;
@@ -21,9 +22,10 @@ pub const TIEMPO_MAXIMO_POR_DEFECTO_SEGUNDOS: u64 = 600;
 /// La sección entera.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Preparacion {
-    /// Dónde se hacen las copias, relativa a la carpeta de trabajo.
-    #[serde(default = "carpeta_por_defecto")]
-    pub carpeta: String,
+    /// Dónde se hacen las copias, relativa a la carpeta de trabajo. Sin ella, en el espacio del
+    /// agente: ver [`Preparacion::carpeta_de_las_copias`].
+    #[serde(default)]
+    pub carpeta: Option<String>,
     /// Lo más que puede ocupar lo que se copia, en MiB. Por encima no se copia nada.
     #[serde(default = "tope_mib_por_defecto")]
     pub tope_mib: u64,
@@ -58,9 +60,6 @@ pub struct OrdenesDeLaExtension {
     pub aisladas: Vec<Vec<String>>,
 }
 
-fn carpeta_por_defecto() -> String {
-    CARPETA_POR_DEFECTO.to_string()
-}
 fn tope_mib_por_defecto() -> u64 {
     TOPE_MIB_POR_DEFECTO
 }
@@ -74,7 +73,7 @@ fn tiempo_maximo_por_defecto() -> u64 {
 impl Default for Preparacion {
     fn default() -> Self {
         Self {
-            carpeta: carpeta_por_defecto(),
+            carpeta: None,
             tope_mib: tope_mib_por_defecto(),
             dias_de_vida: dias_de_vida_por_defecto(),
             tiempo_maximo_segundos: tiempo_maximo_por_defecto(),
@@ -85,6 +84,18 @@ impl Default for Preparacion {
 }
 
 impl Preparacion {
+    /// Dónde se hacen las copias del agente `agente`, relativa a la carpeta de trabajo: la de
+    /// `carpeta` si se escribió, y si no `.gestor/<agente>/preparacion`, en su espacio. Con el
+    /// nombre de fábrica es `.gestor/programator/preparacion`.
+    pub fn carpeta_de_las_copias(&self, agente: &str) -> String {
+        self.carpeta.clone().unwrap_or_else(|| {
+            crate::protocolo::carpetas::en_el_espacio_del_agente(
+                agente,
+                CARPETA_EN_EL_ESPACIO_DEL_AGENTE,
+            )
+        })
+    }
+
     /// Las órdenes para una extensión, sin distinguir mayúsculas.
     pub fn ordenes_de(&self, extension: &str) -> Option<&OrdenesDeLaExtension> {
         self.ordenes
@@ -102,10 +113,29 @@ mod pruebas {
     fn sin_seccion_vale_lo_de_fabrica_y_no_hay_ordenes() {
         let preparacion: Preparacion = toml::from_str("").unwrap();
         assert_eq!(preparacion, Preparacion::default());
-        assert_eq!(preparacion.carpeta, ".gestor/programator/preparacion");
+        assert_eq!(preparacion.carpeta, None);
+        assert_eq!(
+            preparacion.carpeta_de_las_copias("Programator"),
+            ".gestor/programator/preparacion"
+        );
         assert_eq!(preparacion.tope_mib, 512);
         assert_eq!(preparacion.dias_de_vida, 2);
         assert!(preparacion.ordenes_de("rs").is_none());
+    }
+
+    /// Sin `carpeta`, las copias van al espacio del agente que se llame como diga
+    /// `[agente] nombre`; con ella, adonde diga, se llame como se llame el agente.
+    #[test]
+    fn la_carpeta_de_las_copias_sigue_al_agente_salvo_que_se_escriba() {
+        let de_fabrica = Preparacion::default();
+        assert_eq!(
+            de_fabrica.carpeta_de_las_copias("Ayudante"),
+            ".gestor/ayudante/preparacion"
+        );
+
+        let escrita: Preparacion = toml::from_str("carpeta = \"copias/aqui\"").unwrap();
+        assert_eq!(escrita.carpeta_de_las_copias("Ayudante"), "copias/aqui");
+        assert_eq!(escrita.carpeta_de_las_copias("Programator"), "copias/aqui");
     }
 
     #[test]

@@ -66,10 +66,7 @@ pub fn linea_historico(datos: &DatosDeEncaje) -> String {
 /// funcional. Quien llame decide qué avisar; esta función solo informa del error.
 pub fn registrar(ruta: &Path, linea: &str) -> Resultado<()> {
     if let Some(padre) = ruta.parent() {
-        std::fs::create_dir_all(padre).map_err(|causa| Error::Escritura {
-            ruta: padre.to_path_buf(),
-            causa,
-        })?;
+        crate::ficheros::crear_carpeta(padre)?;
     }
     let mut fichero = std::fs::OpenOptions::new()
         .create(true)

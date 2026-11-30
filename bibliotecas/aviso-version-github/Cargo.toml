@@ -1,6 +1,6 @@
 [package]
 name = "aviso-version-github"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2021"
 description = "Comprueba si hay una versión más nueva de un programa publicada en GitHub o en GitHub Enterprise Server."
 authors = ["celtidcs <261796974+celtidcs@users.noreply.github.com>"]
@@ -30,8 +30,9 @@ ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 [target.'cfg(windows)'.dependencies]
 ureq = { version = "3.4", default-features = false, features = ["rustls", "win-system-proxy"] }
 
-# La integración de referencia de documentacion/norma-de-integracion.md. Con test = true,
-# cargo test ejecuta también sus pruebas, así que la plantilla no puede quedarse atrás.
+# La integración de referencia, la que copian los programas que usan la biblioteca. Con
+# test = true, cargo test ejecuta también sus pruebas, así que la plantilla no puede quedarse
+# atrás.
 [[example]]
 name = "integracion_de_referencia"
 test = true

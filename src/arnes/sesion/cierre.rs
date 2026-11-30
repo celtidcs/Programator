@@ -16,7 +16,6 @@ use crate::protocolo::{
     Latido, ResumenLeido,
 };
 use crate::terminal::Terminal;
-use chrono::Local;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -125,9 +124,12 @@ pub(super) fn publicar_el_desenlace(
                 desenlace,
                 Desenlace::Abortado(_) | Desenlace::FueraDePlazo(_)
             ) {
-                Latido::en_reposo(Local::now(), pasada.ajustes.intervalo_segundos)
-                    .con_modelo_cargado(motores.cargado())
-                    .guardar_con_aviso(pasada.ruta_latido, terminal);
+                Latido::en_reposo(
+                    crate::calendario::ahora_local(),
+                    pasada.ajustes.intervalo_segundos,
+                )
+                .con_modelo_cargado(motores.cargado())
+                .guardar_con_aviso(pasada.ruta_latido, terminal);
             }
         }
         Err(fallo) => {

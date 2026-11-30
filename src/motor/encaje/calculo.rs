@@ -83,6 +83,46 @@ pub(super) fn vram_de_la_carga(
     coste_de_la_decision(&encaje, &pesos, kv_en_la_tarjeta)
 }
 
+/// Los bytes que una carga con `capas` en la tarjeta y `en_cpu` en la CPU deja en la RAM: los
+/// pesos que no van a la tarjeta (capas fuera, expertos y FFN en la CPU, y la salida si no
+/// subió) más la caché de las capas que no están en la tarjeta, o toda con `cache_en_cpu`. `None`
+/// si falta algún dato para calcularlo.
+pub(super) fn ram_de_la_carga(
+    config: &MotorConfig,
+    informe: &InformeGguf,
+    capas: u32,
+    en_cpu: EnCpu,
+) -> Option<u64> {
+    let kv = kv_de_todas_las_conversaciones(config, &informe.metadatos).ok()?;
+    let todos = &informe.pesos;
+    let total = u32::try_from(todos.por_capa.len()).ok()?;
+    let peso_entero = todos
+        .por_capa
+        .iter()
+        .try_fold(todos.fuera_de_capa, |suma, peso| suma.checked_add(*peso))?;
+    let pesos = pesos_en_la_tarjeta(todos, en_cpu);
+    // El mismo convenio que `vram_de_la_carga` y `capas_para_llama`.
+    let (en_la_tarjeta, en_gpu) = match capas {
+        0 => (0, 0),
+        n if n > total => (
+            coste_de_la_decision(&Encaje::Completo { total }, &pesos, 0)?,
+            total,
+        ),
+        en_gpu => (
+            coste_de_la_decision(&Encaje::Parcial { en_gpu, total }, &pesos, 0)?,
+            en_gpu,
+        ),
+    };
+    let capas_con_cache_en_ram = if config.reparto.cache_en_cpu {
+        total
+    } else {
+        total - en_gpu
+    };
+    peso_entero
+        .saturating_sub(en_la_tarjeta)
+        .checked_add(kv.checked_mul(u64::from(capas_con_cache_en_ram))?)
+}
+
 /// Bytes de caché KV por capa, sumadas todas las conversaciones en paralelo. `Err` trae el motivo,
 /// ya redactado, de por qué no se pudo calcular.
 fn kv_de_todas_las_conversaciones(

@@ -35,6 +35,28 @@ pub trait ConsultaDeVersion: Send {
     /// Pide la dirección y devuelve el cuerpo de la respuesta como texto, o
     /// FalloDeComprobacion::Red si no se obtuvo una respuesta correcta.
     fn pedir(&self, url: &str) -> Result<String, FalloDeComprobacion>;
+
+    /// La cabecera User-Agent con que sale la petición, si la consulta la conoce.
+    ///
+    /// Sirve para comprobar sin red con qué cabecera se presentará el programa. ConsultaHttps
+    /// devuelve la que lleva configurada; una consulta falsa no necesita darla, y por defecto
+    /// devuelve None.
+    fn cabecera_de_usuario(&self) -> Option<String> {
+        None
+    }
+}
+
+/// La cabecera User-Agent que enviará la consulta HTTPS, sin preparar ninguna ni salir a la red.
+///
+/// Sin programa es la de ConsultaHttps::nueva, que solo nombra a la biblioteca, como
+/// aviso-version-github/0.3.0. Con programa es la de ConsultaHttps::para_programa, que lo
+/// presenta primero, como mi-programa/1.2.0 aviso-version-github/0.3.0. Las dos consultas
+/// componen su cabecera con esta función, así que no pueden dar otra.
+pub fn cabecera_de_usuario_para(programa: Option<&ProgramaQueConsulta>) -> String {
+    match programa {
+        Some(programa) => format!("{} {AGENTE_DE_USUARIO}", programa.producto()),
+        None => AGENTE_DE_USUARIO.to_string(),
+    }
 }
 
 /// Consulta real por HTTPS con ureq y rustls.
@@ -53,7 +75,7 @@ impl ConsultaHttps {
     /// Del origen salen el tiempo de espera y el límite de respuesta, que nunca son cero; None
     /// como proxy conecta directamente. La cabecera User-Agent solo nombra a la biblioteca.
     pub fn nueva(origen: &OrigenDeLasVersiones, proxy: Option<ureq::Proxy>) -> Self {
-        Self::con_cabecera(origen, proxy, AGENTE_DE_USUARIO.to_string())
+        Self::con_cabecera(origen, proxy, cabecera_de_usuario_para(None))
     }
 
     /// Como nueva, pero la cabecera User-Agent presenta primero al programa, con su nombre y
@@ -63,8 +85,7 @@ impl ConsultaHttps {
         proxy: Option<ureq::Proxy>,
         programa: &ProgramaQueConsulta,
     ) -> Self {
-        let cabecera = format!("{} {AGENTE_DE_USUARIO}", programa.producto());
-        Self::con_cabecera(origen, proxy, cabecera)
+        Self::con_cabecera(origen, proxy, cabecera_de_usuario_para(Some(programa)))
     }
 
     /// Prepara el cliente con la cabecera User-Agent dada, ya compuesta con partes validadas.
@@ -98,14 +119,9 @@ pub(crate) fn proxy_configurado(consulta: &ConsultaHttps) -> Option<&ureq::Proxy
 pub(crate) fn configuracion_de(
     consulta: &ConsultaHttps,
 ) -> (Option<String>, Option<std::time::Duration>, u64) {
-    let configuracion = consulta.agente.config();
-    let cabecera = match configuracion.user_agent() {
-        ureq::config::AutoHeaderValue::Provided(texto) => Some(texto.to_string()),
-        _ => None,
-    };
     (
-        cabecera,
-        configuracion.timeouts().global,
+        consulta.cabecera_de_usuario(),
+        consulta.agente.config().timeouts().global,
         consulta.limite_de_respuesta_en_bytes,
     )
 }
@@ -142,6 +158,14 @@ impl ConsultaDeVersion for ConsultaHttps {
             .limit(self.limite_de_respuesta_en_bytes)
             .read_to_string()
             .map_err(red)
+    }
+
+    /// La cabecera que lleva configurada el cliente: la que compuso nueva o para_programa.
+    fn cabecera_de_usuario(&self) -> Option<String> {
+        match self.agente.config().user_agent() {
+            ureq::config::AutoHeaderValue::Provided(texto) => Some(texto.to_string()),
+            _ => None,
+        }
     }
 }
 

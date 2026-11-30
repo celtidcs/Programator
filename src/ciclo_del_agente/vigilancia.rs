@@ -1,5 +1,6 @@
 //! El bucle del agente: en cada vuelta relee la configuración si cambió el modelo, sondea el canal,
-//! atiende cuando toca, suelta el modelo si lleva tiempo sin encargos, escribe el latido y duerme.
+//! atiende cuando toca, recuerda la tabla de modelos si toca, suelta el modelo si lleva tiempo sin
+//! encargos, escribe el latido y duerme.
 //! Aquí está el orden de la vuelta; lo que decide cada paso vive en sus submódulos.
 
 mod atencion;
@@ -11,6 +12,7 @@ mod motor_propio;
 
 use super::configuracion::completar_el_comprobador_de_python;
 use super::guia_del_equipo::republicar_la_guia_del_equipo;
+use super::recordatorio_de_la_tabla::Recordatorio;
 use crate::VERSION;
 use atencion::atender_si_toca;
 use cola::hay_encargos_en_cola;
@@ -88,6 +90,7 @@ pub(super) fn vigilar_el_canal(
     // Cuándo terminó la última pasada que atendió algo: de aquí salen los minutos sin encargos
     // con los que se decide soltar el modelo (`[motor] soltar_modelo`).
     let mut ultimo_encargo = std::time::Instant::now();
+    let mut recordatorio = Recordatorio::default();
     loop {
         // `revisión: cerrar` puede haber cambiado `[motor] modelo`: el motor siguiente tiene que
         // arrancar con el nuevo, y la configuración en memoria todavía dice el viejo.
@@ -118,6 +121,9 @@ pub(super) fn vigilar_el_canal(
                 desenlace
             },
         );
+
+        // Entre pasadas, nunca a mitad de un encargo: la pasada de esta vuelta ya terminó.
+        recordatorio.recordar_si_toca(carpeta, &config);
 
         // El latido se escribe exactamente una vez por vuelta al terminar el sondeo y antes de
         // dormir, garantizando por tipos (Rust match exhaustivo) que ninguna rama futura omita

@@ -69,7 +69,7 @@ En los encargos de auditoría, la ficha lleva además el fichero auditado y los 
 
 Lo que hay en partida/ se copia a la raíz de la carpeta de trabajo, conservando las subcarpetas. Un hallazgo acierta si cita una línea a menos del margen configurado de alguna de las «lineas» de un defecto, y cada defecto cuenta una sola vez. El tipo no cuenta para el acierto: se guarda para el informe. El fichero auditado tiene que estar limpio fuera de los defectos sembrados, porque cualquier otro hallazgo cuenta como inventado.
 
-Las clases de la familia uso son las filas de desempeño (FilaDeDesempeno en src/banco/resultados.rs), las mismas que el registro de modelos y la guía: formas, validaciones, funcion_acotada, diagnostico y fichero_limpio.
+Las clases de la familia uso son las filas de desempeño (FilaDeDesempeno en src/banco/resultados/filas.rs), las mismas que el registro de modelos y la guía: formas, validaciones, funcion_acotada, diagnostico y fichero_limpio.
 
 
 De dónde sale cada encargo

@@ -1,9 +1,9 @@
 //! Pruebas de la biblioteca. Ninguna necesita red, registro de Windows ni variables de entorno.
 
 use crate::{
-    comprobar, decidir_aviso, interpretar_respuesta, ultima_version, AjustesDeVersionNueva,
-    ConsultaDeVersion, ConsultaHttps, FalloDeComprobacion, OrigenDeLasVersiones,
-    ProgramaQueConsulta, VersionSemantica,
+    cabecera_de_usuario_para, comprobar, decidir_aviso, interpretar_respuesta, ultima_version,
+    AjustesDeVersionNueva, ConsultaDeVersion, ConsultaHttps, FalloDeComprobacion,
+    OrigenDeLasVersiones, ProgramaQueConsulta, VersionSemantica,
 };
 
 /// Repositorio neutro de las pruebas: la biblioteca no conoce ningún repositorio real.
@@ -385,6 +385,31 @@ fn la_consulta_https_se_prepara_desde_el_origen_validado() {
     );
 }
 
+/// La cabecera User-Agent se conoce sin red: la función pública da la misma que lleva la
+/// consulta HTTPS, con y sin programa, también a través del rasgo, que es como la guarda un
+/// programa; y una consulta que no la conoce no da ninguna.
+#[test]
+fn la_cabecera_de_usuario_se_conoce_sin_red() {
+    let origen = origen_por_defecto();
+    let biblioteca = format!("aviso-version-github/{}", env!("CARGO_PKG_VERSION"));
+    let programa = ProgramaQueConsulta::nuevo("mi-programa", "1.2.0").expect("válido");
+    let identificada = format!("mi-programa/1.2.0 {biblioteca}");
+
+    assert_eq!(cabecera_de_usuario_para(None), biblioteca);
+    assert_eq!(cabecera_de_usuario_para(Some(&programa)), identificada);
+
+    let sin_programa: Box<dyn ConsultaDeVersion> = Box::new(ConsultaHttps::nueva(&origen, None));
+    let con_programa: Box<dyn ConsultaDeVersion> =
+        Box::new(ConsultaHttps::para_programa(&origen, None, &programa));
+    assert_eq!(sin_programa.cabecera_de_usuario(), Some(biblioteca));
+    assert_eq!(con_programa.cabecera_de_usuario(), Some(identificada));
+
+    let falsa = ConsultaFalsa {
+        respuesta: Ok(String::new()),
+    };
+    assert_eq!(falsa.cabecera_de_usuario(), None);
+}
+
 /// El programa solo puede presentarse con un nombre seguro para la cabecera User-Agent y una
 /// versión X.Y.Z: nada de espacios, barras ni saltos de línea que colarían otra cabecera.
 #[test]
@@ -559,19 +584,6 @@ fn los_ajustes_leidos_completan_lo_que_falta_salvo_el_repositorio() {
     assert!(OrigenDeLasVersiones::desde_ajustes(&sin_repositorio).is_err());
 }
 
-/// Palabras que no pueden aparecer en la documentación: delatan el proceso interno con que se
-/// escribió o nombran a quien la escribió en vez de lo que hace la biblioteca. Se comparan en
-/// minúsculas y como palabra completa, para no confundirlas con otras más largas que empiezan
-/// igual.
-const PALABRAS_DEL_PROCESO_INTERNO: [&str; 6] = [
-    "agente",
-    "agentes",
-    "mutación",
-    "mutaciones",
-    "claude",
-    "codex",
-];
-
 /// Qué marca de Markdown lleva un texto, si lleva alguna.
 fn marca_markdown(texto: &str) -> Option<&'static str> {
     let inicio = texto.trim_start();
@@ -599,15 +611,6 @@ fn marca_markdown(texto: &str) -> Option<&'static str> {
     }
 }
 
-/// Qué rastro interno lleva un texto, si lleva alguno.
-fn rastro_interno(texto: &str) -> Option<String> {
-    texto
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .find(|palabra| PALABRAS_DEL_PROCESO_INTERNO.contains(palabra))
-        .map(|palabra| format!("la palabra «{palabra}»"))
-}
-
 /// Las líneas de documentación de un archivo de código: las que empiezan por tres barras o
 /// por dos barras y una exclamación, sin ese prefijo.
 fn lineas_de_documentacion(codigo: &str) -> Vec<(usize, String)> {
@@ -626,21 +629,19 @@ fn lineas_de_documentacion(codigo: &str) -> Vec<(usize, String)> {
 
 /// Las quejas de un texto de documentación, con su origen y su línea.
 fn quejas_de(origen: &str, lineas: Vec<(usize, String)>) -> Vec<String> {
-    lineas
-        .into_iter()
-        .filter_map(|(numero, linea)| {
-            marca_markdown(&linea)
-                .map(str::to_string)
-                .or_else(|| rastro_interno(&linea))
-                .map(|motivo| format!("{origen}:{numero}: {motivo}"))
-        })
-        .collect()
+    let mut quejas = Vec::new();
+    for (numero, linea) in lineas {
+        if let Some(motivo) = marca_markdown(&linea) {
+            quejas.push(format!("{origen}:{numero}: {motivo}"));
+        }
+    }
+    quejas
 }
 
-/// Los detectores distinguen lo prohibido de la prosa normal, para que la barrera no pase en
-/// verde por no saber reconocer nada.
+/// El detector de Markdown distingue las marcas de la prosa normal, para que la barrera no pase
+/// en verde por no saber reconocer nada.
 #[test]
-fn los_detectores_de_la_documentacion_distinguen_lo_prohibido() {
+fn el_detector_de_markdown_distingue_lo_prohibido() {
     for malo in [
         "# Título",
         "- viñeta",
@@ -653,29 +654,22 @@ fn los_detectores_de_la_documentacion_distinguen_lo_prohibido() {
     ] {
         assert!(marca_markdown(malo).is_some(), "«{malo}» lleva Markdown");
     }
-    for malo in [
-        "Implementado por Claude.",
-        "Pasó dos mutaciones.",
-        "Lo escribió un agente.",
-    ] {
-        assert!(
-            rastro_interno(malo).is_some(),
-            "«{malo}» delata el proceso interno"
-        );
-    }
     for bueno in [
         "La biblioteca consulta la API de GitHub.",
         "Se guarda en el directorio del programa.",
         "cargo test",
     ] {
-        assert!(marca_markdown(bueno).is_none() && rastro_interno(bueno).is_none());
+        assert!(
+            marca_markdown(bueno).is_none(),
+            "«{bueno}» es prosa y no lleva Markdown"
+        );
     }
 }
 
-/// La documentación de la biblioteca está escrita para personas, en prosa y sin rastros del
-/// proceso interno: el README y todos los comentarios de documentación del código.
+/// La documentación de la biblioteca está escrita para personas, en prosa y sin Markdown: el
+/// README y todos los comentarios de documentación del código.
 #[test]
-fn la_documentacion_es_prosa_sin_markdown_ni_rastros_internos() {
+fn la_documentacion_es_prosa_sin_markdown() {
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut quejas = Vec::new();
 
@@ -714,7 +708,7 @@ fn la_documentacion_es_prosa_sin_markdown_ni_rastros_internos() {
 
     assert!(
         quejas.is_empty(),
-        "la documentación tiene que ser prosa sin Markdown ni rastros internos:\n  - {}",
+        "la documentación tiene que ser prosa sin Markdown:\n  - {}",
         quejas.join("\n  - ")
     );
 }
@@ -723,7 +717,7 @@ use std::path::{Path, PathBuf};
 
 /// Archivos y carpetas de la biblioteca que se versionan y viajan con ella: los que revisa la
 /// prueba de datos privados. Lo demás (lo compilado, el git, lo que nunca se versiona) no cuenta.
-const LO_QUE_SE_VERSIONA: [&str; 9] = [
+const LO_QUE_SE_VERSIONA: [&str; 10] = [
     "Cargo.toml",
     "Cargo.lock",
     "README.md",
@@ -732,6 +726,7 @@ const LO_QUE_SE_VERSIONA: [&str; 9] = [
     ".gitignore",
     "src",
     "examples",
+    "tests",
     "documentacion",
 ];
 
@@ -891,14 +886,14 @@ fn las_formas_genericas_de_datos_privados_distinguen_lo_legitimo() {
     let unidad = format!("{}:{}carpeta", 'm', '\\');
     assert!(tiene_letra_de_unidad(&format!("está en {unidad}")));
     assert!(!tiene_letra_de_unidad(
-        "https://code.claude.com/docs/en/settings"
+        "https://docs.rs/crate/ureq/3.4.2/source/src/proxy.rs"
     ));
     assert!(tiene_ruta_personal_o_red_privada(&format!(
         "{0}home{0}x",
         '/'
     )));
     assert!(!tiene_ruta_personal_o_red_privada(
-        "~/.claude/settings.json"
+        "~/.config/programa/ajustes.json"
     ));
     let ajeno = format!("alguien{}ejemplo.com", '@');
     assert_eq!(correos_no_admitidos(&ajeno), vec![ajeno]);

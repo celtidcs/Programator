@@ -67,12 +67,12 @@ Puedes buscar en internet para decidir. Anota por qué eliges cada uno: va en el
 
 ## 3. Probar
 
-Pídelos, uno por línea con el repositorio y el fichero exactos de `candidatos.toml`:
+Pídelos, uno por línea con el repositorio y el fichero exactos de `candidatos.toml`, en lugar de `<repositorio>` y `<fichero>`:
 
 ```
 Para Programator:
 revisión: probar
-ManniX-ITA/JackOD-9B-Coder-MTP-GGUF JackOD-9B-Coder-CD-Q4_K_M.gguf
+<repositorio> <fichero>
 ```
 
 Por cada uno, Programator lo descarga (o lo encuentra ya descargado, con su huella comprobada),

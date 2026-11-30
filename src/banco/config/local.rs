@@ -219,6 +219,11 @@ const MEMORIA_MAXIMA_MIB_POR_DEFECTO: u64 = 8192;
 /// entonces ni `127.0.0.1` funciona (máquina Linux de pruebas, 12/11/2026): las pruebas de un encargo con
 /// red usan un servidor ahí. Se enciende antes de la orden, y si no se puede, el envoltorio falla
 /// y se dice al empezar, en vez de fallar cada prueba por su lado.
+///
+/// La ruta por defecto hacia `lo` es para que un intento de conexión hacia fuera quede a la vista:
+/// sin ella, `connect` falla al instante y no deja rastro; con ella, queda en SYN_SENT (o el UDP,
+/// conectado) en la tabla del espacio, donde lo ve el lanzador (medido en Ubuntu 26.04,
+/// 28/11/2026). El paquete vuelve por `lo` y se descarta: no sale.
 const ENVOLTORIO_POR_DEFECTO: [&str; 9] = [
     "unshare",
     "--user",
@@ -227,7 +232,7 @@ const ENVOLTORIO_POR_DEFECTO: [&str; 9] = [
     "--",
     "sh",
     "-c",
-    r#"ip link set lo up && exec "$@""#,
+    r#"ip link set lo up && ip route add default dev lo && exec "$@""#,
     "envoltorio",
 ];
 /// Cada cuánto se mira la tabla de conexiones: en cada latido de la espera de `orden_acotada`, que

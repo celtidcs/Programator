@@ -11,7 +11,7 @@ Si un programa necesita apartarse de una regla, la desviación se anota en su ap
 ## N1. La copia de la biblioteca
 
 1. Va en `bibliotecas/aviso-version-github/`, en la raíz del programa. Ninguna otra ruta.
-2. Es una copia íntegra de una versión etiquetada de este repositorio (`vX.Y.Z`): `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/`, `examples/` y `documentacion/`. Sin `target/`.
+2. Es una copia íntegra de una versión etiquetada de este repositorio (`vX.Y.Z`): `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/`, `examples/`, `tests/` y `documentacion/`. Sin `target/`. La carpeta `tests/` existe desde la 0.2.4: sin ella, la prueba de rastros internos de la documentación no se ejecuta en el programa.
 3. No se edita dentro del programa. Un fallo o una necesidad se anota en el registro común; el cambio se hace en este repositorio, se etiqueta y se vuelve a copiar.
 4. Para saber qué versión lleva un programa, mira el `version` de `bibliotecas/aviso-version-github/Cargo.toml`.
 
@@ -94,6 +94,8 @@ Con una consulta falsa (`ConsultaDeVersion`) y sin red, el programa prueba como 
 
 Además: `NOMBRE_DEL_PROGRAMA` es válido para `ProgramaQueConsulta::nuevo`, y `REPOSITORIO_DE_VERSIONES_POR_DEFECTO` supera `desde_ajustes`.
 
+Recomendado desde la 0.3.0, no obligatorio (la referencia no lo trae todavía): una prueba sin red de que `consulta_real(&origen).cabecera_de_usuario()` es `Some(cabecera_de_usuario_para(Some(&programa)))`, con `programa` construido con `NOMBRE_DEL_PROGRAMA` y `env!("CARGO_PKG_VERSION")`. Vigila N5.3: si la consulta real cae en `ConsultaHttps::nueva`, da rojo. Ejemplo en `guia-de-uso-para-agentes.md`, apartado 6.
+
 ## N11. Actualizar la copia
 
 1. Copia la versión etiquetada nueva sobre `bibliotecas/aviso-version-github/` (N1).
@@ -111,7 +113,7 @@ Quien verifica marca cada punto ejecutando o mirando el archivo, nunca de memori
 - [ ] N2: dependencia por ruta; las pruebas de la copia corren en las puertas.
 - [ ] N3: un `grep` de `aviso_version_github::` fuera del módulo `aviso_de_version` solo encuentra los tipos permitidos.
 - [ ] N4: los dos campos con sus nombres, sus valores por defecto y `serde(default)`.
-- [ ] N5: `consulta_real` usa `para_programa` y `proxy_del_sistema`; la versión local es `env!("CARGO_PKG_VERSION")`.
+- [ ] N5: `consulta_real` usa `para_programa` y `proxy_del_sistema`; la versión local es `env!("CARGO_PKG_VERSION")`. Con la 0.3.0 o posterior, si el programa tiene la prueba recomendada de N10, cambiar en `consulta_real` `para_programa` por `nueva` la pone en rojo.
 - [ ] N6: la llamada ocurre en un hilo con nombre; ningún `recv` bloqueante en el hilo de la interfaz.
 - [ ] N7: un `grep` de `.ok()` sobre resultados de la biblioteca no encuentra descartes sin registrar.
 - [ ] N8: el enlace solo se abre por acción del usuario.

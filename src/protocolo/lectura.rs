@@ -42,30 +42,12 @@ pub struct RegistroLectura {
 impl RegistroLectura {
     /// Carga el registro. Un fichero que no existe no es un error: es un primer arranque.
     pub fn cargar(ruta: &Path) -> Resultado<Self> {
-        if !ruta.exists() {
-            return Ok(Self::default());
-        }
-        let texto = std::fs::read_to_string(ruta).map_err(|causa| Error::Lectura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })?;
-        serde_json::from_str(&texto).map_err(|e| fichero_corrupto(ruta, &e))
+        Ok(super::json::cargar(ruta)?.unwrap_or_default())
     }
 
     /// Guarda el registro, creando el directorio si hace falta.
     pub fn guardar(&self, ruta: &Path) -> Resultado<()> {
-        if let Some(padre) = ruta.parent() {
-            std::fs::create_dir_all(padre).map_err(|causa| Error::Escritura {
-                ruta: padre.to_path_buf(),
-                causa,
-            })?;
-        }
-        let texto = serde_json::to_string_pretty(self)
-            .map_err(|e| Error::Configuracion(mensaje_registro_sin_serializar(&e)))?;
-        std::fs::write(ruta, texto).map_err(|causa| Error::Escritura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })
+        super::json::guardar(self, ruta, mensaje_registro_sin_serializar)
     }
 
     /// Hasta qué byte se leyó el buzón `nombre`, si se leyó alguna vez.

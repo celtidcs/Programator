@@ -66,10 +66,7 @@ pub fn instalar(del_paquete: &Path, carpeta: &Path) -> Resultado<Decision> {
         return Ok(decision);
     }
     if let Some(padre) = destino.parent() {
-        std::fs::create_dir_all(padre).map_err(|causa| Error::Escritura {
-            ruta: padre.to_path_buf(),
-            causa,
-        })?;
+        crate::ficheros::crear_carpeta(padre)?;
     }
     std::fs::copy(del_paquete, &destino).map_err(|causa| Error::Escritura {
         ruta: destino.clone(),

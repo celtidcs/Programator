@@ -4,7 +4,9 @@
 //! y el registro obligatorio en parada dejan de depender de que el modelo se acuerde de ellos.
 
 use super::herramientas::{Decision, Repertorio};
-use crate::motor::{Llamada, Mensaje, Motor, Papel, Respuesta, SolicitudHerramienta};
+use crate::error::Error;
+use crate::motor::{Llamada, Mensaje, Motor, Papel, Respuesta, SolicitudHerramienta, Vigilancia};
+use crate::reloj::{Reloj, RelojReal};
 
 mod cancelacion_en_curso;
 mod mensajes;
@@ -68,6 +70,9 @@ pub struct Limites {
     /// Si el encargo en curso se ha cancelado. Lo pone la sesión para cada encargo; el banco y las
     /// pruebas lo dejan vacío.
     pub cancelacion: Option<CancelacionEnCurso>,
+    /// Cada cuánto se mira la cancelación mientras el motor responde
+    /// (`[ciclo] mirar_cancelacion_cada_ms`).
+    pub mirar_cancelacion_cada: std::time::Duration,
 }
 
 /// Solo para las pruebas: los límites de fábrica, pero sin esperar entre reintentos al motor, para
@@ -83,6 +88,9 @@ impl Default for Limites {
             espera_reintento_motor: std::time::Duration::from_millis(0),
             plazo: None,
             cancelacion: None,
+            mirar_cancelacion_cada: std::time::Duration::from_millis(
+                crate::config::MIRAR_CANCELACION_POR_DEFECTO_MS,
+            ),
         }
     }
 }
@@ -100,6 +108,9 @@ impl Limites {
             ),
             plazo: None,
             cancelacion: None,
+            mirar_cancelacion_cada: std::time::Duration::from_millis(
+                ciclo.mirar_cancelacion_cada_ms,
+            ),
         }
     }
 }
@@ -130,14 +141,33 @@ fn llamada_hecha(contador: &mut u32, solicitud: &SolicitudHerramienta) -> Llamad
     }
 }
 
-/// Ejecuta un encargo de principio a fin.
+/// Ejecuta un encargo de principio a fin, con el reloj de verdad para las esperas entre
+/// reintentos al motor.
 pub fn atender_encargo(
     motor: &mut dyn Motor,
     repertorio: &mut Repertorio,
     conversacion_inicial: Vec<Mensaje>,
     limites: &Limites,
 ) -> Desenlace {
-    let mut en_curso = EnCurso::nuevo(repertorio, conversacion_inicial, limites);
+    atender_encargo_con_reloj(
+        motor,
+        repertorio,
+        conversacion_inicial,
+        limites,
+        &mut RelojReal::desde_ahora(),
+    )
+}
+
+/// Como [`atender_encargo`], con el reloj que espera entre reintentos al motor: las pruebas le
+/// pasan uno de mentira para comprobar la espera sin esperar.
+pub fn atender_encargo_con_reloj(
+    motor: &mut dyn Motor,
+    repertorio: &mut Repertorio,
+    conversacion_inicial: Vec<Mensaje>,
+    limites: &Limites,
+    reloj: &mut dyn Reloj,
+) -> Desenlace {
+    let mut en_curso = EnCurso::nuevo(repertorio, conversacion_inicial, limites, reloj);
     loop {
         let respuesta = match en_curso.pedir_respuesta(motor) {
             Ok(respuesta) => respuesta,
@@ -213,6 +243,8 @@ struct EnCurso<'a, 't> {
     repertorio: &'a mut Repertorio<'t>,
     conversacion: Vec<Mensaje>,
     limites: &'a Limites,
+    /// Con lo que se espera entre reintentos al motor.
+    reloj: &'a mut dyn Reloj,
     historial: HistorialRepeticiones,
     cuentas: Cuentas,
     /// El repertorio es de toda la pasada: lo que escribieron los encargos anteriores no es de este.
@@ -224,12 +256,14 @@ impl<'a, 't> EnCurso<'a, 't> {
         repertorio: &'a mut Repertorio<'t>,
         conversacion: Vec<Mensaje>,
         limites: &'a Limites,
+        reloj: &'a mut dyn Reloj,
     ) -> Self {
         let propuestas_al_empezar = repertorio.propuestas().len();
         Self {
             repertorio,
             conversacion,
             limites,
+            reloj,
             historial: HistorialRepeticiones::nuevo(limites.max_repeticiones_recordadas),
             cuentas: Cuentas::default(),
             propuestas_al_empezar,
@@ -246,6 +280,26 @@ impl<'a, 't> EnCurso<'a, 't> {
         propuestas_del_encargo(self.repertorio, self.propuestas_al_empezar)
     }
 
+    /// Quién ha cancelado el encargo, si alguien lo ha hecho ya.
+    fn cancelada(&self) -> Option<String> {
+        self.limites
+            .cancelacion
+            .as_ref()
+            .and_then(CancelacionEnCurso::pedida_por)
+    }
+
+    /// El desenlace de un encargo cancelado, antes de una llamada al motor o durante ella. Sin
+    /// empezar solo si el motor no llegó a trabajar: ninguna llamada terminada y la cancelación
+    /// vista antes de llamar. Cortada a media respuesta, la llamada ya usó el modelo (en las pruebas
+    /// manuales: decía «sin atender» con la tarjeta llevando nueve minutos escribiendo).
+    fn cancelado(&self, a_peticion_de: String, durante_una_llamada: bool) -> Desenlace {
+        Desenlace::Cancelado {
+            a_peticion_de,
+            propuestas: self.propuestas(),
+            sin_empezar: !durante_una_llamada && self.cuentas.llamadas_al_motor == 0,
+        }
+    }
+
     /// Lo que entregó el modelo si llamó a `publicar`.
     fn publicado(&mut self) -> Option<Desenlace> {
         self.repertorio
@@ -260,27 +314,33 @@ impl<'a, 't> EnCurso<'a, 't> {
         loop {
             // Antes de cada llamada, también de los reintentos: una respuesta del motor puede
             // tardar minutos, y es ahí donde se va el tiempo.
-            if let Some(a_peticion_de) = self
-                .limites
-                .cancelacion
-                .as_ref()
-                .and_then(CancelacionEnCurso::pedida_por)
-            {
-                return Err(Desenlace::Cancelado {
-                    a_peticion_de,
-                    propuestas: self.propuestas(),
-                    sin_empezar: self.cuentas.llamadas_al_motor == 0,
-                });
+            if let Some(a_peticion_de) = self.cancelada() {
+                return Err(self.cancelado(a_peticion_de, false));
             }
             if self.limites.plazo.as_ref().is_some_and(Plazo::vencido) {
                 return Err(Desenlace::FueraDePlazo(mensajes::fuera_de_plazo(
                     &self.detalle_de_entrega(),
                 )));
             }
-            self.cuentas.llamadas_al_motor += 1;
-            let fallo = match motor.responder(&self.conversacion) {
-                Ok(respuesta) => return Ok(respuesta),
-                Err(fallo) => fallo,
+            // Y durante la llamada: el motor corta la respuesta en curso si cancelan el encargo.
+            let cancelada = || self.cancelada();
+            let vigilancia = Vigilancia {
+                cancelada: &cancelada,
+                mirar_cada: self.limites.mirar_cancelacion_cada,
+            };
+            let respuesta = motor.responder_vigilando(&self.conversacion, &vigilancia);
+            let fallo = match respuesta {
+                Ok(respuesta) => {
+                    self.cuentas.llamadas_al_motor += 1;
+                    return Ok(respuesta);
+                }
+                Err(Error::MotorCancelado(a_peticion_de)) => {
+                    return Err(self.cancelado(a_peticion_de, true));
+                }
+                Err(fallo) => {
+                    self.cuentas.llamadas_al_motor += 1;
+                    fallo
+                }
             };
             let salud = motor.comprobar_salud();
             match evaluar_reintento(
@@ -296,7 +356,7 @@ impl<'a, 't> EnCurso<'a, 't> {
                 } => {
                     reintentos_motor = intento_siguiente;
                     if !espera.is_zero() {
-                        std::thread::sleep(espera);
+                        self.reloj.esperar(espera);
                     }
                 }
                 DecisionReintento::Abortar(motivo) => {
@@ -843,6 +903,73 @@ mod pruebas {
         assert!(motor.ultima_conversacion().is_empty());
     }
 
+    /// Un motor que, como el de verdad, mira la vigilancia mientras responde y corta si le dicen
+    /// que cancelaron. Anota cada cuánto le pidieron mirar.
+    struct MotorQueVigila {
+        llamadas: u32,
+        mirar_cada: Option<std::time::Duration>,
+    }
+
+    impl Motor for MotorQueVigila {
+        fn responder(&mut self, _: &[Mensaje]) -> crate::error::Resultado<Respuesta> {
+            unreachable!("el ciclo tiene que llamar a responder_vigilando")
+        }
+
+        fn responder_vigilando(
+            &mut self,
+            _: &[Mensaje],
+            vigilancia: &Vigilancia,
+        ) -> crate::error::Resultado<Respuesta> {
+            self.llamadas += 1;
+            self.mirar_cada = Some(vigilancia.mirar_cada);
+            match (vigilancia.cancelada)() {
+                Some(quien) => Err(Error::MotorCancelado(quien)),
+                None => Ok(Respuesta::Texto("sigo".into())),
+            }
+        }
+    }
+
+    /// C1, en el ciclo: la cancelación llega a mitad de la primera llamada; el motor la ve por la
+    /// vigilancia que le pasa el ciclo, y el encargo acaba cancelado. No «sin empezar»: el motor
+    /// ya estaba trabajando (en las pruebas manuales; hasta entonces esta prueba pedía lo contrario).
+    #[test]
+    fn cancelado_a_mitad_de_una_llamada_acaba_cancelado_sin_esperar_a_la_siguiente() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        let (_dir, mut r) = repertorio();
+        let mut motor = MotorQueVigila {
+            llamadas: 0,
+            mirar_cada: None,
+        };
+        let preguntas = Arc::new(AtomicU32::new(0));
+        let contador = Arc::clone(&preguntas);
+        let limites = Limites {
+            // La primera pregunta es la de antes de llamar; la segunda, ya dentro del motor.
+            cancelacion: Some(CancelacionEnCurso::con(move || {
+                (contador.fetch_add(1, Ordering::SeqCst) >= 1).then(|| "Claude 1".to_string())
+            })),
+            mirar_cancelacion_cada: std::time::Duration::from_millis(123),
+            ..Limites::default()
+        };
+
+        let desenlace = atender_encargo(&mut motor, &mut r, vec![], &limites);
+
+        assert!(
+            matches!(
+                desenlace,
+                Desenlace::Cancelado { ref a_peticion_de, sin_empezar: false, .. }
+                    if a_peticion_de == "Claude 1"
+            ),
+            "{desenlace:?}"
+        );
+        assert_eq!(motor.llamadas, 1);
+        assert_eq!(
+            motor.mirar_cada,
+            Some(std::time::Duration::from_millis(123))
+        );
+    }
+
     #[test]
     fn sin_plazo_el_ciclo_sigue_como_siempre() {
         let (_dir, mut r) = repertorio();
@@ -1230,6 +1357,33 @@ mod pruebas {
         let desenlace = atender_encargo(&mut motor, &mut r, vec![], &Limites::default());
 
         assert!(matches!(desenlace, Desenlace::SinEntrega(_)));
+    }
+
+    /// Entre un fallo transitorio y el reintento se espera lo configurado, y se espera con el
+    /// reloj que recibe el ciclo, no con el de verdad: la prueba no duerme.
+    #[test]
+    fn el_reintento_espera_lo_configurado_con_el_reloj_que_recibe() {
+        let (_dir, mut r) = repertorio();
+        let mut motor = MotorDoble::con_fallos(vec![
+            Err(Error::MotorSinRespuesta("contención de GPU".into())),
+            Ok(pedir("publicar", serde_json::json!({"texto": "Hecho."}))),
+            Ok(Respuesta::Texto("Listo.".to_string())),
+        ])
+        .con_salud_fija(EstadoServidor::Listo);
+        let limites = Limites {
+            espera_reintento_motor: std::time::Duration::from_secs(5),
+            ..Limites::default()
+        };
+        let mut reloj = crate::reloj::RelojDeMentira::default();
+
+        let desenlace = atender_encargo_con_reloj(&mut motor, &mut r, vec![], &limites, &mut reloj);
+
+        assert!(
+            matches!(desenlace, Desenlace::Publicado(_)),
+            "{desenlace:?}"
+        );
+        assert_eq!(reloj.esperas(), 1);
+        assert_eq!(reloj.transcurrido(), std::time::Duration::from_secs(5));
     }
 
     #[test]

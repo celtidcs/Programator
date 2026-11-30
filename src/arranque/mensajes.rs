@@ -39,6 +39,11 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
              {OPCION_RUTA} \
              <DIRECTORIO>»."
         ),
+        Error::SinCarpetaElegida(_) => format!(
+            "Vuelve a arrancar y elige la carpeta en la ventana, o arranca con \
+             «{NOMBRE_DEL_EJECUTABLE} {OPCION_RUTA} <DIRECTORIO>». Si no quieres que pregunte, fija \
+             la clave «ruta» de la sección [carpeta] en «programator.toml»."
+        ),
         Error::ConfiguracionDelMotor(_) => format!(
             "Revisa la sección [motor] de «programator.toml» (puerto, binario y modelo) o \
              ejecuta «{NOMBRE_DEL_EJECUTABLE} {OPCION_DIAGNOSTICO}» para comprobar el \
@@ -55,7 +60,7 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
              esté llena."
                 .to_string()
         }
-        Error::MotorSinRespuesta(_) => format!(
+        Error::MotorSinRespuesta(_) | Error::MotorCancelado(_) => format!(
             "Comprueba que llama-server esté en ejecución en el puerto configurado o ejecuta \
              «{NOMBRE_DEL_EJECUTABLE} {OPCION_DIAGNOSTICO}» para revisar la GPU y el motor."
         ),
@@ -380,7 +385,7 @@ pub fn mensaje_carpeta_inexistente(ruta: &Path, origen: &str) -> String {
 
 /// El error de cerrar la ventana emergente sin elegir carpeta.
 pub fn mensaje_sin_carpeta_elegida() -> String {
-    "no se eligió carpeta de trabajo".to_string()
+    "se cerró la ventana sin elegir la carpeta de trabajo".to_string()
 }
 
 /// Lo que anota el latido cuando una pasada no pudo publicar algún encargo.

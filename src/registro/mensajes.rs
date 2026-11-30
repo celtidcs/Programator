@@ -5,12 +5,14 @@ use std::path::Path;
 use crate::banco::mensajes::{
     NOMBRE_CAPAS_EN_GPU, NOMBRE_COMPILACION_DEL_MOTOR, NOMBRE_VERSION_DE_PROGRAMATOR,
 };
+use crate::banco::puntuacion::NOTA_MAXIMA;
 use crate::banco::resultados::{decimal, nombre_de_familia};
 use crate::error::Error;
 
 use super::anotar::{Anotacion, Cambio, MotivoParaNoAnotar, QueCambia, Valor};
 use super::modelo::EntradaDeModelo;
-use crate::argumentos::OPCION_REGISTRO_ANOTAR;
+use crate::argumentos::{OPCION_BANCO, OPCION_MODELO, OPCION_REGISTRO_ANOTAR};
+use crate::plataforma::NOMBRE_DEL_EJECUTABLE;
 
 pub use crate::unidades::SIN_MEDIR;
 
@@ -29,7 +31,7 @@ pub fn mensaje_anotada(
     registro: &Path,
 ) -> String {
     let cabecera = format!(
-        "✅ Anotado en «{}»: {} en {}, de la tanda {}.\n   Notas sobre 5: oficio {}; criterio {}; \
+        "✅ Anotado en «{}»: {} en {}, de la tanda {}.\n   Notas sobre {NOTA_MAXIMA}: oficio {}; criterio {}; \
          uso {}.",
         registro.display(),
         entrada.nombre,
@@ -110,6 +112,24 @@ pub fn mensaje_registro_ilegible(fallo: &Error) -> String {
     )
 }
 
+/// El aviso del arranque cuando hay modelos con notas de un banco anterior a la 1.4.0, que se
+/// leen sin medir. `None` si no hay ninguno.
+pub fn mensaje_notas_de_un_banco_anterior(nombres: &[&str]) -> Option<String> {
+    if nombres.is_empty() {
+        return None;
+    }
+    let lista = nombres.join(", ");
+    Some(format!(
+        "⚠️ {lista}: sus notas de «auditar un fichero que crees limpio» y de la familia uso se \
+         midieron con un banco anterior a la 1.4.0, que daba la nota máxima a una respuesta sin \
+         hallazgos aunque no dijera nada. No cuentan: esa clase la atiende otro modelo o el de por \
+         defecto, y la revisión no las compara. Para medirlas otra vez, pásale el banco al modelo \
+         («{NOMBRE_DEL_EJECUTABLE} {OPCION_BANCO} banco {OPCION_MODELO} <fichero>»), puntúa sus \
+         rúbricas y anota la tanda («{NOMBRE_DEL_EJECUTABLE} {OPCION_REGISTRO_ANOTAR} <tanda>»). \
+         Las demás notas valen como estaban."
+    ))
+}
+
 pub fn mensaje_fallo(fallo: &Error) -> String {
     format!("🔴 No se pudo anotar en el registro de modelos: {fallo}.")
 }
@@ -129,6 +149,19 @@ mod pruebas {
     use super::*;
     use crate::banco::ficha::Familia;
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
+
+    #[test]
+    fn el_aviso_de_un_banco_anterior_nombra_los_modelos_y_como_medirlos_otra_vez() {
+        assert_eq!(mensaje_notas_de_un_banco_anterior(&[]), None);
+        let texto = mensaje_notas_de_un_banco_anterior(&["a", "b"]).unwrap_or_default();
+        assert!(texto.starts_with("⚠️ a, b: "), "{texto}");
+        assert!(texto.contains("anterior a la 1.4.0"), "{texto}");
+        assert!(
+            texto.contains("--banco banco --modelo <fichero>"),
+            "{texto}"
+        );
+        assert!(texto.contains("--registro-anotar <tanda>"), "{texto}");
+    }
 
     #[test]
     fn una_entrada_nueva_dice_donde_que_modelo_y_sus_notas() {

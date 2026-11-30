@@ -1,10 +1,11 @@
-//! `--revision-buscar`: consulta Hugging Face, clasifica lo encontrado y lo deja en la carpeta del
-//! mes.
+//! `--revision-buscar`: saca los candidatos de la tabla de modelos, los clasifica y los deja en la
+//! carpeta del mes.
 //!
 //! Lo que se mide fuera —la tarjeta, la hora, el registro— llega en [`Entorno`], y Hugging Face
-//! llega como un [`CatalogoDeModelos`], para que esto se pruebe sin red, GPU ni reloj. Nada se
-//! escribe hasta que todas las consultas han contestado: un fallo a medias no deja una lista a
-//! medias.
+//! llega como un [`CatalogoDeModelos`], para que esto se pruebe sin red, GPU ni reloj. La tabla se
+//! pide como con `--modelos` (`tabla::pedir`): la guardada si es reciente; si no, se pide de
+//! nuevo, y así la lista y los detalles sirven a las dos sin repetirlos (apartado 7 de la
+//! especificación de la 1.4.0). Sin tabla, no se escribe nada en la carpeta del mes.
 //!
 //! Entre consultar y clasificar se reponen los modelos útiles del registro que faltan en la
 //! carpeta de modelos (`reponer`): así la búsqueda les aporta su origen y lo repuesto ya está en la
@@ -13,15 +14,20 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDateTime;
+use crate::calendario::FechaHora;
 
-use super::candidatos::{clasificar, huellas_del_registro, Clasificacion, Criterios};
-use super::catalogo::{Busqueda, CatalogoDeModelos, DetalleDeRepositorio};
+use super::candidatos::{
+    cabe_en_la_tarjeta_mib, clasificar_la_tabla, detalle_de, huellas_del_registro, Clasificacion,
+    Criterios, LaTarjeta,
+};
+use super::catalogo::{CatalogoDeModelos, DetalleDeRepositorio};
 use super::config::ConfigRevision;
 use super::descarga::Fuente;
 use super::lista::{self, EntradaDeLaLista, ListaDeCandidatos, NOMBRE_DE_LA_LISTA};
 use super::proponer::ficheros_con_tamano;
 use super::reponer::{self, AvisoDeReposicion, Reposicion};
+use super::tabla::lista::{ListaDeModelos, ModeloGuardado};
+use super::tabla::{self, DeDonde, CARPETA_DE_LA_TABLA};
 use super::{informe, mes, traer, BYTES_POR_MIB, FORMATO_DEL_DIA};
 use crate::error::{Error, Resultado};
 use crate::ficheros;
@@ -41,10 +47,14 @@ pub struct Entorno<'a> {
     pub tarjeta: Option<Gpu>,
     /// El margen de `[motor]`, en MiB.
     pub margen_vram_mib: u64,
+    /// `[motor] vram_maxima_mib`.
+    pub vram_maxima_mib: Option<u64>,
+    /// El tope de RAM que vale en este equipo, en MiB (`motor::topes::tope_de_ram`).
+    pub ram_mib: Option<u64>,
     pub ruta_del_registro: PathBuf,
     pub carpeta_de_revisiones: PathBuf,
     pub carpeta_de_modelos: PathBuf,
-    pub ahora: NaiveDateTime,
+    pub ahora: FechaHora,
     pub para_reponer: ParaReponer<'a>,
 }
 
@@ -70,13 +80,21 @@ pub struct BusquedaHecha {
     pub anterior: Option<String>,
     /// Lo que se hizo con los modelos del registro que faltaban.
     pub reposicion: Reposicion,
+    /// De dónde salió la tabla de la que salen los candidatos.
+    pub tabla: DeDonde,
+    /// Cuándo se pidió esa tabla a Hugging Face.
+    pub tabla_hecha_el: String,
+    /// Las procedencias que la tabla no pidió enteras.
+    pub sin_pedir: Vec<String>,
 }
 
-/// Las respuestas de todas las consultas, y los detalles de cada repositorio una sola vez.
+/// La tabla de la que salen los candidatos, ya filtrada por `busquedas`.
 struct Consultas {
+    /// Los repositorios que quedan, con su detalle sacado de la tabla.
+    modelos: Vec<ModeloGuardado>,
     detalles: Vec<DetalleDeRepositorio>,
-    /// El nombre del fichero de cada respuesta y su texto en bruto.
-    respuestas: Vec<(String, String)>,
+    tabla: ListaDeModelos,
+    de_donde: DeDonde,
 }
 
 /// Consulta Hugging Face, repone los modelos útiles que faltan y clasifica lo encontrado con el
@@ -87,7 +105,7 @@ pub fn buscar(
     avisar: &mut dyn FnMut(AvisoDeReposicion),
 ) -> Resultado<BusquedaHecha> {
     let tarjeta = la_tarjeta(entorno)?;
-    let consultas = consultar(entorno.catalogo, config)?;
+    let consultas = consultar(config, entorno, tarjeta)?;
     let reposicion = reponer_lo_que_falta(entorno, tarjeta, &consultas, avisar)?;
     let registro = modelo::leer(&entorno.ruta_del_registro)?;
     clasificar_y_escribir(config, entorno, &registro, &consultas, reposicion)
@@ -100,7 +118,7 @@ fn reponer_lo_que_falta(
     avisar: &mut dyn FnMut(AvisoDeReposicion),
 ) -> Resultado<Reposicion> {
     let para = &entorno.para_reponer;
-    let dia = entorno.ahora.format(FORMATO_DEL_DIA).to_string();
+    let dia = entorno.ahora.strftime(FORMATO_DEL_DIA).to_string();
     reponer::reponer(
         &reponer::Entorno {
             descarga: traer::Entorno {
@@ -146,11 +164,13 @@ fn clasificar_y_escribir(
         config,
         vram_mib: tarjeta.vram_total / BYTES_POR_MIB,
         margen_vram_mib: entorno.margen_vram_mib,
+        vram_maxima_mib: entorno.vram_maxima_mib,
+        ram_mib: entorno.ram_mib,
         huellas: &huellas,
         ficheros_en_modelos: &sin_medir,
         hoy: entorno.ahora.date(),
     };
-    let clasificacion = clasificar(&consultas.detalles, &criterios);
+    let clasificacion = clasificar_la_tabla(&consultas.modelos, &criterios);
     let lista = componer_la_lista(&clasificacion, &criterios, tarjeta, config, entorno);
     escribir(
         &lista,
@@ -162,46 +182,59 @@ fn clasificar_y_escribir(
     )
 }
 
-/// Cada búsqueda y, después, el detalle de cada repositorio encontrado, una vez aunque salga en
-/// varias búsquedas. Si una falla, no se devuelve nada.
-fn consultar(catalogo: &dyn CatalogoDeModelos, config: &ConfigRevision) -> Resultado<Consultas> {
-    let mut respuestas = Vec::new();
-    let mut vistos = BTreeSet::new();
-    let mut repositorios = Vec::new();
-    for texto in &config.busquedas {
-        let busqueda = Busqueda {
-            texto: texto.clone(),
-            biblioteca: config.biblioteca.clone(),
-            limite: config.resultados_por_busqueda,
-        };
-        let respuesta = catalogo
-            .buscar(&busqueda)
-            .map_err(|fallo| en_la_consulta(&super::mensajes::la_busqueda(texto), fallo))?;
-        respuestas.push((
-            nombre_de_la_respuesta("busqueda", texto),
-            respuesta.en_bruto,
-        ));
-        for repositorio in respuesta.datos {
-            if vistos.insert(repositorio.id.clone()) {
-                repositorios.push(repositorio.id);
-            }
-        }
-    }
-    let mut detalles = Vec::new();
-    for repositorio in repositorios {
-        let respuesta = catalogo.detalle(&repositorio).map_err(|fallo| {
-            en_la_consulta(&super::mensajes::el_detalle_de(&repositorio), fallo)
-        })?;
-        respuestas.push((
-            nombre_de_la_respuesta("detalle", &repositorio),
-            respuesta.en_bruto,
-        ));
-        detalles.push(respuesta.datos);
-    }
+/// La tabla de modelos, como con `--modelos`, y de ella los repositorios que pasan el filtro de
+/// `busquedas`. Sin tabla, el fallo dice que no se ha escrito nada.
+fn consultar(config: &ConfigRevision, entorno: &Entorno, tarjeta: &Gpu) -> Resultado<Consultas> {
+    let registro = modelo::leer(&entorno.ruta_del_registro)?;
+    let en_modelos = if entorno.carpeta_de_modelos.is_dir() {
+        ficheros_con_tamano(&entorno.carpeta_de_modelos)?
+    } else {
+        Vec::new()
+    };
+    let equipo = tabla::Equipo {
+        tarjeta: Some(tarjeta.nombre.clone()),
+        en_la_tarjeta_mib: Some(cabe_en_la_tarjeta_mib(&LaTarjeta {
+            vram_mib: tarjeta.vram_total / BYTES_POR_MIB,
+            margen_vram_mib: entorno.margen_vram_mib,
+            vram_maxima_mib: entorno.vram_maxima_mib,
+            reserva_mib: config.reserva_mib,
+        })),
+        tope_de_ram_mib: entorno.ram_mib,
+    };
+    let hecha = tabla::pedir(
+        config,
+        &tabla::Entorno {
+            catalogo: entorno.catalogo,
+            carpeta_de_revisiones: entorno.carpeta_de_revisiones.clone(),
+            registro: &registro,
+            equipo,
+            en_modelos,
+            modelo_en_uso: entorno.para_reponer.modelo_en_uso.clone(),
+            ahora: entorno.ahora,
+        },
+    )
+    .map_err(|fallo| en_la_consulta(&super::mensajes::la_tabla_de_modelos(), fallo))?;
+    let modelos = filtrar(&hecha.lista.modelos, &config.busquedas);
     Ok(Consultas {
-        detalles,
-        respuestas,
+        detalles: modelos.iter().map(detalle_de).collect(),
+        modelos,
+        tabla: hecha.lista,
+        de_donde: hecha.de_donde,
     })
+}
+
+/// Los repositorios cuyo `id` contiene alguno de los textos de `busquedas`, sin distinguir
+/// mayúsculas. Sin textos, todos.
+pub fn filtrar(modelos: &[ModeloGuardado], busquedas: &[String]) -> Vec<ModeloGuardado> {
+    let buscados: Vec<String> = busquedas.iter().map(|b| b.to_lowercase()).collect();
+    modelos
+        .iter()
+        .filter(|modelo| {
+            let id = modelo.repositorio.to_lowercase();
+            buscados.is_empty() || buscados.iter().any(|b| id.contains(b.as_str()))
+        })
+        .cloned()
+        .collect()
 }
 
 /// El fallo de una consulta, diciendo cuál fue.
@@ -211,23 +244,6 @@ fn en_la_consulta(cual: &str, fallo: Error) -> Error {
         otro => otro.to_string(),
     };
     Error::Revision(super::mensajes::consulta_fallida_sin_escribir(cual, &causa))
-}
-
-/// Un nombre de fichero sacado de la consulta: `busqueda-coder_GGUF.json`,
-/// `detalle-bartowski--Modelo-GGUF.json`.
-fn nombre_de_la_respuesta(clase: &str, consulta: &str) -> String {
-    let saneado: String = consulta
-        .replace('/', "--")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("{clase}-{saneado}.json")
 }
 
 /// Los GGUF de `modelos/` cuyo nombre no está en el registro. Sin carpeta, ninguno.
@@ -261,7 +277,7 @@ fn componer_la_lista(
             .collect()
     };
     ListaDeCandidatos {
-        fecha: entorno.ahora.format(FORMATO_DEL_DIA).to_string(),
+        fecha: entorno.ahora.strftime(FORMATO_DEL_DIA).to_string(),
         tarjeta: tarjeta.nombre.clone(),
         vram_mib: criterios.vram_mib,
         cabe_mib: criterios.cabe_mib(),
@@ -285,7 +301,11 @@ fn escribir(
         lista,
         &clasificacion.descartados,
         &reposicion,
-        &config.sitio,
+        &informe::DeLaTabla {
+            tabla: &consultas.tabla,
+            de_donde: &consultas.de_donde,
+            config,
+        },
     );
     let carpeta = mes::carpeta_del_mes(&entorno.carpeta_de_revisiones, entorno.ahora);
     ficheros::crear_carpeta(&carpeta)?;
@@ -295,10 +315,16 @@ fn escribir(
         &[NOMBRE_DEL_INFORME, CARPETA_DE_RESPUESTAS],
         entorno.ahora,
     )?;
+    // Lo que contestó Hugging Face para la tabla, copiado: así cada mes guarda de dónde salió.
+    let de_la_tabla = entorno
+        .carpeta_de_revisiones
+        .join(CARPETA_DE_LA_TABLA)
+        .join(CARPETA_DE_RESPUESTAS);
     let respuestas = carpeta.join(CARPETA_DE_RESPUESTAS);
-    ficheros::crear_carpeta(&respuestas)?;
-    for (nombre, texto) in &consultas.respuestas {
-        ficheros::escribir(&respuestas.join(nombre), texto)?;
+    if de_la_tabla.is_dir() {
+        ficheros::copiar_arbol(&de_la_tabla, &respuestas)?;
+    } else {
+        ficheros::crear_carpeta(&respuestas)?;
     }
     ficheros::escribir(&carpeta.join(NOMBRE_DEL_INFORME), &texto_del_informe)?;
     ficheros::escribir(&carpeta.join(NOMBRE_DE_LA_LISTA), &texto_de_la_lista)?;
@@ -309,23 +335,27 @@ fn escribir(
         descartados: clasificacion.descartados.len(),
         anterior,
         reposicion,
+        tabla: consultas.de_donde.clone(),
+        tabla_hecha_el: consultas.tabla.hecha_el.clone(),
+        sin_pedir: consultas.tabla.sin_pedir.clone(),
     })
 }
 
 #[cfg(test)]
 mod pruebas {
-    use chrono::NaiveDate;
 
     use super::*;
     use crate::banco::resultados::{FilaDeDesempeno, FILAS_DE_DESEMPENO};
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
     use crate::registro::modelo::{CodigoPuntuadoCon, EntradaDeModelo, NotaDeClase};
-    use crate::revision::catalogo::{leer_busqueda, leer_detalle, FicheroDelRepositorio};
+    use crate::revision::catalogo::{
+        leer_detalle, leer_lista, url_de_lista, FicheroDelRepositorio, Pagina,
+    };
     use crate::revision::pruebas_comunes::{
-        sobra_espacio, CatalogoFalso, FuenteFija, BUSQUEDA, CONTENIDO_DE_LA_FUENTE_FIJA,
-        CON_LICENCIA,
+        sobra_espacio, CatalogoFalso, FuenteFija, CONTENIDO_DE_LA_FUENTE_FIJA, CON_LICENCIA,
     };
     use crate::revision::reponer::MotivoSinReponer;
+    use crate::revision::tabla::lista::pruebas::{fichero, modelo};
 
     use crate::revision::pruebas_comunes::GIB;
 
@@ -338,12 +368,35 @@ mod pruebas {
         Box::new(FuenteFija)
     }
 
+    const API: &str = "https://huggingface.co/api";
+    /// La lista de mistralai guardada el 28/11/2026: de sus cuatro repositorios, dos entran en la
+    /// tabla. Cada detalle es el de bartowski con el nombre cambiado.
+    const LISTA_MISTRALAI: &str = include_str!("pruebas/lista-mistralai.json");
+
     fn config() -> ConfigRevision {
         ConfigRevision {
-            busquedas: vec!["coder GGUF".into(), "devstral GGUF".into()],
+            procedencias: vec!["mistralai".into()],
             modificados_en_los_ultimos_dias: 0,
             ..ConfigRevision::default()
         }
+    }
+
+    /// Un Hugging Face de mentira con la lista de mistralai.
+    fn con_la_lista(anadidos: Vec<FicheroDelRepositorio>) -> CatalogoFalso {
+        let mut catalogo = CatalogoFalso {
+            anadidos,
+            ..CatalogoFalso::default()
+        };
+        catalogo.paginas.insert(
+            url_de_lista(API, "mistralai", 15),
+            Pagina {
+                modelos: leer_lista(LISTA_MISTRALAI).unwrap(),
+                en_bruto: LISTA_MISTRALAI.into(),
+                siguiente: None,
+                cuota_restante: Some(499),
+            },
+        );
+        catalogo
     }
 
     fn tarjeta() -> Gpu {
@@ -354,11 +407,8 @@ mod pruebas {
         }
     }
 
-    fn a_las(hora: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 11, 12)
-            .unwrap()
-            .and_hms_opt(hora, 30, 12)
-            .unwrap()
+    fn a_las(hora: i8) -> FechaHora {
+        crate::calendario::dia(2026, 11, 12).at(hora, 30, 12, 0)
     }
 
     /// El entorno de la búsqueda, con `registro` escrito en la carpeta y una fuente que da siempre
@@ -367,7 +417,7 @@ mod pruebas {
         catalogo: &'a CatalogoFalso,
         registro: &Registro,
         raiz: &Path,
-        ahora: NaiveDateTime,
+        ahora: FechaHora,
     ) -> Entorno<'a> {
         let ruta_del_registro = raiz.join("registro-de-modelos.toml");
         modelo::escribir(&ruta_del_registro, registro).unwrap();
@@ -375,6 +425,8 @@ mod pruebas {
             catalogo,
             tarjeta: Some(tarjeta()),
             margen_vram_mib: 2048,
+            vram_maxima_mib: None,
+            ram_mib: None,
             ruta_del_registro,
             carpeta_de_revisiones: raiz.join("revisiones"),
             carpeta_de_modelos: raiz.join("modelos"),
@@ -424,10 +476,7 @@ mod pruebas {
     fn la_busqueda_repone_antes_de_clasificar_y_lo_repuesto_sale_como_ya_registrado() {
         let raiz = tempfile::tempdir().unwrap();
         let huella = ficheros::huella_sha256_de_bytes(CONTENIDO_DE_LA_FUENTE_FIJA);
-        let catalogo = CatalogoFalso {
-            anadidos: vec![en_hugging_face("Repuesto-Q4_K_M.gguf", &huella)],
-            ..CatalogoFalso::default()
-        };
+        let catalogo = con_la_lista(vec![en_hugging_face("Repuesto-Q4_K_M.gguf", &huella)]);
         // Sin origen: lo aprende de la búsqueda.
         let registro = Registro {
             modelo: vec![medido("repuesto", &huella, 4.0)],
@@ -490,14 +539,11 @@ mod pruebas {
         let registro = Registro {
             modelo: vec![medido(por_defecto, "d1", 1.0), jackod, qwen],
         };
-        let catalogo = CatalogoFalso {
-            anadidos: vec![
-                en_hugging_face("Devstral-Q4_K_M.gguf", "d1"),
-                en_hugging_face("JackOD-Q6_K.gguf", "J1"),
-                en_hugging_face("Qwen-Q8_0.gguf", "q1"),
-            ],
-            ..CatalogoFalso::default()
-        };
+        let catalogo = con_la_lista(vec![
+            en_hugging_face("Devstral-Q4_K_M.gguf", "d1"),
+            en_hugging_face("JackOD-Q6_K.gguf", "J1"),
+            en_hugging_face("Qwen-Q8_0.gguf", "q1"),
+        ]);
         let mut con_el_de_por_defecto = entorno(&catalogo, &registro, raiz.path(), a_las(15));
         con_el_de_por_defecto.para_reponer.modelo_en_uso = Some(por_defecto.into());
         let hecha = buscar(&config(), &con_el_de_por_defecto).unwrap();
@@ -532,7 +578,7 @@ mod pruebas {
     #[test]
     fn deja_la_lista_el_informe_y_las_respuestas_en_la_carpeta_del_mes() {
         let raiz = tempfile::tempdir().unwrap();
-        let catalogo = CatalogoFalso::default();
+        let catalogo = con_la_lista(Vec::new());
         let registro = Registro::default();
         let hecha = buscar(
             &config(),
@@ -551,35 +597,103 @@ mod pruebas {
         assert!(ficheros::leer(&mes.join(NOMBRE_DEL_INFORME))
             .unwrap()
             .starts_with("# Candidatos de la revisión del 2026-11-12"));
+        // Lo que contestó Hugging Face para la tabla, copiado en la carpeta del mes.
         let respuestas = mes.join(CARPETA_DE_RESPUESTAS);
-        assert!(respuestas.join("busqueda-coder_GGUF.json").is_file());
+        assert!(respuestas.join("lista-mistralai-1.json").is_file());
         assert!(respuestas
-            .join("detalle-bartowski--mistralai_Devstral-Small-2-24B-Instruct-2512-GGUF.json")
+            .join("detalle-mistralai__Devstral-Small-2507_gguf.json")
             .is_file());
+        assert_eq!(hecha.tabla, DeDonde::Nueva);
+        assert!(el_informe(&hecha).contains("pedida ahora"));
     }
 
     #[test]
-    fn un_repositorio_que_sale_en_varias_busquedas_se_pide_una_vez() {
+    fn t11_la_lista_y_los_detalles_se_piden_una_vez_y_sirven_a_las_dos() {
         let raiz = tempfile::tempdir().unwrap();
-        let catalogo = CatalogoFalso::default();
+        let catalogo = con_la_lista(Vec::new());
         let registro = Registro::default();
         buscar(
+            &config(),
+            &entorno(&catalogo, &registro, raiz.path(), a_las(9)),
+        )
+        .unwrap();
+        let pedidos_de_la_primera = catalogo.pedidos.borrow().len();
+        // La lista, dos detalles y el generation_config.json de cada modelo base.
+        assert_eq!(pedidos_de_la_primera, 5, "{:?}", catalogo.pedidos.borrow());
+        let hecha = buscar(
             &config(),
             &entorno(&catalogo, &registro, raiz.path(), a_las(15)),
         )
         .unwrap();
-        let pedidos = catalogo.pedidos.borrow();
-        let repositorios = leer_busqueda(BUSQUEDA).unwrap();
-        assert_eq!(pedidos.len(), 2 + repositorios.len(), "{pedidos:?}");
-        for repositorio in repositorios {
-            assert_eq!(pedidos.iter().filter(|p| **p == repositorio.id).count(), 1);
-        }
+        assert_eq!(catalogo.pedidos.borrow().len(), pedidos_de_la_primera);
+        assert_eq!(hecha.tabla, DeDonde::Guardada);
+        let en_el_mundo = entorno(&catalogo, &registro, raiz.path(), a_las(16));
+        let tabla = tabla::pedir(
+            &config(),
+            &tabla::Entorno {
+                catalogo: &catalogo,
+                carpeta_de_revisiones: en_el_mundo.carpeta_de_revisiones.clone(),
+                registro: &registro,
+                equipo: tabla::Equipo::default(),
+                en_modelos: Vec::new(),
+                modelo_en_uso: None,
+                ahora: en_el_mundo.ahora,
+            },
+        )
+        .unwrap();
+        assert_eq!(tabla.de_donde, DeDonde::Guardada);
+        assert_eq!(catalogo.pedidos.borrow().len(), pedidos_de_la_primera);
+    }
+
+    #[test]
+    fn t11_las_busquedas_filtran_por_el_id_sin_distinguir_mayusculas() {
+        let modelos = vec![
+            modelo(
+                "mistralai/Devstral-Small-2507_gguf",
+                vec![fichero("a.gguf", None, None)],
+            ),
+            modelo(
+                "mistralai/Magistral-Small-2509-GGUF",
+                vec![fichero("b.gguf", None, None)],
+            ),
+        ];
+        let ids = |busquedas: &[&str]| -> Vec<String> {
+            let busquedas: Vec<String> = busquedas.iter().map(|b| b.to_string()).collect();
+            filtrar(&modelos, &busquedas)
+                .into_iter()
+                .map(|m| m.repositorio)
+                .collect()
+        };
+        assert_eq!(ids(&[]).len(), 2);
+        assert_eq!(ids(&["DEVSTRAL"]), ["mistralai/Devstral-Small-2507_gguf"]);
+        assert_eq!(
+            ids(&["coder", "magistral"]),
+            ["mistralai/Magistral-Small-2509-GGUF"]
+        );
+        assert!(ids(&["coder GGUF"]).is_empty());
+    }
+
+    #[test]
+    fn t11_una_busqueda_que_no_coincide_con_nada_no_da_candidatos() {
+        let raiz = tempfile::tempdir().unwrap();
+        let catalogo = con_la_lista(Vec::new());
+        let registro = Registro::default();
+        let con_filtro = ConfigRevision {
+            busquedas: vec!["coder GGUF".into()],
+            ..config()
+        };
+        let hecha = buscar(
+            &con_filtro,
+            &entorno(&catalogo, &registro, raiz.path(), a_las(15)),
+        )
+        .unwrap();
+        assert_eq!((hecha.candidatos, hecha.descartados), (0, 0));
     }
 
     #[test]
     fn una_segunda_busqueda_del_mes_guarda_la_anterior_con_la_hora() {
         let raiz = tempfile::tempdir().unwrap();
-        let catalogo = CatalogoFalso::default();
+        let catalogo = con_la_lista(Vec::new());
         let registro = Registro::default();
         buscar(
             &config(),
@@ -608,7 +722,7 @@ mod pruebas {
     #[test]
     fn sin_tarjeta_se_niega_y_no_escribe_nada() {
         let raiz = tempfile::tempdir().unwrap();
-        let catalogo = CatalogoFalso::default();
+        let catalogo = con_la_lista(Vec::new());
         let registro = Registro::default();
         let mut sin_tarjeta = entorno(&catalogo, &registro, raiz.path(), a_las(15));
         sin_tarjeta.tarjeta = None;
@@ -622,8 +736,8 @@ mod pruebas {
     fn un_fallo_de_red_dice_que_consulta_fallo_y_no_deja_lista() {
         let raiz = tempfile::tempdir().unwrap();
         let catalogo = CatalogoFalso {
-            falla_en: Some("devstral GGUF".into()),
-            ..CatalogoFalso::default()
+            falla_en: Some("mistralai/Devstral-Small-2507_gguf".into()),
+            ..con_la_lista(Vec::new())
         };
         let registro = Registro::default();
         let fallo = buscar(
@@ -633,7 +747,7 @@ mod pruebas {
         .unwrap_err()
         .to_string();
         assert!(
-            fallo.contains("«devstral GGUF»") && fallo.contains("sin red"),
+            fallo.contains("la tabla de modelos") && fallo.contains("sin red"),
             "{fallo}"
         );
         assert!(!raiz.path().join("revisiones").exists());
@@ -646,7 +760,7 @@ mod pruebas {
         ficheros::crear_carpeta(&modelos).unwrap();
         let nombre = "mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M";
         ficheros::escribir(&modelos.join(format!("{nombre}.gguf")), "").unwrap();
-        let catalogo = CatalogoFalso::default();
+        let catalogo = con_la_lista(Vec::new());
         let registro = Registro::default();
         let hecha = buscar(
             &config(),
@@ -683,7 +797,7 @@ mod pruebas {
         let registro = Registro {
             modelo: vec![medido],
         };
-        let catalogo = CatalogoFalso::default();
+        let catalogo = con_la_lista(Vec::new());
         let sin = buscar(
             &config(),
             &entorno(&catalogo, &Registro::default(), raiz.path(), a_las(9)),
@@ -695,17 +809,5 @@ mod pruebas {
         )
         .unwrap();
         assert!(con.descartados > sin.descartados, "{sin:?} {con:?}");
-    }
-
-    #[test]
-    fn el_nombre_de_cada_respuesta_sale_de_su_consulta() {
-        assert_eq!(
-            nombre_de_la_respuesta("busqueda", "code instruct GGUF"),
-            "busqueda-code_instruct_GGUF.json"
-        );
-        assert_eq!(
-            nombre_de_la_respuesta("detalle", "Qwen/Qwen2.5-Coder"),
-            "detalle-Qwen--Qwen2.5-Coder.json"
-        );
     }
 }

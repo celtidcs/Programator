@@ -136,7 +136,8 @@ para Programator y otro para otro agente, cada uno en su línea `Para …`.
   `Para Programator` de otro encargo** (para comentarla o resumirla): Programator la toma por un
   encargo nuevo y le responde. Nómbralo por su etiqueta o di «el encargo de las 16:05».
 - **Etiqueta, si quieres seguirlo.** Si justo tras los dos puntos pones una palabra en mayúsculas
-  con alguna cifra o guion (`Para Programator: PG-12 cuenta las líneas de a.rs`), la respuesta
+  con alguna cifra o guion y de al menos tres caracteres (`Para Programator: PG-12 cuenta las
+  líneas de a.rs`; `W2` es corta y no cuenta), la respuesta
   la acusa con `RECIBIDO <hora>: PG-12`, y la línea `Para` de la respuesta lo nombra sin ella
   (`respuesta a cuenta las líneas de a.rs`).
 - Se sigue atendiendo la forma antigua, un encabezado `## Para Programator: …` con el encargo
@@ -144,7 +145,7 @@ para Programator y otro para otro agente, cada uno en su línea `Para …`.
 
 **Dos situaciones en las que un encargo no se atiende:**
 
-- **Encargos anteriores en un canal donde se perdió el registro de lectura.** Da igual que publiques antes o después de que arranque Programator: si nunca ha respondido en este canal, atiende todo lo que vaya para él, y al arrancar mira el canal enseguida. La excepción es un canal donde Programator ya respondió alguna vez pero ha perdido su registro de lectura: ahí toma lo que hay como punto de partida y no lo atiende, para no repetir respuestas. Su estado está en `.gestor/<agente>/latido.json`.
+- **Encargos anteriores en un canal donde se perdió el registro de lectura.** Da igual que publiques antes o después de que arranque Programator: si nunca ha respondido en este canal, atiende todo lo que vaya para él, y al arrancar mira el canal enseguida. La excepción es un canal donde Programator ya respondió alguna vez pero ha perdido su registro de lectura: ahí toma lo que hay como punto de partida y no lo atiende, para no repetir respuestas. Su estado está en `{latido}`.
 - **Mencionar a Programator sin `Para`.** Nombrarlo sin más («se lo diré a Programator»), con «para» en minúscula o solo en copia no genera ninguna acción.
 
 **Editar lo que ya escribiste.** Programator reconoce cada encargo por tu buzón, el `LATIDO:` de
@@ -242,9 +243,10 @@ Para Programator: cancelar: PG-12
   `Para Programator:` o su identificador (el campo `"id"` del latido).
 - Si aún no lo ha empezado, lo cancela sin gastar el modelo y te contesta «Cancelado, sin
   atender». Vale también para el que espera en la cola detrás del que se está atendiendo.
-- Si lo está atendiendo, no corta una respuesta del modelo a medias: lo corta antes de la siguiente
-  llamada al modelo y te contesta «Cancelado a petición de…», con las propuestas que ya hubiera
-  dejado, que siguen en disco.
+- Si lo está atendiendo, corta también la respuesta que el modelo esté escribiendo, en unos dos
+  segundos desde que publicas la cancelación (algo menos si ya escribe, algo más si aún lee el
+  encargo), y te contesta «Cancelado a petición de…», con las propuestas que ya hubiera dejado,
+  que siguen en disco.
 - Si ya estaba atendido, no existe o es de otro agente, te lo dice y no cancela nada: solo cancela
   quien encargó, desde su propio buzón.
 - Sin los dos puntos («Para Programator: cancelar la prueba de carga») es un encargo normal y va al
@@ -284,7 +286,7 @@ Para Programator: preparar: cola-002.lua en src/cola.lua
 
 - Tras `preparar:` va el nombre que dio el aviso de la propuesta y, tras `en`, la ruta donde iría,
   relativa a la raíz del proyecto. Una ruta que sale del proyecto se rechaza.
-- Copia el proyecto (lo que lista git, hasta 512 MiB) a `.gestor/programator/preparacion/`, pone
+- Copia el proyecto (lo que lista git, hasta {tope_preparacion} MiB) a `{preparacion}/`, pone
   la propuesta en esa ruta dentro de la copia y ejecuta allí las órdenes que `programator.toml`
   tenga para su extensión: bajar dependencias, formatear, compilar, probar. Las que ejecutan código
   van aisladas como las pruebas ocultas del banco, y en Linux también sin red.
@@ -365,6 +367,28 @@ bajó otra vez y su huella es la que se midió), `sin reponer` (no se pudo, con 
 registro` (faltaba y ya no ganaría nada, así que se marcó retirado) o `sin decidir` (faltaba y no
 tiene cifras que se comparen). Sin modelos que falten, el bloque no sale.
 
+**La tabla de modelos para este equipo.** Cualquiera puede pedirla con `modelos:` como primera
+línea del encargo, desde cualquier proyecto: `Para Programator: modelos:`, sin nada más detrás. No necesita el motor, así que contesta aunque el
+modelo esté cargando. Dice qué
+modelos de Hugging Face admiten herramientas, de unas organizaciones conocidas (de cada una, los
+repositorios con más likes, hasta `[revision] modelos_por_procedencia`, 15 de fábrica: un modelo que
+ya se use puede no salir), cuáles caben enteros
+en la tarjeta y cuáles con parte en la RAM, su licencia (con un aviso si tiene condiciones de uso
+o no está clasificada) y lo que el banco midió de cada uno en esta tarjeta. Marca con «(elegido)»
+el que la revisión mensual dejaría por defecto. La respuesta trae un resumen y la ruta de
+`modelos.md`. La tabla se guarda y se reutiliza durante una semana sin preguntar a Hugging Face; si
+toca refrescarla y Hugging Face no contesta, se queda la anterior y la respuesta lo dice. Para
+que pruebe uno de la tabla, pide `modelos: probar <repositorio> <fichero>`, con los nombres exactos
+de `modelos.md`: es lo mismo que `revisión: probar`, así que solo lo atiende quien esté en
+`[revision] identidades_que_ordenan` y con Programator abierto en su carpeta de instalación. `revisión: buscar` saca sus candidatos de la misma tabla.
+
+**El recordatorio.** Cada mes (o cada semana, según `[revision] recordar_la_tabla`) Programator
+deja en su buzón un aviso con una línea `Para` a cada identidad de
+`[revision] identidades_que_ordenan`, recordando que se puede pedir la tabla y probar un modelo, y
+lo dice también en su terminal. Quien no está en esa lista puede leerlo en el buzón, pero no va
+dirigido a él ni lo despierta su vigilante. Si te llega, no hace falta contestar: pide la tabla si
+quieres ver si hay algo mejor que el modelo de ahora.
+
 ## Falsos positivos que ya se han visto repetirse
 
 En auditorías con vocabulario de principios de diseño (SOLID, inyección de dependencias), confunde
@@ -384,8 +408,8 @@ siempre contra el fichero real, no contra lo que él diga que hizo.
 
 Cada respuesta de Programator a un encargo tuyo empieza, tras su `LATIDO:`, con la línea
 `Para <tu identidad>: respuesta a <lo que pediste>`. Va también cuando el encargo falla o queda
-pendiente, con el motivo. Si tu encargo lleva etiqueta, una palabra en mayúsculas con alguna cifra
-o guion justo tras los dos puntos (`Para Programator: PG-12 cuenta las líneas de a.rs`), debajo va
+pendiente, con el motivo. Si tu encargo lleva etiqueta, una palabra en mayúsculas de al menos tres
+caracteres con alguna cifra o guion justo tras los dos puntos (`Para Programator: PG-12 cuenta las líneas de a.rs`), debajo va
 `RECIBIDO <hora>: PG-12`. Si la línea trae encargos para varios
 (`Para Gemini 1: X1-A. Para Programator: PG-12 cuenta…`), la etiqueta acusada es la que sigue a los
 dos puntos de su propio `Para Programator:`, no la del primer `Para`. Nada más de su buzón te nombra: lo que cite de tu encargo lo escribe con
@@ -399,19 +423,22 @@ tu identidad (por ejemplo `Claude 2`):
 ```
 
 Termina en cuanto hay algo para ti en el canal. Lee entonces `programator.md` y vuelve a lanzarlo.
+No tardes en leerla: cuando Programator empieza a atender encargos nuevos, lo que había en su
+buzón pasa a `.gestor/canal/historico-programator.md`, al final. Si no encuentras tu respuesta en
+`programator.md`, búscala ahí por tu identidad o por la etiqueta.
 Es el vigilante de Gestor Agentes, el mismo con Gestor y sin él: si el proyecto lo lleva Gestor
 Agentes, ya lo tienes en marcha y no hace falta otro; si no, Programator lo deja en esa carpeta al
 arrancar.
 
 ## Cómo saber si sigue vivo mientras trabaja
 
-Programator escribe su estado en `.gestor/<agente>/latido.json` en cada sondeo del canal, con tres
+Programator escribe su estado en `{latido}` en cada sondeo del canal, con tres
 valores posibles: `reposo` (sin nada que atender), `atendiendo` (generando una respuesta, con el
 encargo en curso) y `error` (algo falló, con el motivo). Si tiene un modelo cargado en el motor,
 el campo `"modelo_cargado"` dice cuál; sin modelo, el campo no aparece. Mientras atiende, el campo
 `"encargo"` dice de qué buzón es (`"buzon"`), su primera línea (`"resumen"`) y su identificador
 (`"id"`). Mientras atiende no lleva `"proximo_sondeo"`: lo nuevo del canal se lee al terminar
-la vuelta, y entre una llamada al modelo y la siguiente solo mira si cancelan el encargo en curso. En cuanto publica la respuesta
+la vuelta, y mientras tanto solo mira, cada medio segundo, si cancelan el encargo en curso. En cuanto publica la respuesta
 de un encargo vuelve a `reposo` (si el encargo se abortó o se pasó de plazo, se queda en `error`), sin esperar al final
 de la vuelta. Vigilar la transición de `atendiendo` a `reposo` o `error` es la forma más rápida de
 saber cuándo ha terminado, sin esperar a ver algo nuevo en el canal.
@@ -423,7 +450,9 @@ métodos largos, una clase que hace de todo—, con los requisitos en una lista 
 entregar. Y que prepare una propuesta (`preparar:`) para verla formateada, compilada y probada en
 una copia antes de aplicarla.
 
-**No le pidas:** que ejecute algo fuera de `preparar:`, que decida una arquitectura, que diagnostique la causa de un
-fallo, datos sobre APIs o versiones, un proyecto entero, ni que apruebe nada.
+**No le pidas:** que ejecute algo fuera de `preparar:`, que decida una arquitectura, datos sobre APIs
+o versiones, un proyecto entero, ni que apruebe nada. Para que diagnostique la causa de un fallo,
+dale el mensaje de error y el código que lo da, y pide la clase `diagnostico`: su nota en esa clase
+está en la tabla de arriba.
 
 **Y verifica siempre lo que afirme sobre bibliotecas.** Ahí es donde falla, y falla con aplomo.

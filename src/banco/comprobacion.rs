@@ -128,6 +128,7 @@ fn salida_de(desenlace: DesenlaceDeOrden, tope: Duration) -> Salida {
             salida, errores, ..
         } => Salida::Falla(recortar(&format!("{salida}{errores}"))),
         DesenlaceDeOrden::Agotada => Salida::Falla(mensajes::orden_cortada(tope)),
+        DesenlaceDeOrden::Cortada(motivo) => Salida::Falla(motivo),
         DesenlaceDeOrden::NoSeLanzo(motivo)
         | DesenlaceDeOrden::NoSePudoEsperar(motivo)
         | DesenlaceDeOrden::SalidaIlegible(motivo) => Salida::NoSePudoEjecutar(motivo),

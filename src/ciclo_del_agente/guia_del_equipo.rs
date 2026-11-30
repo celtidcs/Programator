@@ -3,7 +3,7 @@
 //! en cada arranque y cada vez que cambia el modelo.
 
 use programator::arnes::clase_pedida::ClasePedida;
-use programator::arranque::{self, disponibles::Disponibles, publicar_guia};
+use programator::arranque::{self, disponibles::Disponibles, publicar_guia, DatosDeLaGuia};
 use programator::config::Config;
 use programator::registro::modelo::Registro;
 use programator::registro::{mensajes, modelo, redaccion};
@@ -29,6 +29,15 @@ pub(super) fn leer_el_registro_de_modelos(config: &Config) -> Registro {
     })
 }
 
+/// Al arrancar, el aviso de los modelos con notas de un banco anterior a la 1.4.0, si los hay.
+pub(super) fn avisar_de_las_notas_de_un_banco_anterior(registro: &Registro) {
+    if let Some(aviso) =
+        mensajes::mensaje_notas_de_un_banco_anterior(&registro.con_notas_de_un_banco_anterior())
+    {
+        println!("{}", arranque::bloque(&aviso));
+    }
+}
+
 /// La guía para los demás agentes, al día en cada arranque. Si no se puede escribir se avisa y
 /// se sigue: quedarse sin guía es malo, pero no arrancar es peor.
 pub(super) fn publicar_la_guia_del_equipo(
@@ -42,13 +51,25 @@ pub(super) fn publicar_la_guia_del_equipo(
     )
     .unwrap_or_default();
     let desempeno = desempeno_para_la_guia(config, medido, &en_modelos);
+    let latido = programator::arnes::espacio::ruta_del_latido_en_la_guia(
+        &config.agente.nombre,
+        &config.ciclo.fichero_latido,
+    );
+    let preparacion = config
+        .preparacion
+        .carpeta_de_las_copias(&config.agente.nombre);
     match publicar_guia(
         carpeta_del_canal,
         &plantilla_guia,
         programator::protocolo::carpetas::NOMBRE_DE_LA_GUIA,
-        config.motor.contexto,
-        &desempeno,
-        &config.verificacion.comprobadores,
+        &DatosDeLaGuia {
+            contexto: config.motor.contexto,
+            latido: &latido,
+            preparacion: &preparacion,
+            tope_preparacion_mib: config.preparacion.tope_mib,
+            desempeno: &desempeno,
+            comprobadores: &config.verificacion.comprobadores,
+        },
     ) {
         Ok(()) => {
             println!("{}", arranque::bloque(&arranque::mensaje_guia_publicada()));
@@ -70,7 +91,8 @@ pub(super) fn publicar_la_guia_del_equipo(
 pub(super) fn republicar_la_guia_del_equipo(carpeta_del_canal: &Path, config: &Config) {
     let registro = leer_el_registro_de_modelos(config);
     let gpu = programator::motor::hardware::describir_gpu();
-    let disponibles = arranque::disponibles::reunir(config, gpu.as_ref(), &registro);
+    let ram = programator::motor::hardware::describir_ram();
+    let disponibles = arranque::disponibles::reunir(config, gpu.as_ref(), ram, &registro);
     publicar_la_guia_del_equipo(
         carpeta_del_canal,
         config,

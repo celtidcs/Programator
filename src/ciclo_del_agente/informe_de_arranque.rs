@@ -65,6 +65,8 @@ pub(super) fn informar_del_arranque(config: &Config, orden: &Orden) -> EncajeDel
         version: VERSION,
         carpeta: carpeta_para_el_informe(orden, config.carpeta.ruta.as_deref()),
         gpu: datos.gpu.as_ref(),
+        ram: datos.ram,
+        tope_ram: datos.tope_ram,
         motor: &datos.motor,
         ruta_motor: config.motor.binario.as_deref(),
         modelo: datos.modelo,

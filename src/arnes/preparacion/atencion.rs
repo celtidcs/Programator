@@ -16,13 +16,14 @@ use crate::banco::comprobacion::lanzador::LanzadorConEntorno;
 use crate::banco::comprobacion::local::{
     crear_las_caches, prefijo_de_aislamiento, probar_el_envoltorio, Entornos,
 };
+use crate::banco::comprobacion::red::sin_los_programas_del_sistema;
 use crate::banco::comprobacion::trampa::Trampa;
 use crate::banco::config::ComprobacionLocal;
+use crate::calendario::FechaHora;
 use crate::config::preparacion::OrdenesDeLaExtension;
 use crate::config::Preparacion;
 use crate::error::Resultado;
 use crate::unidades::BYTES_POR_MIB;
-use chrono::NaiveDateTime;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -44,13 +45,16 @@ pub struct Entorno<'a> {
     pub candidatos: &'a Path,
     pub entregas: &'a RegistroDeEntregas,
     pub preparacion: &'a Preparacion,
+    /// La carpeta donde se hacen las copias, ya resuelta: la de
+    /// [`Preparacion::carpeta_de_las_copias`] dentro de `raiz`.
+    pub copias: &'a Path,
     /// Cómo se aíslan las órdenes: el de las comprobaciones del banco.
     pub comprobacion: &'a ComprobacionLocal,
     /// Las variables de este proceso, para completar las de las órdenes.
     pub sistema: &'a BTreeMap<String, String>,
     /// Lo más que se cuenta de la salida de cada orden y de las diferencias.
     pub maximo_salida: usize,
-    pub ahora: NaiveDateTime,
+    pub ahora: FechaHora,
 }
 
 /// Prepara lo que pide `pedido`, como el encargo `id`, y devuelve la respuesta. Lo que impide
@@ -68,7 +72,7 @@ pub fn atender(
     let Some(origen) = donde_esta(pedido, entorno) else {
         return mensajes::propuesta_desconocida(&pedido.propuesta);
     };
-    let carpeta = entorno.raiz.join(&entorno.preparacion.carpeta).join(id);
+    let carpeta = entorno.copias.join(id);
     match preparar(pedido, &origen, &carpeta, entorno, sin_aislar, aislado) {
         Ok(respuesta) => respuesta,
         Err(motivo) => {
@@ -120,7 +124,7 @@ fn preparar(
     let copia = carpeta.join(CARPETA_DE_LA_COPIA);
     let hecha = copiar(&PedidoDeCopia {
         raiz: entorno.raiz,
-        carpeta_de_las_copias: &entorno.raiz.join(&entorno.preparacion.carpeta),
+        carpeta_de_las_copias: entorno.copias,
         destino: &copia,
         ruta: &pedido.ruta,
         contenido: &contenido,
@@ -144,7 +148,7 @@ fn preparar(
         carpeta,
         &Marca {
             propuesta: pedido.propuesta.clone(),
-            creada: entorno.ahora.format(FORMATO_DE_LA_FECHA).to_string(),
+            creada: entorno.ahora.strftime(FORMATO_DE_LA_FECHA).to_string(),
         },
     )?;
 
@@ -245,15 +249,17 @@ fn ejecutar_en_la_copia(
         sin_aislar,
         aislado,
     );
-    let mut intentos: Vec<String> = trampa
-        .recoger()
-        .into_iter()
-        .chain(
-            resultados
-                .iter()
-                .flat_map(|r| r.vigilancia.intentos_de_red.clone()),
-        )
-        .collect();
+    // Lo que abren los programas del sistema (como `vctip.exe`, del compilador de Microsoft) no es
+    // del código de la propuesta: el banco tampoco lo cuenta. Lo de la trampa no dice programa y
+    // se queda siempre.
+    let vigilados = sin_los_programas_del_sistema(
+        resultados
+            .iter()
+            .flat_map(|r| r.vigilancia.intentos_de_red.clone())
+            .collect(),
+        &entorno.comprobacion.programas_del_sistema,
+    );
+    let mut intentos: Vec<String> = trampa.recoger().into_iter().chain(vigilados).collect();
     intentos.sort();
     intentos.dedup();
     Ok(Lanzadas {
@@ -319,6 +325,8 @@ mod pruebas {
         carpetas_preparadas: Vec<PathBuf>,
         /// Si falla al preparar la carpeta, como un Windows que no deja ponerle la etiqueta.
         falla_al_preparar: bool,
+        /// Lo que la vigilancia de la red dice haber visto en cada orden.
+        vistos_por_la_vigilancia: Vec<String>,
     }
 
     impl LanzadorConEntorno for DeMentira {
@@ -362,7 +370,10 @@ mod pruebas {
         }
 
         fn vigilancia_de_la_ultima(&mut self) -> Vigilancia {
-            Vigilancia::default()
+            Vigilancia {
+                intentos_de_red: self.vistos_por_la_vigilancia.clone(),
+                fallo: None,
+            }
         }
     }
 
@@ -396,6 +407,7 @@ mod pruebas {
         candidatos: PathBuf,
         entregas: RegistroDeEntregas,
         preparacion: Preparacion,
+        copias: PathBuf,
         comprobacion: ComprobacionLocal,
         sistema: BTreeMap<String, String>,
         maximo_salida: usize,
@@ -419,6 +431,7 @@ mod pruebas {
                     aisladas: vec![orden(&["build"]), orden(&["test", "rompe"])],
                 },
             );
+            let copias = raiz.join(preparacion.carpeta_de_las_copias("Programator"));
             Self {
                 _dir: carpeta,
                 raiz,
@@ -428,6 +441,7 @@ mod pruebas {
                     ..RegistroDeEntregas::default()
                 },
                 preparacion,
+                copias,
                 comprobacion: ComprobacionLocal {
                     aislamiento: crate::banco::config::Aislamiento::Ninguno,
                     ..ComprobacionLocal::default()
@@ -443,11 +457,11 @@ mod pruebas {
                 candidatos: &self.candidatos,
                 entregas: &self.entregas,
                 preparacion: &self.preparacion,
+                copias: &self.copias,
                 comprobacion: &self.comprobacion,
                 sistema: &self.sistema,
                 maximo_salida: self.maximo_salida,
-                ahora: NaiveDateTime::parse_from_str("2026-11-25 10:00:00", FORMATO_DE_LA_FECHA)
-                    .unwrap(),
+                ahora: crate::calendario::leer("2026-11-25 10:00:00", FORMATO_DE_LA_FECHA).unwrap(),
             }
         }
 
@@ -462,7 +476,7 @@ mod pruebas {
         }
 
         fn carpeta(&self) -> PathBuf {
-            self.raiz.join(&self.preparacion.carpeta).join("abc")
+            self.copias.join("abc")
         }
     }
 
@@ -660,6 +674,34 @@ mod pruebas {
             respuesta.contains(&format!("intentaron conectarse a {DESTINO_PEDIDO}")),
             "{respuesta}"
         );
+    }
+
+    /// D4: lo que abre un programa de `programas_del_sistema` no cuenta como intento de red, como
+    /// en el banco; lo que abre otro, sí.
+    #[test]
+    fn lo_que_abre_un_programa_del_sistema_no_cuenta_al_preparar() {
+        let mut proyecto = Proyecto::nuevo();
+        proyecto.comprobacion.programas_del_sistema = vec!["vctip.exe".into()];
+        let mut sin_aislar = DeMentira::default();
+        let mut aislado = DeMentira {
+            vistos_por_la_vigilancia: vec![
+                "2.20.71.150:443 (VCTIP.EXE)".into(),
+                "172.66.147.243:443 (curl.exe)".into(),
+            ],
+            ..DeMentira::default()
+        };
+
+        let respuesta = proyecto.preparar(
+            "preparar: lib-002.rs en src/lib.rs",
+            &mut sin_aislar,
+            &mut aislado,
+        );
+
+        assert!(
+            respuesta.contains("172.66.147.243:443 (curl.exe)"),
+            "{respuesta}"
+        );
+        assert!(!respuesta.contains("2.20.71.150"), "{respuesta}");
     }
 
     /// Sobre un fichero que ya existe, la respuesta cuenta lo que cambiaría; sobre uno que no,

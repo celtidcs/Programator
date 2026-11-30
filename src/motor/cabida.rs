@@ -52,6 +52,11 @@ pub enum Cabida {
     Insuficiente { en_tarjeta: u32, total: u32 },
     /// Ni una capa.
     Nada,
+    /// Con un tope de RAM: lo que no cabe en la tarjeta cabe en el tope. Sin la regla de los tres
+    /// cuartos: el usuario ha dicho cuánta RAM acepta gastar y, con ella, la lentitud.
+    ConLaRam { en_tarjeta: u32, en_ram_mib: u64 },
+    /// Con un tope de RAM: lo que no cabe en la tarjeta tampoco cabe en el tope.
+    NoCabeEnLaRam { necesita_mib: u64, tope_mib: u64 },
     /// No se pudo calcular, con el motivo.
     NoSeSabe(String),
 }
@@ -59,7 +64,10 @@ pub enum Cabida {
 impl Cabida {
     /// Si se puede trabajar con el modelo en esta tarjeta.
     pub fn cabe(&self) -> bool {
-        matches!(self, Cabida::Entero | Cabida::EnParte { .. })
+        matches!(
+            self,
+            Cabida::Entero | Cabida::EnParte { .. } | Cabida::ConLaRam { .. }
+        )
     }
 }
 
@@ -107,6 +115,13 @@ pub fn por_que_no_se_puede_usar(
             Some(motivo_no_cabe(modelo, Some((*en_tarjeta, *total))))
         }
         Some(Cabida::Nada) => Some(motivo_no_cabe(modelo, None)),
+        Some(Cabida::NoCabeEnLaRam {
+            necesita_mib,
+            tope_mib,
+        }) => Some(super::mensajes::no_cabe_en_el_tope_de_ram(
+            *necesita_mib,
+            *tope_mib,
+        )),
         _ => None,
     }
 }
@@ -149,6 +164,19 @@ mod pruebas {
             None
         );
         assert_eq!(por_que_no_se_puede_usar(ruta, ESTA, None), None);
+        let sin_ram = Cabida::NoCabeEnLaRam {
+            necesita_mib: 9216,
+            tope_mib: 8192,
+        };
+        assert!(por_que_no_se_puede_usar(ruta, ESTA, Some(&sin_ram))
+            .unwrap()
+            .contains("9216"));
+        let con_ram = Cabida::ConLaRam {
+            en_tarjeta: 10,
+            en_ram_mib: 4096,
+        };
+        assert!(con_ram.cabe());
+        assert_eq!(por_que_no_se_puede_usar(ruta, ESTA, Some(&con_ram)), None);
     }
 
     fn parcial(en_gpu: u32, total: u32) -> Cabida {

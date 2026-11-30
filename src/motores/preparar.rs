@@ -18,12 +18,13 @@ use crate::config::{Config, Muestreo};
 use crate::error::{Error, Resultado};
 use crate::motor::fichero_de_modelo::nombre_de_modelo;
 use crate::motor::mensajes::{
-    mensaje_arranque_motor, mensaje_motor_terminado, mensaje_puerto_con_otra_clave,
-    mensaje_sin_motor_que_arrancar,
+    aviso_con_la_ram, mensaje_arranque_motor, mensaje_motor_terminado,
+    mensaje_puerto_con_otra_clave, mensaje_sin_motor_que_arrancar,
 };
-use crate::motor::{encaje, hardware, proceso, MotorLlama};
+use crate::motor::{encaje, hardware, proceso, topes, MotorLlama};
 use crate::reloj::Reloj;
 use crate::terminal::Terminal;
+use crate::unidades::BYTES_POR_MIB;
 use std::path::Path;
 use std::time::Duration;
 
@@ -292,12 +293,12 @@ fn arrancar(
     modelo: Option<&Path>,
     pedido: &PedidoDeMotor,
 ) -> Resultado<proceso::ServidorLocal> {
-    let (Some(binario), Some(ruta_modelo)) = (&config.motor.binario, modelo) else {
+    let (Some(motor), Some(ruta_modelo)) = (config.ruta_del_motor(), modelo) else {
         return Err(Error::ConfiguracionDelMotor(
             mensaje_sin_motor_que_arrancar(),
         ));
     };
-    let ruta_binario = config.resolver(binario);
+    let ruta_binario = motor.ruta;
     // `resolver` mide con la GPU real; en las pruebas de `motor::encaje` es una tarjeta
     // inventada la que decide. Aquí, y no en `encaje`, es donde se pregunta al sistema
     // gráfico y donde se avisa: los módulos informan, `main` decide qué se cuenta.
@@ -306,12 +307,30 @@ fn arrancar(
         .zip(gpu.as_ref())
         .and_then(|(nombre, gpu)| (pedido.medida)(&nombre, &gpu.nombre));
     let resolucion = encaje::resolver(&config.motor, ruta_modelo, gpu.as_ref(), medida.as_ref());
+    let ram = hardware::describir_ram();
+    let en_ram = encaje::ram_calculada(
+        &config.motor,
+        ruta_modelo,
+        resolucion.capas,
+        resolucion.en_cpu,
+    );
+    // Lo que va a la RAM se decide con el tope de RAM antes de lanzar nada: con el tope pasado,
+    // no se carga (especificación de la 1.3.0, 2.5).
+    match topes::veredicto_de_ram(en_ram, topes::tope_de_ram(&config.motor, ram), ram) {
+        topes::VeredictoDeRam::NoCabe(motivo) => {
+            return Err(Error::ConfiguracionDelMotor(motivo));
+        }
+        topes::VeredictoDeRam::CabeConAviso(aviso) => pedido.terminal.avisar(&aviso),
+        topes::VeredictoDeRam::Cabe => {}
+    }
+    let aviso = match en_ram {
+        Some(bytes) if bytes > 0 => aviso_con_la_ram(&resolucion.aviso, bytes / BYTES_POR_MIB),
+        _ => resolucion.aviso.clone(),
+    };
     // El informe de arranque ya contó el encaje con el que se pensaba lanzar el motor;
     // este es un segundo aviso, con la situación tal como está justo al arrancarlo, que
     // puede haber cambiado desde entonces.
-    pedido
-        .terminal
-        .avisar(&mensaje_arranque_motor(&resolucion.aviso));
+    pedido.terminal.avisar(&mensaje_arranque_motor(&aviso));
     let clave = crate::motor::clave::para_arrancar(config)?;
     proceso::ServidorLocal::arrancar(
         &config.motor,
@@ -426,6 +445,9 @@ fn construir_motor(config: &Config, muestreo: &Muestreo, modelo: &str) -> MotorL
             std::time::Duration::from_secs(config.motor.tiempo_lectura_segundos),
             std::time::Duration::from_secs(config.motor.tiempo_escritura_segundos),
         )
+        .con_tiempo_total(std::time::Duration::from_secs(
+            config.motor.tiempo_total_respuesta_segundos,
+        ))
         .con_herramientas(crate::arnes::ficha::declaraciones_concedibles())
         .con_muestreo(muestreo.clone())
         .con_inicio(crate::motor::continuidad::Inicio::segun(

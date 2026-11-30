@@ -1,0 +1,124 @@
+{
+ "id": "unsloth/Qwen3.8-27B-GGUF",
+ "private": false,
+ "tags": [
+  "gguf",
+  "qwen3_5",
+  "unsloth",
+  "qwen",
+  "base_model:Qwen/Qwen3.8-27B",
+  "base_model:quantized:Qwen/Qwen3.8-27B",
+  "license:apache-2.0",
+  "endpoints_compatible",
+  "region:us",
+  "imatrix",
+  "conversational"
+ ],
+ "downloads": 8456306,
+ "likes": 7192,
+ "modelId": "unsloth/Qwen3.8-27B-GGUF",
+ "author": "unsloth",
+ "sha": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+ "lastModified": "2026-11-12T02:15:52.000Z",
+ "gated": false,
+ "disabled": false,
+ "cardData": {
+  "base_model": [
+   "Qwen/Qwen3.8-27B"
+  ],
+  "license": "apache-2.0"
+ },
+ "gguf": {
+  "total": 27320697856,
+  "architecture": "qwen35",
+  "context_length": 262144,
+  "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+  "bos_token": "<|endoftext|>",
+  "eos_token": "<|im_end|>",
+  "totalFileSize": 16056478688
+ },
+ "siblings": [
+  {
+   "rfilename": "BF16/Qwen3.8-27B-BF16-00001-of-00002.gguf",
+   "blobId": "e8a9dbd80297afe281bd9e51c7319623d09ceaee",
+   "size": 49986159616,
+   "lfs": {
+    "sha256": "b9966e82b7a4d87028b5eae061d578ee826305ebf8baea5bfc6e09bad0ba191f",
+    "size": 49986159616,
+    "pointerSize": 136
+   }
+  },
+  {
+   "rfilename": "BF16/Qwen3.8-27B-BF16-00002-of-00002.gguf",
+   "blobId": "49a6a7bc559cbdbaa03c29ae1bd54c5fcb5efa54",
+   "size": 4671576000,
+   "lfs": {
+    "sha256": "92e3943c4f9bd6292a7bef82369f65fed9bfed088b9df0fb2fa2ce17c9edfa02",
+    "size": 4671576000,
+    "pointerSize": 135
+   }
+  },
+  {
+   "rfilename": "MTP/mtp-Qwen3.8-27B-Q4_0.gguf",
+   "blobId": "446266735f6927d4772697db75b2e4eee6ac58fb",
+   "size": 1369590656,
+   "lfs": {
+    "sha256": "50d9ce5a6da381bbcfb31061cf73df94a90e6faf8efeddee379a9cb8f1501c6e",
+    "size": 1369590656,
+    "pointerSize": 135
+   }
+  },
+  {
+   "rfilename": "Qwen3.8-27B-Q4_0.gguf",
+   "blobId": "6d2baf8fc599e207662ad3039f2699efc6688119",
+   "size": 16056478688,
+   "lfs": {
+    "sha256": "ede16c7b36e578ca87a8c70e011e4b4633a32c831c0ce76d0f474582384e671d",
+    "size": 16056478688,
+    "pointerSize": 136
+   }
+  },
+  {
+   "rfilename": "Qwen3.8-27B-Q8_0.gguf",
+   "blobId": "35ac97ff5397c87e482b6ea8fab31c02696ad1f6",
+   "size": 29047086048,
+   "lfs": {
+    "sha256": "a680f44a06920e5d689774823782006aa3acc8db95750323373b24139b67e348",
+    "size": 29047086048,
+    "pointerSize": 136
+   }
+  },
+  {
+   "rfilename": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+   "blobId": "8fda9aaafb572d2d12ede317ea4da19a6afcdad6",
+   "size": 16564259744,
+   "lfs": {
+    "sha256": "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529",
+    "size": 16564259744,
+    "pointerSize": 136
+   }
+  },
+  {
+   "rfilename": "mmproj-BF16.gguf",
+   "blobId": "bd7248824ab35a4564320d4d3a05a62e63e1c2b3",
+   "size": 931146432,
+   "lfs": {
+    "sha256": "83ee4f4f205fa514161778c41df1ea14144faa0f713510893b63c2395f5c2d53",
+    "size": 931146432,
+    "pointerSize": 134
+   }
+  },
+  {
+   "rfilename": "mmproj-F16.gguf",
+   "blobId": "86c176614e300d145400d57c7fe9b5c877fec239",
+   "size": 927607488,
+   "lfs": {
+    "sha256": "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e",
+    "size": 927607488,
+    "pointerSize": 134
+   }
+  }
+ ],
+ "createdAt": "2026-08-13T08:28:40.000Z",
+ "usedStorage": 1277443401056
+}

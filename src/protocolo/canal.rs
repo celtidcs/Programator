@@ -1,7 +1,10 @@
 //! Acceso al canal `.gestor/canal/`. Este módulo sabe qué ficheros existen y de quién es cada uno;
 //! no decide qué escribir en ellos.
 
-use super::carpetas::{carpeta_del_canal, FICHERO_DE_ESTADO, NOMBRE_DE_LA_GUIA};
+use super::carpetas::{
+    carpeta_del_canal, nombre_del_buzon_de, EXTENSION_DEL_BUZON, FICHERO_DE_ESTADO,
+    NOMBRE_DE_LA_GUIA,
+};
 use super::encargo::Encargo;
 use super::respuesta::{neutralizar_para, Cabecera};
 use super::saneado::{
@@ -14,6 +17,9 @@ use std::path::{Path, PathBuf};
 /// son buzones de ningún agente. Se descartan de forma insensible a mayúsculas.
 const NOMBRES_RESERVADOS: &[&str] = &[FICHERO_DE_ESTADO, "readme.md", "indice.md"];
 
+/// El prefijo con que Programator nombra su histórico: `historico-` y el nombre de su buzón.
+const PREFIJO_DEL_HISTORICO: &str = "historico-";
+
 /// Prefijos de ficheros que están en el canal pero **no son buzones de nadie**: los históricos que
 /// se generan al archivar.
 ///
@@ -25,7 +31,7 @@ const NOMBRES_RESERVADOS: &[&str] = &[FICHERO_DE_ESTADO, "readme.md", "indice.md
 /// (`historico-programator.md`, `histórico-claude.md`). Son los dos del canal y ninguno
 /// más: un prefijo nuevo tiene que incorporarlo también el gestor de agentes que lleve el canal.
 /// Antes eran configurables (`[agente] prefijos_ignorados`).
-const PREFIJOS_IGNORADOS: &[&str] = &["historico-", "histórico-"];
+const PREFIJOS_IGNORADOS: &[&str] = &[PREFIJO_DEL_HISTORICO, "histórico-"];
 
 /// Hasta dónde se ha leído cada buzón ajeno, en forma legible para los compañeros.
 #[derive(Debug, Clone, Default)]
@@ -70,14 +76,11 @@ impl Canal {
     /// Abre el canal de una carpeta de trabajo, creando la estructura si no existe.
     pub fn nuevo(carpeta: &Path, yo: &str) -> Resultado<Self> {
         let directorio = carpeta_del_canal(carpeta);
-        std::fs::create_dir_all(&directorio).map_err(|causa| Error::Escritura {
-            ruta: directorio.clone(),
-            causa,
-        })?;
+        crate::ficheros::crear_carpeta(&directorio)?;
         Ok(Self {
             directorio,
             yo: yo.to_string(),
-            fichero_propio: format!("{}.md", yo.to_lowercase()),
+            fichero_propio: nombre_del_buzon_de(yo),
         })
     }
 
@@ -88,8 +91,7 @@ impl Canal {
 
     /// Ruta del buzón de un agente.
     pub fn ruta_buzon(&self, agente: &str) -> PathBuf {
-        self.directorio
-            .join(format!("{}.md", agente.to_lowercase()))
+        self.directorio.join(nombre_del_buzon_de(agente))
     }
 
     /// Ruta del fichero del canal que se llama `nombre`, tal cual, sin cambiarle mayúsculas: en
@@ -138,7 +140,7 @@ impl Canal {
             .filter_map(|nombre| nombre.into_string().ok())
             .filter(|nombre| {
                 let nombre_minusculas = nombre.to_lowercase();
-                nombre_minusculas.ends_with(".md")
+                nombre_minusculas.ends_with(EXTENSION_DEL_BUZON)
                     && nombre_minusculas != self.fichero_propio
                     && !NOMBRES_RESERVADOS.contains(&nombre_minusculas.as_str())
                     // La guía que el arnés publica para los demás agentes. Sin esto, Programator
@@ -157,8 +159,7 @@ impl Canal {
             .into_iter()
             .map(|nombre| {
                 let ruta = self.directorio.join(&nombre);
-                let contenido = std::fs::read_to_string(&ruta)
-                    .map_err(|causa| Error::Lectura { ruta, causa })?;
+                let contenido = crate::ficheros::leer(&ruta)?;
                 Ok((nombre, contenido))
             })
             .collect()
@@ -174,15 +175,11 @@ impl Canal {
         if !ruta.exists() {
             return Ok(());
         }
-        let contenido = std::fs::read_to_string(&ruta).map_err(|causa| Error::Lectura {
-            ruta: ruta.clone(),
-            causa,
-        })?;
+        let contenido = crate::ficheros::leer(&ruta)?;
         let previo = extraer_contenido_rotar(&contenido, &encabezado(&self.yo));
         if !previo.trim().is_empty() {
             self.archivar_en_historico(previo.trim())?;
-            std::fs::write(&ruta, encabezado(&self.yo))
-                .map_err(|causa| Error::Escritura { ruta, causa })?;
+            crate::ficheros::escribir(&ruta, &encabezado(&self.yo))?;
         }
         Ok(())
     }
@@ -248,10 +245,7 @@ impl Canal {
         let ruta = self.directorio.join(&self.fichero_propio);
 
         let mut contenido = if ruta.exists() {
-            std::fs::read_to_string(&ruta).map_err(|causa| Error::Lectura {
-                ruta: ruta.clone(),
-                causa,
-            })?
+            crate::ficheros::leer(&ruta)?
         } else {
             encabezado(&self.yo)
         };
@@ -290,14 +284,14 @@ impl Canal {
             "\n{MARCA_DE_LATIDO} {ahora}\n{segunda_linea}\n{MARCA_DE_LEIDO} {resumen}\n\n---\n\n{cuerpo_saneado}\n",
         ));
 
-        std::fs::write(&ruta, contenido).map_err(|causa| Error::Escritura { ruta, causa })
+        crate::ficheros::escribir(&ruta, &contenido)
     }
 
     /// Archiva un bloque anterior en `.gestor/canal/historico-{fichero_propio}`.
     fn archivar_en_historico(&self, bloque: &str) -> Resultado<()> {
         let ruta_historico = self
             .directorio
-            .join(format!("historico-{}", self.fichero_propio));
+            .join(format!("{PREFIJO_DEL_HISTORICO}{}", self.fichero_propio));
 
         if !ruta_historico.exists() {
             let agente = super::poda::nombre_del_buzon(&self.fichero_propio);
@@ -307,16 +301,9 @@ impl Canal {
             );
             contenido.push_str(bloque);
             contenido.push('\n');
-            std::fs::write(&ruta_historico, contenido).map_err(|causa| Error::Escritura {
-                ruta: ruta_historico,
-                causa,
-            })
+            crate::ficheros::escribir(&ruta_historico, &contenido)
         } else {
-            let mut contenido =
-                std::fs::read_to_string(&ruta_historico).map_err(|causa| Error::Lectura {
-                    ruta: ruta_historico.clone(),
-                    causa,
-                })?;
+            let mut contenido = crate::ficheros::leer(&ruta_historico)?;
             if !contenido.ends_with('\n') {
                 contenido.push('\n');
             }
@@ -325,10 +312,7 @@ impl Canal {
             }
             contenido.push_str(bloque);
             contenido.push('\n');
-            std::fs::write(&ruta_historico, contenido).map_err(|causa| Error::Escritura {
-                ruta: ruta_historico,
-                causa,
-            })
+            crate::ficheros::escribir(&ruta_historico, &contenido)
         }
     }
 
@@ -378,16 +362,16 @@ fn cuerpo_de_la_entrega(entrega: &EntregaPublicada) -> String {
 /// La marca de tiempo actual local en el formato que exige el protocolo: `2026-09-13 08:30`.
 /// Es la de las reservas.
 pub fn marca_de_tiempo_actual() -> String {
-    chrono::Local::now()
-        .format(FORMATO_DE_LA_MARCA_DE_TIEMPO)
+    crate::calendario::ahora_local()
+        .strftime(FORMATO_DE_LA_MARCA_DE_TIEMPO)
         .to_string()
 }
 
 /// La marca de tiempo del latido, con segundos, como la escriben los demás agentes del canal:
 /// `2026-11-13 15:40:07`.
 pub fn marca_del_latido() -> String {
-    chrono::Local::now()
-        .format(FORMATO_DE_LA_HORA_DEL_LATIDO)
+    crate::calendario::ahora_local()
+        .strftime(FORMATO_DE_LA_HORA_DEL_LATIDO)
         .to_string()
 }
 
@@ -1010,7 +994,7 @@ sin novedad
         let marca = marca_del_latido();
 
         assert!(
-            chrono::NaiveDateTime::parse_from_str(&marca, "%Y-%m-%d %H:%M:%S").is_ok(),
+            crate::calendario::leer(&marca, "%Y-%m-%d %H:%M:%S").is_ok(),
             "{marca}"
         );
     }

@@ -14,7 +14,7 @@ Tercero, un aviso sobre la carpeta de trabajo: si «[carpeta] ruta» falta en tu
 
 Qué prueba hoy el binario, y qué no (léelo antes de seguir)
 
-Tal como queda en la 1.1.0, programator.exe carga la configuración, informa siempre al arrancar de la GPU vista, el motor, el modelo, el encaje calculado y los modelos disponibles, avisa de los modelos útiles del registro que faltan en la carpeta de modelos y, tras la lista de modelos, dice si hay en GitHub una versión más nueva, resuelve la carpeta de trabajo, instala sus instrucciones (PROGRAMATOR.md) si hacen falta, crea .gestor/canal/ si no existe y entra en un bucle que sondea el canal y atiende los encargos. Al arrancar no lanza llama-server ni carga ningún modelo: lo hace al atender el primer encargo que lo necesita. Las Pruebas A, B, C y D de más abajo se pueden ejecutar sin GPU (los tres primeros pasos de la D no requieren GPU ni modelo). La sección «Pendientes (requieren GPU)» y las pruebas de la E en adelante documentan las que necesitan motor y modelo reales o una máquina de pruebas, para que no se pierda su criterio de aceptación.
+Tal como queda en la versión actual, programator.exe carga la configuración, informa siempre al arrancar de la GPU vista, la RAM, el motor, el modelo, el encaje calculado y los modelos disponibles, avisa de los modelos útiles del registro que faltan en la carpeta de modelos y, tras la lista de modelos, dice si hay en GitHub una versión más nueva, resuelve la carpeta de trabajo, instala sus instrucciones (PROGRAMATOR.md) si hacen falta, crea .gestor/canal/ si no existe y entra en un bucle que sondea el canal y atiende los encargos. Al arrancar no lanza llama-server ni carga ningún modelo: lo hace al atender el primer encargo que lo necesita. Las Pruebas A, B, C y D de más abajo se pueden ejecutar sin GPU (los tres primeros pasos de la D no requieren GPU ni modelo). La sección «Pendientes (requieren GPU)» y las pruebas de la E en adelante documentan las que necesitan motor y modelo reales o una máquina de pruebas, para que no se pierda su criterio de aceptación.
 
 
 Prueba A — arranque, normas de la casa y estructura del canal
@@ -30,7 +30,7 @@ Prueba B — el diálogo de carpeta cuando falta la configuración
 
 Primero, quita o comenta «[carpeta] ruta» en programator.toml. Después, ejecuta programator.exe. La señal de éxito es que se abre un diálogo nativo titulado «Elige la carpeta de trabajo de Programator». Elige una carpeta cualquiera: el programa continúa igual que en la Prueba A.
 
-Luego repite la prueba, pero cancela el diálogo en vez de elegir una carpeta. La señal de éxito es que el programa termina de inmediato con un mensaje en la consola que dice «Programator no pudo arrancar:» y menciona que no se eligió carpeta de trabajo, y que su código de salida es distinto de cero (se ve con echo $LASTEXITCODE en PowerShell tras ejecutarlo).
+Luego repite la prueba, pero cancela el diálogo en vez de elegir una carpeta. La señal de éxito es que el programa termina de inmediato con un mensaje en la consola que dice «Programator no pudo arrancar:» y dice que se cerró la ventana sin elegir la carpeta de trabajo, sin llamarlo configuración inválida, con las tres salidas (elegirla al volver a arrancar, la opción --ruta o la clave ruta de la sección carpeta), y que su código de salida es distinto de cero (se ve con echo $LASTEXITCODE en PowerShell tras ejecutarlo).
 
 
 Prueba C — el sondeo detecta novedades, incluidas las subcarpetas
@@ -51,13 +51,13 @@ Primero, pide la ayuda, y por separado su forma corta:
     programator.exe --ayuda
     programator.exe -h
 
-La señal de éxito es que en la consola sale un texto que empieza por «Programator 1.0.0 — arnés que convierte...», incluye las formas de uso, entre ellas --ayuda, --version, --diagnostico y la invocación sin argumentos, y termina limpiamente, sin arrancar ningún ciclo ni abrir el diálogo de carpeta. Las dos formas, --ayuda y -h, deben imprimir el mismo texto.
+La señal de éxito es que en la consola sale un texto que empieza por «Programator» seguido del número de la versión que estás probando, como «Programator 1.4.0 — arnés que convierte...», incluye las formas de uso, entre ellas --ayuda, --version, --diagnostico y la invocación sin argumentos, y termina limpiamente, sin arrancar ningún ciclo ni abrir el diálogo de carpeta. Las dos formas, --ayuda y -h, deben imprimir el mismo texto.
 
 Segundo, pide la versión:
 
 programator.exe --version
 
-La señal de éxito es que la única línea que aparece es «Programator 1.0.0», y el programa termina de inmediato.
+La señal de éxito es que la única línea que aparece es «Programator» seguido del número de la versión que estás probando, como «Programator 1.4.0», y el programa termina de inmediato.
 
 Tercero, pásale un argumento inventado; cualquiera sirve:
 
@@ -73,7 +73,7 @@ Cuarto, pide el diagnóstico, con programator.toml apuntando a la carpeta portab
 
 programator.exe --diagnostico
 
-Qué tiene que verse: --diagnostico no abre ningún diálogo, tenga o no fijada «[carpeta] ruta» en el TOML. La consola imprime el informe completo directamente y nada de bucle detrás (el programa termina solo, sin esperar Ctrl+C). Antes del informe pueden salir los avisos de la configuración (claves retiradas, el Python con el que se comprobarán los .py) y la línea de la comprobación de versión en GitHub. El informe empieza por «Programator 1.0.0 — asistente de código local en segundo plano» y sigue con estas cinco líneas, en este orden: «GPU:», «Motor:», «Modelo:», «Encaje:» y «Carpeta de trabajo:». Si se midió la GPU, debajo va la lista «Modelos disponibles en <carpeta de modelos> para <tarjeta>, contando la tarjeta entera libre (el encaje de arriba cuenta la memoria libre ahora):».
+Qué tiene que verse: --diagnostico no abre ningún diálogo, tenga o no fijada «[carpeta] ruta» en el TOML. La consola imprime el informe completo directamente y nada de bucle detrás (el programa termina solo, sin esperar Ctrl+C). Antes del informe pueden salir los avisos de la configuración (claves retiradas, el Python con el que se comprobarán los .py) y la línea de la comprobación de versión en GitHub. El informe empieza por «Programator» con el número de la versión que estás probando y «— asistente de código local en segundo plano», y sigue con estas seis líneas, en este orden: «GPU:», «RAM:», «Motor:», «Modelo:», «Encaje:» y «Carpeta de trabajo:». Si se midió la GPU, debajo va la lista «Modelos disponibles en <carpeta de modelos> para <tarjeta>, contando la tarjeta entera libre (la línea Encaje del arranque cuenta la memoria libre de ahora):».
 
 La línea «GPU:» lleva el nombre de la tarjeta y la VRAM libre y total en GiB.
 
@@ -348,7 +348,7 @@ Paso 4: una clase que no existe. Un encargo con Clase: inventada se atiende con 
 
 Paso 5: soltar. Sin encargos nuevos, al minuto o poco más la terminal dice que suelta el modelo, el administrador de tareas ya no muestra llama-server, la memoria de la tarjeta vuelve a la del paso 0 y el latido deja de decir modelo_cargado. Un encargo nuevo lo vuelve a cargar.
 
-Paso 6: la cola de pendientes. Con espera_de_carga_segundos = 1, en una misma intervención, dos encargos de clases con modelos distintos, uno del modelo que ya está cargado. Ese se atiende primero; el otro pide cambiar de modelo, y como la carga tarda más de un segundo, no se pierde: queda en pendientes.toml y se atiende en una vuelta posterior. El primer encargo de una pasada no sirve para esto: si su modelo aún carga, la pasada espera a la vuelta siguiente sin pasar por la cola. Volver a dejar espera_de_carga_segundos como estaba.
+Paso 6: la cola de pendientes. Con espera_de_carga_segundos = 1, en una misma intervención, dos encargos de clases con modelos distintos, uno del modelo que ya está cargado. Ese se atiende primero; el otro pide cambiar de modelo, y como la carga tarda más de un segundo, no se pierde: queda como pendiente en el registro de encargos del agente, en .gestor/<agente>/encargos/, y se atiende en una vuelta posterior. El primer encargo de una pasada no sirve para esto: si su modelo aún carga, la pasada espera a la vuelta siguiente sin pasar por la cola. Volver a dejar espera_de_carga_segundos como estaba.
 
 Al terminar, devolver soltar_modelo a su valor.
 
@@ -390,7 +390,7 @@ Paso 0: lo que hay. En la copia, un registro con al menos un modelo que gane alg
 
 Paso 1: el aviso. Sacar ese fichero de modelos/ (moverlo fuera de la copia, no borrarlo) y arrancar Programator en la carpeta de instalación de la copia. La consola tiene que decir, en un bloque aparte, que falta en «modelos» un modelo que es el mejor en algo, nombrarlo con la clase que gana y explicar que lo repone «revisión: buscar». Ni un byte descargado: el arranque no sale a Hugging Face.
 
-Paso 2: el origen. Si el modelo se midió antes de la 1.1.0, su entrada del registro no tiene origen. Pedir «revisión: buscar» desde el buzón de Agente 1. Si alguna de las búsquedas de [revision] da su repositorio, el registro gana su tabla origen, con el repositorio y el fichero de Hugging Face. Si no la da y ninguna lista de candidatos guardada lo tiene, la respuesta lo pone «sin reponer» porque no se sabe de dónde salió: en ese caso, añadir a [revision] busquedas una que lo encuentre y repetir.
+Paso 2: el origen. Si el modelo se midió antes de la 1.1.0, su entrada del registro no tiene origen. Pedir «revisión: buscar» desde el buzón de Agente 1. Si su repositorio está en la tabla de modelos, el registro gana su tabla origen, con el repositorio y el fichero de Hugging Face. Si no está y ninguna lista de candidatos guardada lo tiene, la respuesta lo pone «sin reponer» porque no se sabe de dónde salió: en ese caso, añadir a [revision] procedencias la organización de su repositorio, dejar busquedas vacía para que no filtre y repetir.
 
 Paso 3: la reposición. La respuesta de «revisión: buscar» empieza por el bloque «Reposición:» con «repuesto» y ese fichero, y candidatos.md, en revisiones/AAAA-MM/, tiene el apartado «Modelos del registro que faltaban». El fichero vuelve a modelos/ con el nombre del registro, no con el de Hugging Face, y con el mismo tamaño. Comprobar su SHA-256 contra la huella anotada (en Windows, «certutil -hashfile <fichero> SHA256»). En los candidatos, ese fichero sale como «ya en el registro» y no se ofrece para probar.
 
@@ -446,6 +446,55 @@ Paso 4: la caché en el equipo. Con cache_en_cpu = true, la línea lleva --no-kv
 Paso 5: el margen del banco. Pasar una tanda corta del banco de modelos sin claves nuevas: el informe trae la línea «Margen de VRAM en esta máquina» con lo que ocupó, lo calculado y el margen_vram_mib recomendado, y programator.toml no ha cambiado.
 
 Hecha el 25/11/2026 en la máquina Linux de pruebas, con una GTX 1070 Ti de 8 GB. En una tarjeta así, Devstral sin claves nuevas no se usa: solo le caben 21 de sus 40 capas, por debajo de los tres cuartos. La línea por defecto del paso 2 se comprobó con el modelo de 9B, en la prueba F. Paso 3, con vram_maxima_mib = 6144: --n-cpu-ffn 34, 5289 MiB en la tarjeta y el encargo atendido a 1,9 tokens por segundo. Paso 4, con el modelo de 9B: --no-kv-offload, 5213 MiB frente a 5519 y de 27 a 13 tokens por segundo. Paso 5, con una tanda de un encargo: «Margen de VRAM en esta máquina: -1105 MiB (ocupó 5500 MiB y el cálculo daba 6605)». La primera vez, el banco se detuvo en el primer encargo porque esperaba a que su propio buzón se quedara quieto, y el aviso del paso 3 decía que el modelo cabía entero. Las dos cosas quedaron arregladas antes de repetirla.
+
+
+Prueba R — cancelar un encargo a media respuesta (1.4.0)
+
+Por qué existe. Las pruebas automáticas cortan la respuesta de un motor de mentira y comprueban que la conexión se cierra. Que llama-server b10993 deja de generar en cuanto se cierra la conexión lo dice su código, pero solo se ve con el motor y la tarjeta de verdad. Se hace en una máquina con GPU y el paquete de Programator, nunca en una prueba automática.
+
+Paso 1: un encargo largo. Pedirle a Programator algo que tarde, por ejemplo «escribe un módulo de Rust con veinte funciones documentadas, cada una con sus pruebas». Esperar a que la tarjeta esté trabajando: en el Administrador de tareas (o con nvidia-smi) el uso de la GPU sube.
+
+Paso 2: cancelar. Escribir en el mismo buzón «Para Programator: cancelar: <etiqueta del encargo, como PG-12>». En unos dos segundos (los 500 ms de mirar_cancelacion_cada_ms más lo que tarda llama-server en ver la conexión cerrada; el paso 4 da por buena una espera de hasta 2,5 segundos), el uso de la GPU cae, y la respuesta de Programator dice que el encargo se canceló a petición de quien lo encargó, también si se cancela mientras el modelo escribe su primera respuesta.
+
+Paso 3: el siguiente, en el acto. Publicar otro encargo corto. Se atiende enseguida, sin esperar a que termine la respuesta cancelada, y su respuesta no trae nada del encargo cancelado.
+
+Paso 4: cancelar mientras procesa el contexto. Repetir el paso 2 con un encargo que haga leer un fichero grande, y cancelar antes de que el modelo empiece a escribir. También se corta, aunque algo más tarde que mientras escribe. El 28/11, con Devstral y 31 de 40 capas en la tarjeta, cayó a 1,77 s de publicar la cancelación, frente a 1,05 s escribiendo. Se da por bueno por debajo de dos segundos y medio.
+
+Hecha el 28/11/2026 por un agente de pruebas en Windows, con una tarjeta de 16 GB. La primera vez, cancelar durante la primera llamada al modelo daba el encargo por no empezado. Quedó arreglado, y en la repetición, sobre el candidato bd557b3, la respuesta cancelada llevó su línea Memoria y la respuesta se cortó en 1,53, 1,59 y 1,72 segundos.
+
+
+Prueba S — la memoria que el usuario da a Programator (1.4.0)
+
+Por qué existe. Las pruebas automáticas calculan con modelos de juguete lo que va a la RAM y deciden si cabe en el tope. Que la RAM medida es la del equipo, que llama-server carga de verdad con esa parte en el procesador y que el rechazo llega antes de lanzarlo solo se ve con el motor real. Se hace en Windows y en Linux, en una máquina con GPU y el paquete de Programator, nunca en una prueba automática.
+
+Paso 1: la fila de la RAM. Arrancar con programator.exe --diagnostico, sin las claves nuevas. Sale la fila RAM con lo disponible y el total, que coinciden con lo que dicen el Administrador de tareas (o free -m en Linux), y «sin tope para el modelo». La fila Encaje es la de la 1.2.0, más lo que va a la RAM si algo va.
+
+Paso 2: un modelo que no cabe en la tarjeta, con RAM. Configurar un modelo que no quepa entero en la tarjeta (en una de 8 GB, Devstral) y poner ram_maxima_mib con lo que dice la fila Encaje más un giga. Programator lo elige, llama-server arranca y un encargo cualquiera se atiende, más despacio.
+
+Paso 3: el mismo, con 0. Con ram_maxima_mib = 0, el arranque del motor dice cuánta RAM necesita el modelo y que el tope es 0, y llama-server no llega a lanzarse (no aparece en la lista de procesos).
+
+Paso 4: los recortes. Con ram_maxima_mib mayor que la RAM del equipo, al arrancar sale el aviso con las tres cifras y la fila RAM da como tope la total menos reserva_ram_mib. Con vram_maxima_mib mayor que la tarjeta, sale el aviso y se usa la tarjeta entera.
+
+Paso 5: la revisión. Con un tope de tarjeta menor que ella, programator.exe --revision-buscar ya no propone modelos que solo cabían en la tarjeta entera.
+
+Hecha el 28/11/2026 por un agente de pruebas en Windows, con una tarjeta de 16 GB. Los cinco pasos salieron bien en lo que piden. Dos textos estaban mal: con ram_maxima_mib = 0, el aviso prometía unas capas que no se iban a cargar, y con un vram_maxima_mib mayor que la tarjeta se nombraba ese tope. La lista de candidatos traía también cabezas de borrador, que no son modelos. Quedó arreglado, y la repetición, sobre el candidato bd557b3, salió bien.
+
+
+Prueba T — la tabla de modelos para este equipo (1.4.0)
+
+Por qué existe. Las pruebas automáticas leen respuestas de Hugging Face guardadas y recortadas, y un Hugging Face de mentira. Que la consulta de verdad da lo mismo, que las cifras de la tabla cuadran con la web y que un modelo de la tabla se baja, pasa el banco y vuelve a la tabla medido solo se ve con red, el motor y la tarjeta de verdad. Se hace en Windows, en una máquina con GPU y el paquete de Programator, nunca en una prueba automática.
+
+Paso 1: la tabla con red. Con programator.exe --modelos, la terminal dice cuántos ficheros y repositorios tiene, cuántos caben enteros y con parte en la RAM, y la ruta de revisiones/modelos/modelos.md. Se eligen al azar tres filas de modelos.md y se comparan con su página de Hugging Face: los likes y las descargas (que pueden haber cambiado unos pocos desde que se pidió), la licencia, el tamaño del fichero y el contexto. Si modelos.md dice que cabe entero un fichero de hasta X GiB, ningún fichero marcado «entero en la tarjeta» pasa de X.
+
+Paso 2: la tabla por el canal. Desde el buzón de Agente 1, «Para Programator: modelos:» como primera línea. Contesta con el mismo resumen y la ruta, sin esperar a que cargue el modelo si estaba cargando, y sin que Agente 1 esté en identidades_que_ordenan, con Programator abierto en un proyecto que no es su carpeta de instalación.
+
+Paso 3: probar uno de la tabla. Con Programator abierto en su carpeta de instalación y Agente 1 en identidades_que_ordenan, «Para Programator: modelos: probar <repositorio> <fichero>» con un fichero pequeño que quepa entero. Programator lo descarga comprobando su huella, le pasa el banco y anota el registro como en revisión: probar. Tras puntuar y cerrar la revisión, un --modelos nuevo muestra esa fila con lo que midió el banco y, si gana algo, marcada «(elegido)». Sin Agente 1 en la lista, el mismo pedido se rechaza diciendo quién puede hacerlo. Antes de cerrar, el resultados.toml de la tanda da 0 en U05 a un modelo que no contesta nada útil: un fichero limpio solo vale 5 si la respuesta dice SIN HALLAZGOS. El cierre no retira ningún modelo que gane algo. Hecha el 29/11/2026 sobre el candidato 6ff6c08 con granite-4.0-350m: U05 dio 0 en las tres semillas y el cierre solo retiró a granite. La primera vez, U05 le dio un 5 por no decir nada, y el cierre retiró a Qwen2.5-Coder-7B; quedó arreglado antes de repetirla.
+
+Paso 4: la tabla guardada. Un segundo programator.exe --modelos el mismo día, con la red cortada, da la tabla guardada con su fecha, sin preguntar nada a Hugging Face.
+
+Paso 5: el recordatorio. Con recordar_la_tabla = "semana" y la hora de recordatorio-de-la-tabla.toml (en .gestor/programator del proyecto) puesta a mano ocho días atrás, al arrancar sale el recordatorio en la terminal y en el buzón de Programator, con una línea Para a cada identidad de identidades_que_ordenan. Al reiniciar no se repite.
+
+Hecha el 28 y el 29/11/2026 por un agente de pruebas sobre los candidatos bd557b3 y 6ff6c08; lo del paso 3, en su párrafo.
 
 
 

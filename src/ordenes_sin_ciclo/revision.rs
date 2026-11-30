@@ -1,4 +1,4 @@
-//! Las órdenes de la revisión de modelos (`--revision-buscar`, `--revision-proponer`,
+//! Las órdenes de la revisión de modelos (`--revision-buscar`, `--modelos`, `--revision-proponer`,
 //! `--retirar-modelo`, `--descargar-modelo`): cada una carga la configuración, hace lo suyo sin
 //! arrancar el ciclo y cuenta cómo acabó. Un fallo termina el proceso con el código de fallo.
 
@@ -11,6 +11,16 @@ use programator::revision;
 pub(super) fn buscar() {
     match buscar_en_la_revision() {
         Ok(hecha) => println!("{}", revision::mensajes::busqueda_hecha(&hecha)),
+        Err(fallo) => salir_por_la_revision(&fallo),
+    }
+}
+
+/// `--modelos`. Sin motor; pregunta a Hugging Face solo si la tabla guardada es vieja.
+pub(super) fn modelos() {
+    let hecha = Config::cargar(&ruta_de_la_configuracion())
+        .and_then(|config| revision::ordenes::modelos(&config));
+    match hecha {
+        Ok(hecha) => println!("{}", revision::mensajes::tabla_hecha(&hecha)),
         Err(fallo) => salir_por_la_revision(&fallo),
     }
 }

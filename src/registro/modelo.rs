@@ -140,11 +140,88 @@ impl EntradaDeModelo {
     }
 }
 
+/// La primera versión de Programator cuyo banco solo da la nota máxima en un fichero limpio si la
+/// respuesta lo declara con la línea `SIN HALLAZGOS`. Antes, una respuesta sin hallazgos valía un
+/// 5 aunque no dijera nada (`src/banco/puntuacion.rs`, `nota_de_fichero_limpio`).
+pub const PRIMERA_VERSION_DEL_FICHERO_LIMPIO: [u64; 3] = [1, 4, 0];
+
+impl EntradaDeModelo {
+    /// Si sus notas de fichero limpio, y la de la familia uso que las incluye en su media, se
+    /// midieron con la regla anterior. Una versión que no se entiende cuenta como anterior: no se
+    /// sabe con qué regla se midió.
+    pub fn de_un_banco_anterior(&self) -> bool {
+        es_anterior(
+            &self.version_programator,
+            PRIMERA_VERSION_DEL_FICHERO_LIMPIO,
+        )
+    }
+
+    /// Sin las notas que la regla anterior pudo inflar: la del fichero limpio y la de la familia
+    /// uso. Las demás no cambian. No se pueden volver a puntuar, porque el enunciado de entonces no
+    /// pedía la línea `SIN HALLAZGOS`: hay que volver a medir el modelo.
+    fn sin_notas_de_un_banco_anterior(mut self) -> Self {
+        if self.de_un_banco_anterior() {
+            self.familias.uso = None;
+            for nota in &mut self.clase {
+                if nota.clase == FilaDeDesempeno::FicheroLimpio {
+                    nota.nota = None;
+                }
+            }
+        }
+        self
+    }
+}
+
+impl Registro {
+    /// Los modelos en uso (no retirados) cuyas notas de fichero limpio y de la familia uso se
+    /// midieron con un banco anterior, y por eso faltan. Uno que ya se volvió a medir no sale.
+    pub fn con_notas_de_un_banco_anterior(&self) -> Vec<&str> {
+        let medido_de_nuevo = |nombre: &str| {
+            self.modelo
+                .iter()
+                .any(|e| e.nombre == nombre && !e.de_un_banco_anterior())
+        };
+        let mut nombres: Vec<&str> = self
+            .modelo
+            .iter()
+            .filter(|e| e.retirado_el.is_none() && e.de_un_banco_anterior())
+            .map(|e| e.nombre.as_str())
+            .filter(|nombre| !medido_de_nuevo(nombre))
+            .collect();
+        nombres.sort_unstable();
+        nombres.dedup();
+        nombres
+    }
+}
+
+/// Si `version` («MAYOR.MENOR.PARCHE», con o sin «-algo» detrás) es anterior a `umbral`.
+fn es_anterior(version: &str, umbral: [u64; 3]) -> bool {
+    let numeros: Option<Vec<u64>> = version
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .map(|parte| parte.trim().parse().ok())
+        .collect();
+    match numeros.as_deref() {
+        Some([mayor, menor, parche]) => [*mayor, *menor, *parche] < umbral,
+        _ => true,
+    }
+}
+
 /// Lee el registro. Un fichero que no existe es un registro vacío: todavía no se ha anotado nada.
+/// Las notas que el banco de antes de la 1.4.0 pudo inflar se leen como sin medir.
 pub fn leer(ruta: &Path) -> Resultado<Registro> {
     let texto = ficheros::leer_si_existe(ruta)?;
-    toml::from_str(&texto)
-        .map_err(|causa| Error::Registro(super::mensajes::registro_que_no_se_lee(ruta, &causa)))
+    let registro: Registro = toml::from_str(&texto)
+        .map_err(|causa| Error::Registro(super::mensajes::registro_que_no_se_lee(ruta, &causa)))?;
+    Ok(Registro {
+        modelo: registro
+            .modelo
+            .into_iter()
+            .map(EntradaDeModelo::sin_notas_de_un_banco_anterior)
+            .collect(),
+    })
 }
 
 /// Escribe el registro entero.
@@ -165,7 +242,7 @@ pub(crate) mod pruebas {
             huella_sha256: "abc123".into(),
             tarjeta: "NVIDIA GeForce RTX 4070 Ti SUPER".into(),
             compilacion_motor: "b10993".into(),
-            version_programator: "0.11.0".into(),
+            version_programator: "1.4.0".into(),
             medido_el: "2026-11-12 12:19".into(),
             tanda: "2026-11-12-1219-devstral-small-2-24b-Q4_K_M".into(),
             semillas: vec![42, 43, 44],
@@ -369,6 +446,83 @@ pub(crate) mod pruebas {
         escribir(&ruta, &registro).unwrap();
 
         assert_eq!(leer(&ruta).unwrap(), registro);
+    }
+
+    fn con_fichero_limpio(version: &str) -> EntradaDeModelo {
+        let mut entrada = entrada_de_ejemplo();
+        entrada.version_programator = version.into();
+        entrada.clase.push(NotaDeClase {
+            clase: FilaDeDesempeno::FicheroLimpio,
+            nota: Some(5.0),
+            inventados: 0,
+            tokens_por_segundo: Some(30.0),
+        });
+        entrada
+    }
+
+    /// Auditoría de la 1.4.0: el banco de antes daba un 5 en el fichero limpio a una respuesta
+    /// sin hallazgos que no decía nada. Esa nota y la de la familia uso, que la promedia, se leen
+    /// como sin medir; las demás, igual. Desde la 1.4.0, tal cual.
+    #[test]
+    fn las_notas_del_fichero_limpio_de_un_banco_anterior_se_leen_sin_medir() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let ruta = carpeta.path().join("registro-de-modelos.toml");
+        let antigua = con_fichero_limpio("1.2.0");
+        let nueva = con_fichero_limpio("1.4.0");
+        escribir(
+            &ruta,
+            &Registro {
+                modelo: vec![antigua.clone(), nueva.clone()],
+            },
+        )
+        .unwrap();
+
+        let leido = leer(&ruta).unwrap();
+
+        let limpio = |e: &EntradaDeModelo| {
+            e.clase
+                .iter()
+                .find(|c| c.clase == FilaDeDesempeno::FicheroLimpio)
+                .and_then(|c| c.nota)
+        };
+        assert_eq!(limpio(&leido.modelo[0]), None);
+        assert_eq!(leido.modelo[0].familias.uso, None);
+        assert_eq!(leido.modelo[0].familias.oficio, antigua.familias.oficio);
+        assert_eq!(leido.modelo[0].clase[0], antigua.clase[0]);
+        assert_eq!(leido.modelo[1], nueva);
+    }
+
+    #[test]
+    fn la_version_se_compara_por_sus_numeros() {
+        let umbral = PRIMERA_VERSION_DEL_FICHERO_LIMPIO;
+        assert!(es_anterior("1.3.9", umbral));
+        assert!(es_anterior("0.12.0", umbral));
+        assert!(!es_anterior("1.4.0", umbral));
+        assert!(!es_anterior("1.10.0", umbral));
+        assert!(!es_anterior("2.0.0", umbral));
+        assert!(!es_anterior("1.4.1-rc.1", umbral));
+        assert!(es_anterior("no es una versión", umbral));
+    }
+
+    #[test]
+    fn se_dice_que_modelos_en_uso_tienen_notas_de_un_banco_anterior() {
+        let con_nombre = |nombre: &str, version: &str| {
+            let mut entrada = con_fichero_limpio(version);
+            entrada.nombre = nombre.into();
+            entrada
+        };
+        let mut retirado = con_nombre("retirado", "1.2.0");
+        retirado.retirado_el = Some("2026-11-20".into());
+        let registro = Registro {
+            modelo: vec![
+                con_nombre("antiguo", "1.2.0"),
+                con_nombre("nuevo", "1.4.0"),
+                con_nombre("medido-otra-vez", "1.2.0"),
+                con_nombre("medido-otra-vez", "1.4.0"),
+                retirado,
+            ],
+        };
+        assert_eq!(registro.con_notas_de_un_banco_anterior(), ["antiguo"]);
     }
 
     #[test]

@@ -1,0 +1,211 @@
+[
+ {
+  "id": "mistralai/Ministral-3-8B-Instruct-2512-GGUF",
+  "cardData": {
+   "license": "apache-2.0",
+   "base_model": [
+    "mistralai/Ministral-3-8B-Instruct-2512"
+   ]
+  },
+  "gated": false,
+  "lastModified": "2026-01-15T11:18:05.000Z",
+  "likes": 112,
+  "downloads": 101973,
+  "gguf": {
+   "total": 8489553920,
+   "architecture": "mistral3",
+   "context_length": 262144,
+   "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+   "bos_token": "<s>",
+   "eos_token": "</s>",
+   "totalFileSize": 16988084640
+  },
+  "tags": [
+   "vllm",
+   "gguf",
+   "mistral-common",
+   "en",
+   "fr",
+   "es",
+   "de",
+   "it",
+   "pt",
+   "nl",
+   "zh",
+   "ja",
+   "ko",
+   "ar",
+   "arxiv:2601.08584",
+   "base_model:mistralai/Ministral-3-8B-Instruct-2512",
+   "base_model:quantized:mistralai/Ministral-3-8B-Instruct-2512",
+   "license:apache-2.0",
+   "region:us",
+   "conversational"
+  ]
+ },
+ {
+  "id": "mistralai/Devstral-Small-2505_gguf",
+  "cardData": {
+   "license": "apache-2.0",
+   "base_model": [
+    "mistralai/Devstral-Small-2505"
+   ]
+  },
+  "gated": false,
+  "lastModified": "2025-07-24T16:53:45.000Z",
+  "likes": 92,
+  "downloads": 1119,
+  "gguf": {
+   "total": 23572403200,
+   "architecture": "llama",
+   "context_length": 131072,
+   "chat_template": "{%- for message in messages %}{{- message.content }}{%- endfor %}",
+   "bos_token": "<s>",
+   "eos_token": "</s>",
+   "totalFileSize": 47153518560
+  },
+  "tags": [
+   "lmstudio",
+   "gguf",
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "it",
+   "ja",
+   "ko",
+   "ru",
+   "zh",
+   "ar",
+   "fa",
+   "id",
+   "ms",
+   "ne",
+   "pl",
+   "ro",
+   "sr",
+   "sv",
+   "tr",
+   "uk",
+   "vi",
+   "hi",
+   "bn",
+   "base_model:mistralai/Devstral-Small-2505",
+   "base_model:quantized:mistralai/Devstral-Small-2505",
+   "license:apache-2.0",
+   "region:us",
+   "conversational"
+  ]
+ },
+ {
+  "id": "mistralai/Magistral-Small-2509-GGUF",
+  "cardData": {
+   "license": "apache-2.0",
+   "base_model": [
+    "mistralai/Magistral-Small-2509"
+   ]
+  },
+  "gated": false,
+  "lastModified": "2025-09-18T15:21:05.000Z",
+  "likes": 87,
+  "downloads": 2036,
+  "gguf": {
+   "total": 23572403200,
+   "architecture": "llama",
+   "context_length": 40960,
+   "bos_token": "<s>",
+   "eos_token": "</s>",
+   "totalFileSize": 47154041856
+  },
+  "tags": [
+   "llama.cpp",
+   "gguf",
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "it",
+   "ja",
+   "ko",
+   "ru",
+   "zh",
+   "ar",
+   "fa",
+   "id",
+   "ms",
+   "ne",
+   "pl",
+   "ro",
+   "sr",
+   "sv",
+   "tr",
+   "uk",
+   "vi",
+   "hi",
+   "bn",
+   "base_model:mistralai/Magistral-Small-2509",
+   "base_model:quantized:mistralai/Magistral-Small-2509",
+   "license:apache-2.0",
+   "region:us"
+  ]
+ },
+ {
+  "id": "mistralai/Devstral-Small-2507_gguf",
+  "cardData": {
+   "license": "apache-2.0",
+   "base_model": [
+    "mistralai/Devstral-Small-2507"
+   ]
+  },
+  "gated": false,
+  "lastModified": "2025-07-23T12:30:18.000Z",
+  "likes": 67,
+  "downloads": 5089,
+  "gguf": {
+   "total": 23572403200,
+   "architecture": "llama",
+   "context_length": 131072,
+   "chat_template": "{%- if tools %}{{- tools | tojson }}{%- endif %}{{- messages }}",
+   "bos_token": "<s>",
+   "eos_token": "</s>",
+   "totalFileSize": 47153525504
+  },
+  "tags": [
+   "llama.cpp",
+   "gguf",
+   "text-generation",
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "it",
+   "ja",
+   "ko",
+   "ru",
+   "zh",
+   "ar",
+   "fa",
+   "id",
+   "ms",
+   "ne",
+   "pl",
+   "ro",
+   "sr",
+   "sv",
+   "tr",
+   "uk",
+   "vi",
+   "hi",
+   "bn",
+   "base_model:mistralai/Devstral-Small-2507",
+   "base_model:quantized:mistralai/Devstral-Small-2507",
+   "license:apache-2.0",
+   "region:us",
+   "conversational"
+  ],
+  "pipeline_tag": "text-generation"
+ }
+]

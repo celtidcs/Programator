@@ -18,12 +18,12 @@ use crate::arnes::herramientas::Repertorio;
 use crate::arnes::registro::MotorRegistrado;
 use crate::arnes::registro_de_encargos::{EstadoDelEncargo, RegistroDeEncargos};
 use crate::arnes::Ambito;
+use crate::calendario::FechaHoraLocal;
 use crate::error::Resultado;
 use crate::motor::{Mensaje, Motor};
 use crate::motores::preparar::Procedencia;
 use crate::protocolo::respuesta::{identidad_del_buzon, nombre_corto};
 use crate::protocolo::{Canal, DetalleEncargo, Encargo, Latido, ResumenLeido};
-use chrono::{DateTime, Local};
 use std::collections::{BTreeSet, HashMap};
 
 /// Cómo se marca el fichero del registro de una conversación: ordena por fecha al listarlos, con
@@ -51,6 +51,17 @@ pub(super) fn atender_con_el_modelo(
     }
 
     Ok(())
+}
+
+/// Cómo quedó la consulta al modelo de un encargo, con lo que el cierre necesita de ella.
+struct Consulta {
+    desenlace: Desenlace,
+    /// Lo leído que dice la respuesta: si lo cancelaron, con el buzón de quien canceló releído.
+    leido: ResumenLeido,
+    /// Cuántas propuestas había en el repertorio antes de este encargo.
+    propuestas_antes: usize,
+    /// Lo cancelaron antes de la primera llamada al modelo.
+    sin_empezar: bool,
 }
 
 /// Lo que comparten los encargos de un grupo atendido con el mismo motor.
@@ -133,38 +144,87 @@ impl<'a, 'p> Atencion<'a, 'p> {
         resumen: &mut ResumenPasada,
     ) {
         let pasada = self.pasada;
-        let ajustes = pasada.ajustes;
-        let terminal = ajustes.terminal;
         let detalle = DetalleEncargo::del_encargo(&encargo);
-        Latido::en_atencion(Local::now(), detalle.clone())
-            .guardar_con_aviso(pasada.ruta_latido, terminal);
+        Latido::en_atencion(crate::calendario::ahora_local(), detalle.clone())
+            .guardar_con_aviso(pasada.ruta_latido, pasada.ajustes.terminal);
 
-        let mut avisos_del_encargo = avisos_de_la_eleccion(pedido, self.procedencia);
-        avisos_del_encargo.extend(crate::arnes::prioridad::aviso_de_la_prioridad(
-            &encargo.texto,
-        ));
-        if fichas.es_reatencion(&encargo) {
-            avisos_del_encargo.push(publicacion::aviso_de_reatencion());
+        let mut avisos_del_encargo = self.avisos_previos(&encargo, pedido, fichas);
+        let conversacion =
+            self.componer_la_conversacion(&encargo, &mut avisos_del_encargo, resumen);
+        let consulta = self.consultar(&encargo, conversacion, numero, fichas);
+
+        // Lo que costó en memoria, medido ya con el encargo terminado. Si no llegó a empezar, no
+        // costó nada: no se usó el modelo.
+        if !consulta.sin_empezar {
+            avisos_del_encargo.extend(self.motores.tras_el_encargo());
         }
 
+        let pedida = decisiones::entrega_pedida(&encargo.texto);
+        contar_el_desenlace(pasada, &encargo, &consulta.desenlace, pedida, detalle);
+
+        let cuerpo = self.cuerpo_de_la_respuesta(&encargo, &consulta, pedida, &avisos_del_encargo);
+        self.cerrar(&encargo, &consulta, &cuerpo, fichas, resumen);
+    }
+
+    /// Los avisos que el encargo lleva antes de consultar al modelo: los de la elección del
+    /// modelo, el de su prioridad y, si ya se atendió antes, el de la segunda atención.
+    fn avisos_previos(
+        &self,
+        encargo: &Encargo,
+        pedido: ModeloPedido,
+        fichas: &RegistroDeEncargos,
+    ) -> Vec<String> {
+        let mut avisos = avisos_de_la_eleccion(pedido, self.procedencia);
+        avisos.extend(crate::arnes::prioridad::aviso_de_la_prioridad(
+            &encargo.texto,
+        ));
+        if fichas.es_reatencion(encargo) {
+            avisos.push(publicacion::aviso_de_reatencion());
+        }
+        avisos
+    }
+
+    /// La conversación que se pasa al modelo. Si va justa de contexto, lo avisa en la terminal y lo
+    /// añade a los avisos del encargo y a los de la pasada.
+    fn componer_la_conversacion(
+        &self,
+        encargo: &Encargo,
+        avisos_del_encargo: &mut Vec<String>,
+        resumen: &mut ResumenPasada,
+    ) -> Vec<Mensaje> {
+        let pasada = self.pasada;
+        let ajustes = pasada.ajustes;
         let catalogo = catalogo_para(pasada, &encargo.de);
         let conversacion = componer_contexto(
             pasada.agente,
             &self.normas,
             &self.estado,
             pasada.deltas,
-            &encargo,
+            encargo,
             &self.recordatorio,
             &catalogo,
         );
         // El desbordamiento no avisa por sí solo: el motor rechaza y reintenta, y desde fuera
         // parece que el arnés ha dejado de atender. Esto lo dice antes de que pase.
         if let Some(aviso) = aviso_de_ocupacion(&conversacion, ajustes) {
-            terminal.avisar(&aviso);
+            ajustes.terminal.avisar(&aviso);
             // Solo en la respuesta de este encargo; el resumen de la pasada guarda una copia.
             resumen.avisos.push(aviso.clone());
             avisos_del_encargo.push(aviso);
         }
+        conversacion
+    }
+
+    /// Abre la entrega del encargo, consulta al modelo con la cancelación vigilada y, si lo
+    /// cancelaron, anota las cancelaciones que lo cortaron.
+    fn consultar(
+        &mut self,
+        encargo: &Encargo,
+        conversacion: Vec<Mensaje>,
+        numero: usize,
+        fichas: &mut RegistroDeEncargos,
+    ) -> Consulta {
+        let pasada = self.pasada;
         // Fotografía previa a este encargo concreto: `repertorio` es compartido por toda la
         // pasada, así que sin esto no se podría saber si fue ESTE encargo el que entregó algo.
         let propuestas_antes = self.repertorio.propuestas().len();
@@ -178,10 +238,10 @@ impl<'a, 'p> Atencion<'a, 'p> {
             },
             ruta_de_las_entregas(pasada.carpeta, pasada.agente),
         );
-        let cancelacion = comprobar_la_cancelacion(pasada, &encargo, fichas);
+        let cancelacion = comprobar_la_cancelacion(pasada, encargo, fichas);
         let desenlace = self.consultar_al_modelo(conversacion, numero, cancelacion);
         let leido = match desenlace {
-            Desenlace::Cancelado { .. } => anotar_las_cancelaciones(pasada, &encargo, fichas),
+            Desenlace::Cancelado { .. } => anotar_las_cancelaciones(pasada, encargo, fichas),
             _ => pasada.leido.clone(),
         };
         let sin_empezar = matches!(
@@ -191,39 +251,67 @@ impl<'a, 'p> Atencion<'a, 'p> {
                 ..
             }
         );
-
-        // Lo que costó en memoria, medido ya con el encargo terminado. Si no llegó a empezar, no
-        // costó nada: no se usó el modelo.
-        if !sin_empezar {
-            avisos_del_encargo.extend(self.motores.tras_el_encargo());
+        Consulta {
+            desenlace,
+            leido,
+            propuestas_antes,
+            sin_empezar,
         }
+    }
 
-        let pedida = decisiones::entrega_pedida(&encargo.texto);
-        contar_el_desenlace(pasada, &encargo, &desenlace, pedida, detalle);
-
-        let mut cuerpo = if sin_empezar {
+    /// El cuerpo de la respuesta: el aviso de cancelado sin empezar o la respuesta compuesta, con
+    /// la poda del buzón de origen detrás si toca.
+    fn cuerpo_de_la_respuesta(
+        &mut self,
+        encargo: &Encargo,
+        consulta: &Consulta,
+        pedida: EntregaPedida,
+        avisos_del_encargo: &[String],
+    ) -> String {
+        let pasada = self.pasada;
+        let mut cuerpo = if consulta.sin_empezar {
             publicacion::aviso_cancelado_sin_empezar(&nombre_corto(&encargo.texto, pasada.agente))
         } else {
-            componer_la_respuesta(&desenlace, pedida, &self.repertorio, &avisos_del_encargo)
+            componer_la_respuesta(
+                &consulta.desenlace,
+                pedida,
+                &self.repertorio,
+                avisos_del_encargo,
+            )
         };
-        if let Some(poda) =
-            proponer_la_poda(pasada, &encargo, &desenlace, &mut self.contenidos_buzones)
-        {
+        if let Some(poda) = proponer_la_poda(
+            pasada,
+            encargo,
+            &consulta.desenlace,
+            &mut self.contenidos_buzones,
+        ) {
             cuerpo.push_str(&poda);
         }
+        cuerpo
+    }
 
+    /// Publica la respuesta del encargo y lo libera.
+    fn cerrar(
+        &mut self,
+        encargo: &Encargo,
+        consulta: &Consulta,
+        cuerpo: &str,
+        fichas: &mut RegistroDeEncargos,
+        resumen: &mut ResumenPasada,
+    ) {
+        let pasada = self.pasada;
         let atendido = Atendido {
-            encargo: &encargo,
-            desenlace: &desenlace,
-            propuestas_antes,
-            leido: &leido,
+            encargo,
+            desenlace: &consulta.desenlace,
+            propuestas_antes: consulta.propuestas_antes,
+            leido: &consulta.leido,
         };
         publicar_el_desenlace(
             pasada,
             &*self.motores,
             &self.repertorio,
             &atendido,
-            &cuerpo,
+            cuerpo,
             fichas,
             resumen,
         );
@@ -245,7 +333,7 @@ impl<'a, 'p> Atencion<'a, 'p> {
             ..ajustes.limites.clone()
         };
         if ajustes.registro_de_conversacion {
-            let marca = marca_de_la_conversacion(Local::now(), numero);
+            let marca = marca_de_la_conversacion(crate::calendario::ahora_local(), numero);
             let fichero = ruta_de_la_conversacion(pasada.carpeta, pasada.agente, &marca);
             let mut registrado =
                 MotorRegistrado::nuevo(&mut *self.motor, fichero, ajustes.terminal);
@@ -276,7 +364,6 @@ fn avisos_de_la_eleccion(pedido: ModeloPedido, procedencia: Procedencia) -> Vec<
     avisos
 }
 
-/// El aviso de que la conversación va justa de contexto, si va.
 /// El apartado «Lo que ya entregaste» para un encargo de `de`, con el límite de
 /// `[ciclo] entregas_en_contexto`. Sin registro, o si no se puede leer, no sale: es ayuda para el
 /// modelo, no algo sin lo que no se pueda atender.
@@ -303,6 +390,7 @@ fn catalogo_para(pasada: &Pasada, de: &str) -> String {
     }
 }
 
+/// El aviso de que la conversación va justa de contexto, si va.
 fn aviso_de_ocupacion(conversacion: &[Mensaje], ajustes: &Ajustes) -> Option<String> {
     crate::arnes::contexto::aviso_de_ocupacion(
         crate::arnes::contexto::tokens_estimados(conversacion, ajustes.bytes_por_token),
@@ -312,10 +400,10 @@ fn aviso_de_ocupacion(conversacion: &[Mensaje], ajustes: &Ajustes) -> Option<Str
 }
 
 /// La marca del fichero donde se registra la conversación: la hora y el número del encargo.
-fn marca_de_la_conversacion(ahora: DateTime<Local>, numero: usize) -> String {
+fn marca_de_la_conversacion(ahora: FechaHoraLocal, numero: usize) -> String {
     format!(
         "{}-{}",
-        ahora.format(FORMATO_DE_LA_MARCA_DE_LA_CONVERSACION),
+        ahora.strftime(FORMATO_DE_LA_MARCA_DE_LA_CONVERSACION),
         numero
     )
 }
@@ -389,7 +477,7 @@ fn contar_el_desenlace(
     let terminal = ajustes.terminal;
     if let Desenlace::Abortado(ref motivo) | Desenlace::FueraDePlazo(ref motivo) = desenlace {
         Latido::en_error(
-            Local::now(),
+            crate::calendario::ahora_local(),
             ajustes.intervalo_segundos,
             Some(detalle),
             motivo.clone(),

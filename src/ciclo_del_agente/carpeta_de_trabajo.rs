@@ -50,7 +50,7 @@ fn elegir_en_el_dialogo() -> Resultado<PathBuf> {
     let ruta = rfd::FileDialog::new()
         .set_title(arranque::TITULO_DEL_DIALOGO_DE_CARPETA)
         .pick_folder()
-        .ok_or_else(|| Error::ConfiguracionDeLaCarpeta(arranque::mensaje_sin_carpeta_elegida()))?;
+        .ok_or_else(se_cerro_sin_elegir)?;
     println!(
         "{}",
         arranque::mensaje_carpeta_de_trabajo(&ruta, arranque::ORIGEN_VENTANA_EMERGENTE)
@@ -58,9 +58,26 @@ fn elegir_en_el_dialogo() -> Resultado<PathBuf> {
     Ok(ruta)
 }
 
+/// El fallo de cerrar el diálogo sin elegir: lo decidió la persona, no es la configuración.
+fn se_cerro_sin_elegir() -> Error {
+    Error::SinCarpetaElegida(arranque::mensaje_sin_carpeta_elegida())
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    /// P6: cerrar el diálogo sin elegir no es un fallo de la carpeta configurada, cuyo consejo
+    /// manda a revisar la clave `ruta`.
+    #[test]
+    fn cerrar_el_dialogo_sin_elegir_no_es_un_fallo_de_la_configuracion() {
+        let fallo = se_cerro_sin_elegir();
+        assert!(matches!(fallo, Error::SinCarpetaElegida(_)), "{fallo:?}");
+        assert!(
+            !fallo.to_string().contains("configuración inválida"),
+            "{fallo}"
+        );
+    }
 
     /// Una carpeta pedida que no existe es un fallo de la carpeta, no del motor ni de la
     /// configuración en general: de eso depende el consejo que acompaña al fallo de arranque.

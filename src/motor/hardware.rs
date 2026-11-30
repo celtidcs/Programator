@@ -29,6 +29,32 @@ pub struct Gpu {
     pub vram_libre: u64,
 }
 
+/// La memoria del sistema (RAM), en bytes. Como con la tarjeta, `None` en quien la pide significa
+/// «no lo sé».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ram {
+    /// La RAM física que hay.
+    pub total: u64,
+    /// La que se puede usar ahora sin que el sistema tire del disco.
+    pub disponible: u64,
+}
+
+#[cfg(any(target_os = "linux", test))]
+mod meminfo;
+#[cfg(target_os = "linux")]
+pub use meminfo::describir_ram;
+
+#[cfg(windows)]
+mod memoria_windows;
+#[cfg(windows)]
+pub use memoria_windows::describir_ram;
+
+/// En una plataforma sin forma de medir la RAM, «no lo sé».
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn describir_ram() -> Option<Ram> {
+    None
+}
+
 #[cfg(windows)]
 mod dxgi;
 
@@ -87,6 +113,20 @@ mod pruebas {
     /// compararlo a mano con la salida de una sonda desechable. No se afirma
     /// nada por assert porque el resultado depende del hardware; el valor de esta prueba es la
     /// inspección visual con `--nocapture`, y se deja puesta para el futuro.
+    /// A2: se lanza a mano en cada sistema (`cargo test --lib motor::hardware -- --ignored
+    /// --nocapture`), como la de la GPU. Lo que se mide depende de la máquina; lo que se afirma es
+    /// que en Windows y Linux se mide y que es coherente.
+    #[test]
+    #[ignore]
+    fn a2_la_ram_de_esta_maquina_se_mide_y_es_coherente() {
+        let ram = describir_ram();
+        println!("RAM: {ram:?}");
+        if cfg!(any(windows, target_os = "linux")) {
+            let ram = ram.expect("en Windows y Linux la RAM se mide");
+            assert!(ram.total > ram.disponible && ram.disponible > 0, "{ram:?}");
+        }
+    }
+
     #[test]
     #[ignore]
     fn imprime_lo_que_ve_describir_gpu_en_esta_maquina() {

@@ -55,10 +55,22 @@ Síntoma, causa y qué hacer. El texto del fallo es el `Display` de `FalloDeComp
 - Se está llamando a `comprobar` en el hilo de la interfaz, o se espera con `recv` en él.
 - Usa el `arrancar` de la referencia y `try_recv` (N6).
 
-## Error de compilación al actualizar a la 0.2.0
+## La cabecera User-Agent no lleva el nombre del programa
 
+- Desde la 0.3.0 se comprueba sin red: `consulta_real(&origen).cabecera_de_usuario()` (guía, apartado 6).
+- Da `Some(cabecera_de_usuario_para(None))`, solo con el nombre de la biblioteca: la consulta real usa `ConsultaHttps::nueva`. O el código no llama a `para_programa`, o `ProgramaQueConsulta::nuevo` rechazó `NOMBRE_DEL_PROGRAMA` y `consulta_real` cayó en su respaldo (N5.3; síntoma «nombre de programa no válido»).
+- Da `None`: la consulta no es una `ConsultaHttps`. Es una consulta falsa, que no implementa el método, o el programa pasa a `fabricar` otra cosa que la `consulta_real` de la referencia.
+- La versión del programa sale sin `v` aunque se escriba `v1.2.0`: es lo correcto.
+
+## Error de compilación al actualizar a una versión nueva
+
+A la 0.2.0:
 - `expected &OrigenDeLasVersiones, found &AjustesDeVersionNueva` en `ConsultaHttps::nueva`: pásale el origen validado (`guia-de-uso-para-agentes.md`, apartado 11).
 - `non-exhaustive patterns: IdentificacionNoValida` en un `match` sobre `FalloDeComprobacion`: añade la rama o un comodín.
+
+A la 0.3.0:
+- No debería haber ninguno: ninguna firma cambia.
+- `multiple applicable items in scope` con `cabecera_de_usuario`: el programa tiene otro rasgo propio con un método de ese nombre para el mismo tipo. Llama con la forma completa, `ConsultaDeVersion::cabecera_de_usuario(&consulta)`, o renombra el método propio (guía, apartado 11).
 
 ## Las pruebas del programa salen a la red
 

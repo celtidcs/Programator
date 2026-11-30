@@ -121,7 +121,7 @@ impl Taller for Mundo<'_> {
     fn avisar(&mut self, linea: &str) {
         self.terminal.decir(linea);
         Latido::en_atencion(
-            chrono::Local::now(),
+            crate::calendario::ahora_local(),
             DetalleEncargo::nuevo(&self.latido.buzon, linea),
         )
         .guardar_con_aviso(&self.latido.ruta, self.terminal);
@@ -197,7 +197,9 @@ impl Mesa for Mundo<'_> {
         tarjeta: &str,
         no_utiles: &[ParaRetirar],
     ) -> Resultado<Vec<String>> {
-        let dia = chrono::Local::now().format(FORMATO_DEL_DIA).to_string();
+        let dia = crate::calendario::ahora_local()
+            .strftime(FORMATO_DEL_DIA)
+            .to_string();
         reponer::sacar_del_registro(&self.ruta_del_registro(), no_utiles, tarjeta, &dia)
     }
 }

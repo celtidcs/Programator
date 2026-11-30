@@ -117,10 +117,7 @@ pub enum ModoDeComprobacion<'a> {
 impl ConfigBanco {
     /// Lee y valida `banco.toml`.
     pub fn cargar(ruta: &Path) -> Resultado<Self> {
-        let texto = std::fs::read_to_string(ruta).map_err(|causa| Error::Lectura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })?;
+        let texto = crate::ficheros::leer(ruta)?;
         Self::desde_texto(&texto)
     }
 

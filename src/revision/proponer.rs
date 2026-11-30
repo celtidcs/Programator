@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDateTime;
+use crate::calendario::FechaHora;
 
 use super::mensajes;
 use super::mes;
@@ -26,7 +26,7 @@ pub struct Entorno<'a> {
     pub carpeta_de_revisiones: PathBuf,
     /// El nombre, sin extensión, del modelo de `programator.toml`.
     pub modelo_en_uso: Option<String>,
-    pub ahora: NaiveDateTime,
+    pub ahora: FechaHora,
     /// El registro de entregas del proyecto donde trabaja Programator, si se conoce la carpeta.
     pub entregas: Option<PathBuf>,
 }
@@ -56,7 +56,7 @@ pub fn proponer_y_escribir(entorno: &Entorno) -> Resultado<PropuestaHecha> {
         en_modelos: &en_modelos,
         modelo_en_uso: entorno.modelo_en_uso.as_deref(),
     });
-    let fecha = entorno.ahora.format(FORMATO_DEL_DIA).to_string();
+    let fecha = entorno.ahora.strftime(FORMATO_DEL_DIA).to_string();
     let mut texto = redaccion::componer(&propuesta, &entorno.ruta_del_registro, &fecha);
     let entregas = entorno.entregas.as_deref();
     texto += &uso_real::seccion(&uso_real::leer(entregas), entregas);
@@ -101,19 +101,15 @@ pub fn ficheros_con_tamano(carpeta: &Path) -> Resultado<Vec<(String, u64)>> {
 
 #[cfg(test)]
 mod pruebas {
-    use chrono::NaiveDate;
 
     use super::*;
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
 
-    fn a_las(hora: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 11, 12)
-            .unwrap()
-            .and_hms_opt(hora, 0, 0)
-            .unwrap()
+    fn a_las(hora: i8) -> FechaHora {
+        crate::calendario::dia(2026, 11, 12).at(hora, 0, 0, 0)
     }
 
-    fn entorno<'a>(registro: &'a Registro, raiz: &Path, hora: u32) -> Entorno<'a> {
+    fn entorno<'a>(registro: &'a Registro, raiz: &Path, hora: i8) -> Entorno<'a> {
         Entorno {
             registro,
             ruta_del_registro: raiz.join("registro-de-modelos.toml"),
@@ -203,10 +199,7 @@ mod pruebas_del_uso_real {
             carpeta_de_modelos: raiz.path().join("modelos"),
             carpeta_de_revisiones: raiz.path().join("revisiones"),
             modelo_en_uso: None,
-            ahora: chrono::NaiveDate::from_ymd_opt(2026, 11, 25)
-                .unwrap()
-                .and_hms_opt(9, 0, 0)
-                .unwrap(),
+            ahora: crate::calendario::dia(2026, 11, 25).at(9, 0, 0, 0),
             entregas: Some(entregas),
         };
 

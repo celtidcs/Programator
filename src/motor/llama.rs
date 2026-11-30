@@ -2,12 +2,23 @@
 //!
 //! Sin runtime asíncrono a propósito: el arnés espera al modelo de todas formas, y `ureq` bloqueante
 //! deja un ejecutable mucho más pequeño y una pila de llamadas que se lee de un vistazo.
+//!
+//! Desde la 1.3.0 la respuesta se pide en streaming y la lee un hilo aparte (`motor::escucha`), para
+//! poder cortarla a mitad si cancelan el encargo. Cortar es cerrar la conexión, y `llama-server`
+//! b10993 cancela entonces la generación: `server_response_reader::next` (`server-queue.cpp`) mira
+//! cada `HTTP_POLLING_SECONDS` (1 s, `server-context.cpp`) si se cerró la conexión, y al
+//! destruirse el lector manda `SERVER_TASK_TYPE_CANCEL` para la tarea
+//! (https://github.com/ggml-org/llama.cpp/tree/b10993/tools/server). La conexión se cierra con
+//! `Agent::shutdown` de `ureq` 3, que corta también un cuerpo de respuesta que se está leyendo
+//! (https://docs.rs/ureq/3.5.2/ureq/struct.Agent.html#method.shutdown).
 
 use std::time::Duration;
 
 use super::continuidad::{Cache, Continuidad, Inicio};
 use super::declaracion::{Declaracion, Parametro};
-use super::{Mensaje, Motor, Papel, Respuesta, SolicitudHerramienta};
+use super::escucha::{self, Corte, Plazos};
+use super::flujo::{Forma, Reconstruccion};
+use super::{Mensaje, Motor, Papel, Respuesta, SolicitudHerramienta, Vigilancia};
 use crate::error::{Error, Resultado};
 
 /// Tiempo máximo por defecto esperando los primeros bytes de la respuesta. Sin streaming, `llama-server` no
@@ -28,11 +39,25 @@ const TIEMPO_LECTURA_POR_DEFECTO: Duration =
 const TIEMPO_ESCRITURA_POR_DEFECTO: Duration =
     Duration::from_secs(crate::config::tiempo_escritura_motor_segundos_por_defecto());
 
+/// Tiempo máximo por defecto de una respuesta entera. Se deriva de
+/// `config::tiempo_total_respuesta_segundos_por_defecto()`.
+const TIEMPO_TOTAL_POR_DEFECTO: Duration =
+    Duration::from_secs(crate::config::tiempo_total_respuesta_segundos_por_defecto());
+
+/// Los plazos de la conversación con el motor.
+#[derive(Debug, Clone, Copy)]
+struct Tiempos {
+    lectura: Duration,
+    escritura: Duration,
+    total: Duration,
+}
+
 pub struct MotorLlama {
     url_base: String,
     modelo: String,
     herramientas: Vec<Declaracion>,
     muestreo: crate::config::Muestreo,
+    tiempos: Tiempos,
     agente: ureq::Agent,
     ultimo_consumo: Option<super::Consumo>,
     continuidad: Continuidad,
@@ -41,10 +66,14 @@ pub struct MotorLlama {
 
 impl MotorLlama {
     pub fn nuevo(url_base: &str, modelo: &str) -> Self {
-        Self::con_agente(
+        Self::con_tiempos(
             url_base,
             modelo,
-            agente_con_tiempos(TIEMPO_LECTURA_POR_DEFECTO, TIEMPO_ESCRITURA_POR_DEFECTO),
+            Tiempos {
+                lectura: TIEMPO_LECTURA_POR_DEFECTO,
+                escritura: TIEMPO_ESCRITURA_POR_DEFECTO,
+                total: TIEMPO_TOTAL_POR_DEFECTO,
+            },
         )
     }
 
@@ -55,7 +84,15 @@ impl MotorLlama {
         tiempo_lectura: Duration,
         tiempo_escritura: Duration,
     ) -> Self {
+        self.tiempos.lectura = tiempo_lectura;
+        self.tiempos.escritura = tiempo_escritura;
         self.agente = agente_con_tiempos(tiempo_lectura, tiempo_escritura);
+        self
+    }
+
+    /// Fija cuánto puede durar una respuesta entera (`[motor] tiempo_total_respuesta_segundos`).
+    pub fn con_tiempo_total(mut self, total: Duration) -> Self {
+        self.tiempos.total = total;
         self
     }
 
@@ -87,13 +124,14 @@ impl MotorLlama {
         self
     }
 
-    fn con_agente(url_base: &str, modelo: &str, agente: ureq::Agent) -> Self {
+    fn con_tiempos(url_base: &str, modelo: &str, tiempos: Tiempos) -> Self {
         Self {
             url_base: url_base.trim_end_matches('/').to_string(),
             modelo: modelo.to_string(),
             herramientas: Vec::new(),
             muestreo: crate::config::Muestreo::default(),
-            agente,
+            tiempos,
+            agente: agente_con_tiempos(tiempos.lectura, tiempos.escritura),
             ultimo_consumo: None,
             continuidad: Continuidad::nueva(Inicio::segun(
                 crate::config::empezar_en_frio_por_defecto(),
@@ -108,11 +146,15 @@ impl MotorLlama {
     /// en `config.rs`, que es de otra tarea.
     #[cfg(test)]
     fn con_tiempo_lectura(url_base: &str, modelo: &str, tiempo_lectura: Duration) -> Self {
-        Self::con_agente(
-            url_base,
-            modelo,
-            agente_con_tiempos(tiempo_lectura, TIEMPO_ESCRITURA_POR_DEFECTO),
-        )
+        Self::nuevo(url_base, modelo)
+            .con_tiempos_espera(tiempo_lectura, TIEMPO_ESCRITURA_POR_DEFECTO)
+    }
+
+    /// Cierra la conexión en curso y deja un agente nuevo para la petición siguiente: el viejo,
+    /// tras `shutdown`, ya no sirve.
+    fn cortar_la_conexion(&mut self) {
+        let nuevo = agente_con_tiempos(self.tiempos.lectura, self.tiempos.escritura);
+        std::mem::replace(&mut self.agente, nuevo).shutdown();
     }
 }
 
@@ -192,6 +234,12 @@ pub fn cuerpo_peticion(
         "seed": muestreo.semilla,
         // Explícita, como el muestreo: el valor por defecto del servidor reutiliza siempre.
         "cache_prompt": cache.reutiliza(),
+        // En streaming, para poder cortar la respuesta a mitad (`motor::flujo`). Sin
+        // `include_usage`, llama-server b10993 no manda `usage` en el flujo
+        // (`to_json_oaicompat_chat_stream`, `server-task.cpp`; la clave la lee
+        // `make_llama_cmpl_schema`, `server-schema.cpp`).
+        "stream": true,
+        "stream_options": { "include_usage": true },
     })
 }
 
@@ -317,9 +365,46 @@ fn motivo_del_rechazo(estado: u16, cuerpo: &str) -> String {
     super::mensajes::rechazo_del_motor(estado, cuerpo)
 }
 
+/// El código con que se explica un error del flujo que no trae el suyo.
+const HTTP_ERROR_DEL_SERVIDOR: u16 = 500;
+
+/// Traduce el error que el motor manda a mitad de un flujo (`{"code", "message", "type"}`), igual
+/// que un rechazo antes de empezar.
+pub(crate) fn motivo_del_error_en_el_flujo(error: &serde_json::Value) -> String {
+    let estado = error
+        .get("code")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|c| u16::try_from(c).ok())
+        .unwrap_or(HTTP_ERROR_DEL_SERVIDOR);
+    let mensaje = error
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map_or_else(|| error.to_string(), str::to_string);
+    motivo_del_rechazo(estado, &mensaje)
+}
+
+/// El error con que termina una respuesta que se dejó de esperar.
+fn error_del_corte(corte: Corte, tiempos: &Tiempos) -> Error {
+    match corte {
+        Corte::Cancelada(quien) => Error::MotorCancelado(quien),
+        Corte::Silencio => Error::MotorSinRespuesta(super::mensajes::silencio_del_motor(
+            tiempos.lectura.as_secs(),
+        )),
+        Corte::Total => Error::MotorSinRespuesta(super::mensajes::respuesta_sin_terminar_a_tiempo(
+            tiempos.total.as_secs(),
+        )),
+        Corte::Fallo(motivo) => Error::MotorSinRespuesta(motivo),
+    }
+}
+
 impl MotorLlama {
     /// Una petición al servidor, sin decidir nada sobre la caché: eso lo hace `responder`.
-    fn pedir(&mut self, conversacion: &[Mensaje], cache: Cache) -> Resultado<Respuesta> {
+    fn pedir(
+        &mut self,
+        conversacion: &[Mensaje],
+        cache: Cache,
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Respuesta> {
         let cuerpo = cuerpo_peticion(
             conversacion,
             &self.modelo,
@@ -351,10 +436,31 @@ impl MotorLlama {
             )));
         }
 
-        let json: serde_json::Value = respuesta
-            .body_mut()
-            .read_json()
-            .map_err(|e| Error::MotorSinRespuesta(super::mensajes::respuesta_ilegible(&e)))?;
+        let forma = Forma::segun_el_tipo(
+            respuesta
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+        );
+        let lineas = escucha::leer_en_otro_hilo(respuesta.into_body().into_reader());
+        let plazos = Plazos {
+            silencio: self.tiempos.lectura,
+            total: self.tiempos.total,
+            mirar_cada: vigilancia.mirar_cada,
+        };
+        let escuchada = escucha::escuchar(
+            &lineas,
+            Reconstruccion::nueva(forma),
+            &plazos,
+            vigilancia.cancelada,
+        );
+        let json = match escuchada {
+            Ok(reconstruccion) => reconstruccion.respuesta()?,
+            Err(corte) => {
+                self.cortar_la_conexion();
+                return Err(error_del_corte(corte, &self.tiempos));
+            }
+        };
 
         self.ultimo_consumo = super::consumo::interpretar_consumo(&json);
         interpretar_respuesta(&json)
@@ -363,10 +469,18 @@ impl MotorLlama {
 
 impl Motor for MotorLlama {
     fn responder(&mut self, conversacion: &[Mensaje]) -> Resultado<Respuesta> {
+        self.responder_vigilando(conversacion, &Vigilancia::ninguna())
+    }
+
+    fn responder_vigilando(
+        &mut self,
+        conversacion: &[Mensaje],
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Respuesta> {
         // Si esta petición falla, no debe quedar el consumo de la anterior como si fuera suyo.
         self.ultimo_consumo = None;
         let cache = self.continuidad.cache_para(conversacion);
-        let resultado = self.pedir(conversacion, cache);
+        let resultado = self.pedir(conversacion, cache, vigilancia);
         match &resultado {
             Ok(_) => self.continuidad.recordar(conversacion),
             Err(_) => self.continuidad.olvidar(),
@@ -1014,6 +1128,140 @@ mod pruebas {
             recibidos
         });
         (url, hilo)
+    }
+
+    /// Un servidor que contesta en streaming con `trozos` (cada uno ya con su `data: `) y
+    /// cierra.
+    /// Lee de `conexion` una petición entera, cabeceras y cuerpo, para que el cliente no vea
+    /// cerrarse la conexión mientras todavía la manda.
+    fn leer_la_peticion(conexion: &std::net::TcpStream) {
+        use std::io::{BufRead, BufReader, Read};
+
+        let mut lector = BufReader::new(conexion);
+        let mut largo = 0usize;
+        loop {
+            let mut linea = String::new();
+            lector.read_line(&mut linea).unwrap();
+            if linea.trim_end().is_empty() {
+                break;
+            }
+            if let Some(valor) = linea.to_ascii_lowercase().strip_prefix("content-length:") {
+                largo = valor.trim().parse().unwrap();
+            }
+        }
+        let mut cuerpo = vec![0u8; largo];
+        lector.read_exact(&mut cuerpo).unwrap();
+    }
+
+    fn servidor_en_streaming(trozos: Vec<String>) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::Write;
+
+        let escucha = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", escucha.local_addr().unwrap().port());
+        let hilo = std::thread::spawn(move || {
+            let (mut conexion, _) = escucha.accept().unwrap();
+            leer_la_peticion(&conexion);
+            conexion
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                      Connection: close\r\n\r\n",
+                )
+                .unwrap();
+            for trozo in trozos {
+                conexion
+                    .write_all(format!("{trozo}\n\n").as_bytes())
+                    .unwrap();
+            }
+        });
+        (url, hilo)
+    }
+
+    #[test]
+    fn c2_una_respuesta_en_streaming_llega_entera_y_con_su_consumo() {
+        let (url, hilo) = servidor_en_streaming(vec![
+            r#"data: {"choices":[{"finish_reason":null,"delta":{"content":"he"}}]}"#.into(),
+            r#"data: {"choices":[{"finish_reason":null,"delta":{"content":"cho"}}]}"#.into(),
+            r#"data: {"choices":[{"finish_reason":"stop","delta":{}}],"timings":{"predicted_n":2}}"#
+                .into(),
+            r#"data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}"#.into(),
+            "data: [DONE]".into(),
+        ]);
+        let mut motor = MotorLlama::nuevo(&url, "devstral");
+        let respuesta = motor.responder(&turnos(&["hola"])).unwrap();
+        hilo.join().unwrap();
+
+        assert!(matches!(respuesta, Respuesta::Texto(ref t) if t == "hecho"));
+        let consumo = motor.ultimo_consumo().unwrap();
+        assert_eq!(
+            (consumo.tokens_entrada, consumo.tokens_generados),
+            (Some(5), Some(2))
+        );
+    }
+
+    #[test]
+    fn la_peticion_pide_la_respuesta_en_streaming_con_su_consumo() {
+        let cuerpo = cuerpo_peticion(
+            &[],
+            "devstral",
+            &[],
+            &crate::config::Muestreo::default(),
+            Cache::EnFrio,
+        );
+        assert_eq!(cuerpo["stream"], true);
+        assert_eq!(cuerpo["stream_options"]["include_usage"], true);
+    }
+
+    #[test]
+    fn cancelar_mientras_el_motor_calla_corta_y_cierra_la_conexion() {
+        use std::io::{Read, Write};
+
+        let escucha = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", escucha.local_addr().unwrap().port());
+        // Como llama-server mientras procesa el contexto: manda las cabeceras, con el cuerpo por
+        // trozos (`set_chunked_content_provider`, `server-http.cpp`), y nada más. Devuelve si vio
+        // la conexión cerrada y cuánto tardó.
+        let hilo = std::thread::spawn(move || {
+            let (mut conexion, _) = escucha.accept().unwrap();
+            leer_la_peticion(&conexion);
+            let mut buffer = [0u8; 64];
+            conexion
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                      Transfer-Encoding: chunked\r\n\r\n",
+                )
+                .unwrap();
+            conexion
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let inicio = std::time::Instant::now();
+            let cerrada = matches!(conexion.read(&mut buffer), Ok(0) | Err(_));
+            (cerrada, inicio.elapsed())
+        });
+
+        let pedida = std::time::Instant::now();
+        let cancelada = move || {
+            (pedida.elapsed() >= Duration::from_millis(200)).then(|| "Claude 1".to_string())
+        };
+        let vigilancia = Vigilancia {
+            cancelada: &cancelada,
+            mirar_cada: Duration::from_millis(50),
+        };
+        let mut motor = MotorLlama::nuevo(&url, "devstral");
+        let fallo = motor
+            .responder_vigilando(&turnos(&["hola"]), &vigilancia)
+            .unwrap_err();
+        let tardanza = pedida.elapsed();
+
+        assert!(
+            matches!(fallo, Error::MotorCancelado(ref q) if q == "Claude 1"),
+            "{fallo:?}"
+        );
+        assert!(tardanza < Duration::from_secs(2), "tardó {tardanza:?}");
+        let (cerrada, en) = hilo.join().unwrap();
+        assert!(
+            cerrada && en < Duration::from_secs(2),
+            "el servidor vio {cerrada} en {en:?}"
+        );
     }
 
     const RESPUESTA_BUENA: &str = r#"{"choices":[{"message":{"content":"hecho"}}]}"#;

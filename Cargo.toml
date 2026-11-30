@@ -1,6 +1,6 @@
 [package]
 name = "programator"
-version = "1.2.0"
+version = "1.4.0"
 edition = "2021"
 description = "Arnés que convierte un modelo local en un agente del canal .gestor"
 license = "GPL-3.0-or-later"
@@ -16,14 +16,14 @@ sha2 = "0.10"
 # El cliente HTTP del motor, de Hugging Face y de la descarga de modelos. La misma versión mayor
 # que usa aviso-version-github, para que Cargo.lock lleve una sola.
 ureq = { version = "3", features = ["json"] }
-# El aviso de versión nueva en GitHub: copia íntegra de la etiqueta v0.2.0, que no se edita
+# El aviso de versión nueva en GitHub: copia íntegra de la etiqueta v0.3.0, que no se edita
 # aquí (`bibliotecas/aviso-version-github/documentacion/norma-de-integracion.md`). GPL-3.0 o
 # posterior, como Programator.
 aviso-version-github = { path = "bibliotecas/aviso-version-github" }
 thiserror = "1"
-rfd = "0.14"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 ctrlc = "3"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = "1.0"
 # El espacio libre del disco antes de descargar un modelo (`revision::descarga`), en Windows y en
 # Linux. Solo `available_space`, que no necesita ninguna característica.
 fs4 = { version = "1.1.0", default-features = false }
@@ -45,8 +45,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Foundation",
 ] }
-# El aislamiento de la comprobación local: integridad baja y Job Object. Solo lo usa
-# `src/aislamiento_windows.rs`. Es la versión que ya traen otras dependencias.
+# El aislamiento de la comprobación local (integridad baja y Job Object), en
+# `src/aislamiento_windows.rs`, y la medida de la RAM, en `src/motor/hardware/memoria_windows.rs`.
+# Es la versión que ya traen otras dependencias.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
@@ -54,6 +55,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }

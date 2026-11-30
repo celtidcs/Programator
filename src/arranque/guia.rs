@@ -1,12 +1,62 @@
 //! Preparación y publicación de instrucciones y guía para los demás agentes.
 
-use crate::error::{Error, Resultado};
+use crate::error::Resultado;
 use std::path::Path;
 
 /// Lo que la plantilla de la guía trae escrito donde va la ventana de contexto.
 const MARCADOR_CONTEXTO: &str = "{contexto}";
 
-/// Deja en el canal la guía que explica a los demás agentes cómo encargarle trabajo.
+/// Lo que la plantilla de la guía trae escrito donde va la ruta del latido.
+const MARCADOR_LATIDO: &str = "{latido}";
+
+/// Lo que la plantilla de la guía trae escrito donde va la carpeta de las copias de `preparar:`.
+const MARCADOR_PREPARACION: &str = "{preparacion}";
+
+/// Lo que la plantilla de la guía trae escrito donde va lo más que se copia al preparar, en MiB.
+const MARCADOR_TOPE_PREPARACION: &str = "{tope_preparacion}";
+
+/// Lo que la guía cuenta que decide la configuración o lo medido, y no la plantilla.
+pub struct DatosDeLaGuia<'a> {
+    /// La ventana de contexto del motor, en tokens.
+    pub contexto: u32,
+    /// La ruta del latido como la lee otro agente desde la raíz del proyecto.
+    pub latido: &'a str,
+    /// La carpeta de las copias de `preparar:`, relativa a la raíz del proyecto.
+    pub preparacion: &'a str,
+    /// Lo más que se copia al preparar, en MiB (`[preparacion] tope_mib`).
+    pub tope_preparacion_mib: u64,
+    /// Lo que midió el banco, ya redactado.
+    pub desempeno: &'a str,
+    pub comprobadores: &'a crate::arnes::verificacion::Comprobadores,
+}
+
+/// La guía compuesta a partir del texto de su plantilla: sustituye cada marcador por lo que dicen
+/// `datos`. No toca el disco.
+pub fn componer_la_guia(plantilla: &str, datos: &DatosDeLaGuia) -> String {
+    // El repertorio y el desempeño se componen antes que el contexto: la guía es la única
+    // plantilla que trae los tres marcadores, y componer en este orden es lo que la mantiene
+    // fiable pieza a pieza en vez de a base de reescribirla a mano cada vez que algo cambia.
+    let contenido = crate::arnes::redaccion::componer_guia(plantilla, datos.desempeno);
+    let contenido = crate::arnes::normas::componer(&contenido, datos.comprobadores);
+
+    // La ventana la decide el TOML, así que escribirla a mano en la plantilla condena a las dos
+    // cifras a divergir: en uso real la guía decía 16.384 y el TOML 32.768, las dos eran ciertas
+    // y ninguna decía cuál mandaba. Quien dimensione un encargo lee aquí la que está en vigor.
+    // La carpeta y el tope de preparar, igual: los decide `[preparacion]`.
+    contenido
+        .replace(MARCADOR_CONTEXTO, &datos.contexto.to_string())
+        // El nombre del agente y el fichero del latido los decide el TOML: escrita a mano, la
+        // ruta decía `.gestor/<agente>/latido.json` y un agente tenía que adivinar la carpeta.
+        .replace(MARCADOR_LATIDO, datos.latido)
+        .replace(MARCADOR_PREPARACION, datos.preparacion)
+        .replace(
+            MARCADOR_TOPE_PREPARACION,
+            &datos.tope_preparacion_mib.to_string(),
+        )
+}
+
+/// Deja en el canal la guía que explica a los demás agentes cómo encargarle trabajo: lee la
+/// plantilla, la compone con [`componer_la_guia`] y la escribe en `canal/destino`.
 ///
 /// **Se sobrescribe siempre, a diferencia de las normas.** La guía dice qué sabe hacer este modelo,
 /// qué no, y dónde miente —se inventa APIs cuando suenan plausibles—. Eso cambia con cada versión
@@ -15,35 +65,17 @@ const MARCADOR_CONTEXTO: &str = "{contexto}";
 ///
 /// La escribe el arnés y no el modelo, que es la única forma de que el aviso sea fiable: si
 /// dependiera de que el modelo se acuerde de declarar sus límites, no serviría de nada.
+///
+/// Errores: [`crate::error::Error::Lectura`] si no se puede leer la plantilla y
+/// [`crate::error::Error::Escritura`] si no se puede escribir la guía.
 pub fn publicar_guia(
     canal: &Path,
     plantilla: &Path,
     destino: &str,
-    contexto: u32,
-    desempeno: &str,
-    comprobadores: &crate::arnes::verificacion::Comprobadores,
+    datos: &DatosDeLaGuia,
 ) -> Resultado<()> {
-    let contenido = std::fs::read_to_string(plantilla).map_err(|causa| Error::Lectura {
-        ruta: plantilla.to_path_buf(),
-        causa,
-    })?;
-
-    // El repertorio y el desempeño se componen antes que el contexto: la guía es la única
-    // plantilla que trae los tres marcadores, y componer en este orden es lo que la mantiene
-    // fiable pieza a pieza en vez de a base de reescribirla a mano cada vez que algo cambia.
-    let contenido = crate::arnes::redaccion::componer_guia(&contenido, desempeno);
-    let contenido = crate::arnes::normas::componer(&contenido, comprobadores);
-
-    // La ventana la decide el TOML, así que escribirla a mano en la plantilla condena a las dos
-    // cifras a divergir: en uso real la guía decía 16.384 y el TOML 32.768, las dos eran ciertas
-    // y ninguna decía cuál mandaba. Quien dimensione un encargo lee aquí la que está en vigor.
-    let contenido = contenido.replace(MARCADOR_CONTEXTO, &contexto.to_string());
-
-    let ruta_destino = canal.join(destino);
-    std::fs::write(&ruta_destino, contenido).map_err(|causa| Error::Escritura {
-        ruta: ruta_destino,
-        causa,
-    })
+    let contenido = crate::ficheros::leer(plantilla)?;
+    crate::ficheros::escribir(&canal.join(destino), &componer_la_guia(&contenido, datos))
 }
 
 /// Deja el fichero de instrucciones en su sitio, si aún no está.
@@ -61,16 +93,8 @@ pub fn instalar_normas(destino: &Path, contenido: &str) -> Resultado<bool> {
     }
 
     if let Some(padre) = destino.parent() {
-        std::fs::create_dir_all(padre).map_err(|causa| Error::Escritura {
-            ruta: padre.to_path_buf(),
-            causa,
-        })?;
+        crate::ficheros::crear_carpeta(padre)?;
     }
-
-    std::fs::write(destino, contenido).map_err(|causa| Error::Escritura {
-        ruta: destino.to_path_buf(),
-        causa,
-    })?;
-
+    crate::ficheros::escribir(destino, contenido)?;
     Ok(true)
 }

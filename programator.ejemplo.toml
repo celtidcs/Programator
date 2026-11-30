@@ -89,9 +89,11 @@ registro_de_modelos = "registro-de-modelos.toml"
 [motor]
 # Ruta al ejecutable de llama-server. Si se omite, Programator asume que ya hay un servidor
 # escuchando en el puerto configurado (por ejemplo, uno que hayas arrancado tú mismo) y no lanza
-# ninguno propio.
-binario = "herramientas/llama-server.exe"
-# Ruta al fichero GGUF del modelo. **Obligatorio**: sin esta clave, Programator no arranca.
+# ninguno propio. Sin extensión vale en Windows y en Linux: Programator le añade la de su
+# sistema (en Windows, «.exe»). Si pones «.exe» y en Linux el motor no lo lleva, se usa el de sin
+# «.exe» y el arranque avisa de que conviene quitarlo.
+binario = "herramientas/llama-server"
+# Ruta al fichero GGUF del modelo. Obligatorio: sin esta clave, Programator no arranca.
 # El modelo que fija la especificación del proyecto es devstral-small-2-24b-Q4_K_M.gguf.
 modelo = "modelos/devstral-small-2-24b-Q4_K_M.gguf"
 # Puerto donde escucha (o debe escuchar) llama-server. Por defecto: 8080.
@@ -143,7 +145,7 @@ flash_attn = "on"
 
 # Reparto de la memoria. Sirve para que quepa en la tarjeta un modelo que no cabe entero, dejando
 # una parte en la memoria del equipo. Todo lo que se mueve a la CPU va más lento. Con los valores
-# de aquí, que son los de fábrica, llama-server arranca igual que en la 1.1.0.
+# de aquí, que son los de fábrica, llama-server arranca sin ninguna de las opciones del reparto.
 #
 # Formato de la caché de claves y de la de valores por separado. Sin estas líneas, las dos usan
 # el de cache_kv.
@@ -175,8 +177,25 @@ tensores_en_cpu = []
 #
 # Manda sobre todo lo demás: con "auto", el reparto nunca lo pasa; con un número fijo en
 # capas_gpu que no quepa en el tope, Programator baja las capas hasta las que caben y lo avisa al
-# arrancar. Bajar el tope deja capas en la CPU, y eso se nota como lentitud.
+# arrancar. Bajar el tope deja capas en la CPU, y eso se nota como lentitud. Con 0, nada del
+# modelo va a la tarjeta: todo lo calcula el procesador. Un tope mayor que la tarjeta se queda en
+# lo que tiene la tarjeta, y Programator lo avisa al arrancar.
 # vram_maxima_mib = 8192
+
+# Tope de memoria del equipo (RAM), en MiB, para la parte del modelo y de su caché que no va a la
+# tarjeta. Con RAM se pueden usar modelos mayores que la tarjeta, pero lo que va a la RAM lo
+# calcula el procesador y cada respuesta tarda más. Sin esta línea, como hasta ahora: lo que no
+# cabe en la tarjeta va a la RAM sin tope, y solo se elige un modelo si al menos tres cuartas
+# partes de sus capas caben en la tarjeta. Con un tope, esa regla deja de aplicarse: el modelo se
+# carga si lo que va a la RAM cabe en el tope, y si no, no se carga y el aviso da las cifras. Con
+# 0, solo se cargan los modelos que caben enteros en la tarjeta. El tope nunca pasa de la RAM
+# total menos reserva_ram_mib; si lo pasa, se recorta y se avisa. El Manual, en «Cuánta memoria
+# das a Programator», cuenta las ventajas y los inconvenientes.
+# ram_maxima_mib = 16384
+
+# RAM, en MiB, que se deja siempre al sistema y a los demás programas, para que el equipo no tire
+# del disco y se vuelva muy lento. El tope de RAM nunca la invade. Por defecto: 4096.
+# reserva_ram_mib = 4096
 
 # Cuándo se suelta el modelo de la tarjeta entre encargos.
 #   "auto"  → se queda cargado mientras lleguen encargos, y solo se cambia si el siguiente pide
@@ -217,10 +236,14 @@ umbral_aviso_contexto = 70
 bytes_por_token = 4
 
 # Plazos máximos de espera HTTP con llama-server (en segundos).
-# tiempo_lectura_segundos fija el tiempo de espera por los primeros bytes de la respuesta.
-# Por defecto: 600 (10 minutos), holgado para respuestas extensas en hardware más modesto.
+# La respuesta llega por trozos, según la genera el modelo.
+# tiempo_lectura_segundos es cuánto puede estar el motor sin mandar nada: mientras procesa una
+# conversación larga, o si se queda colgado. Por defecto: 600 (10 minutos).
+# tiempo_total_respuesta_segundos es cuánto puede durar una respuesta entera, aunque vayan llegando
+# trozos. Por defecto: 600, holgado para respuestas extensas en hardware más modesto.
 # tiempo_escritura_segundos fija el tiempo para escribir la petición en el socket. Por defecto: 60.
 # tiempo_lectura_segundos = 600
+# tiempo_total_respuesta_segundos = 600
 # tiempo_escritura_segundos = 60
 
 
@@ -320,7 +343,7 @@ min_p = 0.05
 penalizacion_repeticion = 1.0
 # Semilla del sorteo de tokens. El modelo elige cada token sorteando entre los más probables, y la
 # semilla es el número con el que empieza ese sorteo: con la misma semilla, la misma petición da
-# siempre la misma respuesta. **Va siempre fija**; para pedir otro intento a propósito, cambia el
+# siempre la misma respuesta. Va siempre fija; para pedir otro intento a propósito, cambia el
 # número. Por defecto: 42, la de la evaluación del 22/09/2026 y la primera del banco.
 semilla = 42
 
@@ -403,6 +426,11 @@ olvidar_lo_cerrado_tras_minutos = 60
 # Por defecto: 1500.
 buzon_estable_tras_ms = 1500
 
+# Cada cuántos milisegundos se mira, mientras el modelo responde, si quien hizo el encargo lo ha
+# cancelado. Si lo ha hecho, se corta la respuesta en curso sin esperar a que termine. Mirar es
+# releer su buzón: menos milisegundos cortan antes y leen el buzón más a menudo. Por defecto: 500.
+mirar_cancelacion_cada_ms = 500
+
 [actualizaciones]
 # Si Programator comprueba, al arrancar, si hay una versión más nueva publicada en GitHub. Por
 # defecto: true.
@@ -448,9 +476,11 @@ dias_sin_confirmar = 30
 # cambio frente al fichero que había y la ruta de la copia. El proyecto no se toca nunca, y no usa
 # el modelo.
 #
-# Dónde se hacen las copias, relativa a la carpeta de trabajo. Por defecto:
-# ".gestor/programator/preparacion".
-carpeta = ".gestor/programator/preparacion"
+# Dónde se hacen las copias, relativa a la carpeta de trabajo. Por defecto, sin la clave, en la
+# carpeta preparacion del espacio del agente: ".gestor/<agente>/preparacion", con el nombre de
+# [agente] en minúsculas, que de fábrica es ".gestor/programator/preparacion". Si la escribes,
+# manda ella, se llame como se llame el agente.
+# carpeta = ".gestor/programator/preparacion"
 # Lo más que puede ocupar lo que se copia, en MiB. Se copia lo que lista git (lo que no ignora el
 # .gitignore) o, sin git, todo menos .gestor, .git, target y node_modules. Si se pasa, no se copia
 # nada y se dice. Por defecto: 512.
@@ -493,13 +523,12 @@ tiempo_maximo_segundos = 600
 # faltan y ya no ganan nada salen del registro. No hace falta ninguna clave para esto: usa las de
 # la descarga.
 #
-# Las búsquedas que se hacen en Hugging Face: cada una es el parámetro «search» de la API. Son un
-# punto de partida; ajústalas a lo que quieras probar.
-busquedas = ["coder GGUF", "devstral GGUF", "code instruct GGUF"]
-# Solo repositorios de esta biblioteca. Por defecto: "gguf", lo que sabe cargar llama-server.
-biblioteca = "gguf"
-# Cuántos resultados se piden por búsqueda, los de más descargas. Por defecto: 50.
-resultados_por_busqueda = 50
+# Desde la 1.4.0, la revisión saca sus candidatos de la misma lista que la tabla de modelos (más
+# abajo, «procedencias» y lo que sigue). «busquedas» la filtra: si tiene textos, solo quedan los
+# repositorios cuyo nombre contiene alguno, sin distinguir mayúsculas, como «coder». Por defecto,
+# vacía: no filtra. «biblioteca» y «resultados_por_busqueda», de la 1.2.0, se admiten y ya no se
+# usan.
+busquedas = []
 # Solo los modificados en este número de días. 0 quita el filtro. Por defecto: 62, dos meses, para
 # que una revisión que se salte un mes no pierda nada.
 modificados_en_los_ultimos_dias = 62
@@ -544,3 +573,68 @@ candidatos_por_revision = 3
 # se puntúa por rúbrica, leyéndolo; sin «rubrica.md», queda «no evaluado».
 # La carpeta del banco, relativa a la del ejecutable. Por defecto: "banco".
 carpeta_del_banco = "banco"
+#
+# La tabla de modelos para tu equipo: la orden «--modelos» y el encargo «modelos:» del canal. Lista
+# los modelos GGUF de Hugging Face que admiten herramientas, de las procedencias de aquí abajo, con
+# si caben en tu tarjeta, su licencia y lo que el banco midió de cada uno.
+#
+# De quién se sacan los modelos: su «author» en Hugging Face. Las organizaciones que publican sus
+# propios modelos y cuatro cuantizadores conocidos. Amplíala o recórtala a tu gusto.
+procedencias = [
+    "mistralai", "Qwen", "google", "meta-llama", "microsoft", "deepseek-ai", "ibm-granite",
+    "nvidia", "zai-org", "openai", "ggml-org", "unsloth", "bartowski", "lmstudio-community",
+]
+# Las tareas («pipeline_tag») que entran; un modelo que no declara ninguna también entra. Los que
+# ven imágenes o entienden sonido entran con una nota: Programator solo usa su texto.
+tareas_admitidas = ["text-generation", "image-text-to-text", "any-to-any"]
+# Un modelo con una de estas etiquetas no entra, aunque no declare tarea: así quedan fuera los de
+# voz y los de incrustaciones.
+etiquetas_excluidas = [
+    "feature-extraction", "sentence-similarity", "embedding", "automatic-speech-recognition",
+    "text-to-speech", "text-to-image",
+]
+# Las licencias, con los identificadores de https://huggingface.co/docs/hub/repositories-licenses
+# o, si el modelo dice «license: other», con su «license_name». Una licencia solo puede estar en
+# una lista. Las que no están en ninguna salen con el aviso de que no está clasificada.
+# Las libres salen sin más.
+licencias_libres = [
+    "apache-2.0", "mit", "bsd", "bsd-2-clause", "bsd-3-clause", "bsd-3-clause-clear", "isc",
+    "zlib", "bsl-1.0", "unlicense", "wtfpl", "postgresql", "ncsa", "ms-pl", "afl-3.0",
+    "artistic-2.0", "ecl-2.0", "osl-3.0", "mpl-2.0", "epl-1.0", "epl-2.0", "eupl-1.1", "eupl-1.2",
+    "gpl", "gpl-2.0", "gpl-3.0", "lgpl", "lgpl-2.1", "lgpl-3.0", "agpl-3.0", "cc0-1.0",
+    "cc-by-2.0", "cc-by-2.5", "cc-by-3.0", "cc-by-4.0", "cc-by-sa-3.0", "cc-by-sa-4.0",
+]
+# Las que ponen condiciones de uso salen con el aviso de que la leas antes de usarlo.
+licencias_con_condiciones = [
+    "llama2", "llama3", "llama3.1", "llama3.2", "llama3.3", "llama4", "gemma", "grok2-community",
+    "openrail", "openrail++", "bigscience-openrail-m", "creativeml-openrail-m",
+    "bigcode-openrail-m", "bigscience-bloom-rail-1.0", "cc-by-nd-4.0", "nvidia-open-model-license",
+]
+# Las que no permiten el uso comercial o son solo para investigación no salen.
+licencias_excluidas = [
+    "cc-by-nc-2.0", "cc-by-nc-3.0", "cc-by-nc-4.0", "cc-by-nc-nd-3.0", "cc-by-nc-nd-4.0",
+    "cc-by-nc-sa-2.0", "cc-by-nc-sa-3.0", "cc-by-nc-sa-4.0", "fair-noncommercial-research-license",
+    "deepfloyd-if-license", "h-research", "intel-research", "apple-amlr", "mrl",
+]
+# Cuántos modelos se piden de cada procedencia, los que más gustan. Por defecto: 15; como mucho, 100.
+modelos_por_procedencia = 15
+# Cuántos días vale la tabla guardada antes de volver a preguntar a Hugging Face. 0: siempre se
+# pregunta. Por defecto: 7.
+refrescar_tabla_cada_dias = 7
+# Cada cuánto te recuerda Programator, en la terminal y por el canal a las identidades de
+# «identidades_que_ordenan», que puedes pedirle la tabla y que pruebe un modelo: "semana", "mes" o
+# "nunca". Por defecto: "mes".
+recordar_la_tabla = "mes"
+# En qué destaca cada modelo, según sus etiquetas de Hugging Face: de etiqueta a lo que se escribe
+# en la columna «Destaca en». Si la escribes, sustituye entera a esta.
+[revision.destaca_en]
+code = "código"
+coder = "código"
+coding = "código"
+reasoning = "razonamiento"
+thinking = "razonamiento"
+math = "matemáticas"
+agent = "agentes"
+tool-use = "agentes"
+moe = "mezcla de expertos (más rápido con parte en la RAM)"
+mixture-of-experts = "mezcla de expertos (más rápido con parte en la RAM)"

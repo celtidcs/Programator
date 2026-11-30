@@ -30,6 +30,7 @@ pub trait Revision {
     fn buscar(&mut self) -> Resultado<String>;
     fn probar(&mut self, candidatos: &[CandidatoPedido]) -> Resultado<String>;
     fn cerrar(&mut self) -> Resultado<String>;
+    fn tabla(&mut self) -> Resultado<String>;
 }
 
 /// Atiende el texto de un encargo de `quien` (la identidad de la cabecera de su buzón). Si no es de revisión, no hace nada y devuelve `None`.
@@ -40,23 +41,59 @@ pub fn atender(
     config: &ConfigRevision,
     revision: &mut dyn Revision,
 ) -> Option<String> {
-    let pedido = match reconocer(texto) {
-        Reconocido::NoEsDeRevision => return None,
-        _ if *donde != Donde::EnLaInstalacion => {
-            return Some(publicacion::rechazado(&fuera_de_la_instalacion(donde)))
-        }
-        Reconocido::MalEscrito(motivo) => return Some(publicacion::rechazado(&motivo)),
-        Reconocido::Pedido(pedido) => pedido,
-    };
-    if let Err(motivo) = puede_pedirla(quien, config) {
-        return Some(publicacion::rechazado(&motivo));
+    let reconocido = reconocer(texto);
+    if reconocido == Reconocido::NoEsDeRevision {
+        return None;
     }
+    let pedido = match motivos_para_no_atender(quien, donde, reconocido, config) {
+        Ok(pedido) => pedido,
+        Err(motivos) => return Some(publicacion::rechazado_por(&motivos)),
+    };
     let (nombre, hecho) = match &pedido {
         Pedido::Buscar => ("búsqueda", revision.buscar()),
         Pedido::Probar(candidatos) => ("prueba", revision.probar(candidatos)),
         Pedido::Cerrar => ("cierre", revision.cerrar()),
+        Pedido::Tabla => ("tabla de modelos", revision.tabla()),
     };
     Some(hecho.unwrap_or_else(|fallo| publicacion::fallido(nombre, &fallo)))
+}
+
+/// El pedido, si se puede atender; si no, todos los motivos a la vez (la carpeta, cómo está
+/// escrito y quién lo pide), para que quien pide no lo arregle uno a uno. En la prueba de uso real
+/// de la 1.4.0, un agente sin permiso y desde otro proyecto solo supo lo de la carpeta.
+///
+/// La tabla no toca el banco ni los modelos: se pide desde cualquier proyecto y sin permiso (en
+/// las pruebas manuales se rechazaba por carpeta, y el recordatorio la recomienda en el canal).
+fn motivos_para_no_atender(
+    quien: Option<&Identidad>,
+    donde: &Donde,
+    reconocido: Reconocido,
+    config: &ConfigRevision,
+) -> Result<Pedido, Vec<String>> {
+    if let Reconocido::Pedido(pedido) = &reconocido {
+        if pedido.lo_pide_cualquiera() {
+            return Ok(pedido.clone());
+        }
+    }
+    let mut motivos = Vec::new();
+    if *donde != Donde::EnLaInstalacion {
+        motivos.push(fuera_de_la_instalacion(donde));
+    }
+    let pedido = match reconocido {
+        Reconocido::Pedido(pedido) => Some(pedido),
+        Reconocido::MalEscrito(motivo) => {
+            motivos.push(motivo);
+            None
+        }
+        Reconocido::NoEsDeRevision => None,
+    };
+    if let Err(motivo) = puede_pedirla(quien, config) {
+        motivos.push(motivo);
+    }
+    match pedido {
+        Some(pedido) if motivos.is_empty() => Ok(pedido),
+        _ => Err(motivos),
+    }
 }
 
 fn fuera_de_la_instalacion(donde: &Donde) -> String {
@@ -138,7 +175,7 @@ impl Revisor for RevisorReal<'_> {
             mundo: Mundo {
                 carpeta_del_mes: mes::carpeta_del_mes(
                     &config.resolver(&config.revision.carpeta),
-                    chrono::Local::now().naive_local(),
+                    crate::calendario::ahora(),
                 ),
                 config,
                 ruta_de_la_configuracion: self.ruta_de_la_configuracion.clone(),
@@ -155,7 +192,7 @@ impl Revisor for RevisorReal<'_> {
     }
 }
 
-/// Los tres pedidos, hechos con el mundo de verdad.
+/// Los cuatro pedidos, hechos con el mundo de verdad.
 struct EnElMundo<'a> {
     mundo: Mundo<'a>,
 }
@@ -198,6 +235,10 @@ impl Revision for EnElMundo<'_> {
         let en_uso = self.mundo.config.motor.nombre_del_modelo();
         let cerrado = cerrar(&mut probados, en_uso.as_deref(), &mut self.mundo)?;
         Ok(publicacion::cierre(&cerrado))
+    }
+
+    fn tabla(&mut self) -> Resultado<String> {
+        ordenes::modelos(&self.mundo.config).map(|hecha| publicacion::tabla(&hecha))
     }
 }
 
@@ -279,6 +320,10 @@ mod pruebas {
             self.pedidos.push("cerrar".into());
             Ok("cerrado".into())
         }
+        fn tabla(&mut self) -> Resultado<String> {
+            self.pedidos.push("tabla".into());
+            Ok("tabla".into())
+        }
     }
 
     fn con_permiso() -> ConfigRevision {
@@ -354,6 +399,107 @@ mod pruebas {
         );
     }
 
+    /// Visto en las pruebas manuales: la tabla se atiende fuera de la instalación y sin permiso; probar uno
+    /// de la tabla, no, porque pasa el banco.
+    #[test]
+    fn la_tabla_se_pide_desde_cualquier_proyecto_y_probar_no() {
+        let mut revision = RevisionFalsa::default();
+        let fuera = Donde::Fuera {
+            instalacion: "C:/Programator".into(),
+        };
+
+        let tabla = atender(
+            Identidad::leer("Gemini 1").as_ref(),
+            &fuera,
+            "modelos:",
+            &ConfigRevision::default(),
+            &mut revision,
+        );
+        assert_eq!(tabla.as_deref(), Some("tabla"));
+
+        let probar = atender(
+            Identidad::leer("Claude 1").as_ref(),
+            &fuera,
+            "modelos: probar a/b c-Q4_K_M.gguf",
+            &con_permiso(),
+            &mut revision,
+        )
+        .unwrap();
+        assert!(probar.contains("«C:/Programator»"), "{probar}");
+        assert_eq!(revision.pedidos, ["tabla"]);
+    }
+
+    /// Prueba de uso real de la 1.4.0: desde otro proyecto y sin permiso, la respuesta solo decía lo
+    /// de la carpeta, y el agente habría ido a la instalación para volver a fallar por la identidad.
+    /// Ahora dice todos los motivos, cada uno en su línea; con uno solo, solo ese.
+    #[test]
+    fn un_rechazo_dice_a_la_vez_todos_los_motivos() {
+        let mut revision = RevisionFalsa::default();
+        let fuera = Donde::Fuera {
+            instalacion: "C:/Programator".into(),
+        };
+        let pedir = |quien: &str, donde: &Donde, texto: &str, revision: &mut RevisionFalsa| {
+            atender(
+                Identidad::leer(quien).as_ref(),
+                donde,
+                texto,
+                &con_permiso(),
+                revision,
+            )
+            .unwrap()
+        };
+
+        let los_dos = pedir(
+            "Ayudante 3",
+            &fuera,
+            "modelos: probar a/b c-Q4_K_M.gguf",
+            &mut revision,
+        );
+        assert!(los_dos.contains("«C:/Programator»"), "{los_dos}");
+        assert!(
+            los_dos.contains("«Ayudante 3» no puede pedir una revisión"),
+            "{los_dos}"
+        );
+        assert_eq!(los_dos.matches("🔴").count(), 2, "{los_dos}");
+        // Cada motivo en su línea, separado del anterior por una línea en blanco.
+        assert!(
+            los_dos.contains(".\n\n🔴 «Ayudante 3» no puede"),
+            "{los_dos}"
+        );
+
+        let mal_y_sin_permiso = pedir(
+            "Ayudante 3",
+            &Donde::EnLaInstalacion,
+            "revisión: probar",
+            &mut revision,
+        );
+        assert!(
+            mal_y_sin_permiso.contains(&mensajes::probar_sin_candidatos(
+                crate::revision::encargo::DE_LA_LISTA
+            )),
+            "{mal_y_sin_permiso}"
+        );
+        assert!(
+            mal_y_sin_permiso.contains("no puede pedir"),
+            "{mal_y_sin_permiso}"
+        );
+
+        let solo_la_identidad = pedir(
+            "Ayudante 3",
+            &Donde::EnLaInstalacion,
+            "revisión: buscar",
+            &mut revision,
+        );
+        assert_eq!(
+            solo_la_identidad,
+            format!(
+                "## Revisión: no se atiende\n\n🔴 {}.",
+                mensajes::identidad_sin_permiso("Ayudante 3", &["Claude 1".to_string()])
+            )
+        );
+        assert!(revision.pedidos.is_empty(), "{:?}", revision.pedidos);
+    }
+
     #[test]
     fn un_encargo_normal_no_se_atiende_aqui() {
         let mut revision = RevisionFalsa::default();
@@ -424,5 +570,44 @@ mod pruebas {
         .unwrap();
         assert!(texto.contains("búsqueda"), "{texto}");
         assert!(texto.contains("Hugging Face no contesta"), "{texto}");
+    }
+
+    #[test]
+    fn t10_la_tabla_la_pide_cualquiera_y_probar_de_la_tabla_solo_quien_ordena() {
+        let mut revision = RevisionFalsa::default();
+        let gemini = Identidad::leer("Gemini 1");
+        let tabla = atender(
+            gemini.as_ref(),
+            &Donde::EnLaInstalacion,
+            "modelos:",
+            &ConfigRevision::default(),
+            &mut revision,
+        );
+        assert_eq!(tabla.as_deref(), Some("tabla"));
+        let sin_cabecera = atender(
+            None,
+            &Donde::EnLaInstalacion,
+            "modelos:",
+            &con_permiso(),
+            &mut revision,
+        );
+        assert_eq!(sin_cabecera.as_deref(), Some("tabla"));
+        let rechazo = atender(
+            gemini.as_ref(),
+            &Donde::EnLaInstalacion,
+            "modelos: probar a/b c.gguf",
+            &con_permiso(),
+            &mut revision,
+        )
+        .unwrap();
+        assert!(rechazo.contains("Claude 1"), "{rechazo}");
+        atender(
+            Identidad::leer("Claude 1").as_ref(),
+            &Donde::EnLaInstalacion,
+            "modelos: probar a/b c.gguf",
+            &con_permiso(),
+            &mut revision,
+        );
+        assert_eq!(revision.pedidos, ["tabla", "tabla", "probar 1"]);
     }
 }

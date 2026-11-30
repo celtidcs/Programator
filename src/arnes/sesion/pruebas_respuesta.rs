@@ -308,7 +308,7 @@ fn con_etiqueta_la_respuesta_acusa_el_encargo_como_lo_lee_gestor() {
         .and_then(|resto| resto.strip_suffix(": PG-A"))
         .unwrap_or_else(|| panic!("{buzon}"));
     assert!(
-        chrono::NaiveTime::parse_from_str(hora, "%H:%M:%S").is_ok(),
+        crate::calendario::leer_hora(hora, "%H:%M:%S").is_ok(),
         "{buzon}"
     );
     assert!(acusado("PG-A", "2026-11-22 15:00:00", &buzon), "{buzon}");

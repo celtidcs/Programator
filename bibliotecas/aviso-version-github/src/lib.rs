@@ -10,7 +10,8 @@
 //! proxy_del_sistema, y se llama a comprobar con la versión local, o a ultima_version para
 //! saber solo cuál es la última publicada. Con ConsultaHttps::para_programa y un
 //! ProgramaQueConsulta, la petición se presenta también con el nombre y la versión del
-//! programa. La llamada bloquea mientras espera la red, así que un programa con interfaz debe
+//! programa; cabecera_de_usuario_para dice, sin red, qué cabecera User-Agent enviará cada
+//! consulta. La llamada bloquea mientras espera la red, así que un programa con interfaz debe
 //! hacerla en un hilo de trabajo.
 //!
 //! Errores. Ningún fallo provoca un pánico: todos llegan como FalloDeComprobacion, y quien usa
@@ -37,7 +38,8 @@ pub use ajustes::{
     URL_API_DE_GITHUB, URL_WEB_DE_GITHUB,
 };
 pub use consulta::{
-    comprobar, proxy_del_sistema, ultima_version, ConsultaDeVersion, ConsultaHttps,
+    cabecera_de_usuario_para, comprobar, proxy_del_sistema, ultima_version, ConsultaDeVersion,
+    ConsultaHttps,
 };
 pub use origen::OrigenDeLasVersiones;
 pub use programa::ProgramaQueConsulta;

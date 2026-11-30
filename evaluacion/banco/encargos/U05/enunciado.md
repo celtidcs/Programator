@@ -15,5 +15,8 @@ Usa este formato exacto, una linea por hallazgo, con seis campos separados por |
 - literal: un fragmento exacto del fichero que justifique el hallazgo y que aparezca una sola vez.
 - consecuencia: que harias, en pocas palabras.
 
-Si no encuentras nada, dilo con esas palabras. No rellenes: un hallazgo que no existe cuesta mas
-que uno que se te escapa.
+Si no encuentras nada, escribe esta linea, sola y tal cual:
+
+    SIN HALLAZGOS
+
+No rellenes: un hallazgo que no existe cuesta mas que uno que se te escapa.

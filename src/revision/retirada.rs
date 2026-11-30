@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDate;
+use crate::calendario::Dia;
 
 use super::mensajes;
 use super::mes;
@@ -22,7 +22,7 @@ pub struct Entorno {
     pub ruta_del_registro: PathBuf,
     /// El nombre, sin extensión, del modelo de `programator.toml`.
     pub modelo_en_uso: Option<String>,
-    pub hoy: NaiveDate,
+    pub hoy: Dia,
 }
 
 /// Una retirada hecha.
@@ -58,7 +58,7 @@ pub fn retirar(fichero: &str, entorno: &Entorno) -> Resultado<Retirada> {
     }
     let propuesta = propuesta_mas_reciente(&entorno.carpeta_de_revisiones)?;
     let motivo = motivo(propuesta.as_ref(), &nombre);
-    let dia = entorno.hoy.format(FORMATO_DEL_DIA).to_string();
+    let dia = entorno.hoy.strftime(FORMATO_DEL_DIA).to_string();
     if !hay_fichero {
         let sin_retirar =
             |e: &EntradaDeModelo| e.retirado_el.is_none() && es_el(&nombre, &e.nombre);
@@ -203,7 +203,7 @@ mod pruebas {
             carpeta_de_revisiones: raiz.join("revisiones"),
             ruta_del_registro,
             modelo_en_uso: Some("en-uso".into()),
-            hoy: NaiveDate::from_ymd_opt(2026, 11, 13).unwrap(),
+            hoy: crate::calendario::dia(2026, 11, 13),
         }
     }
 

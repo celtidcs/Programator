@@ -4,7 +4,7 @@
 use super::{
     OPCION_AYUDA, OPCION_BANCO, OPCION_BANCO_COMPARAR, OPCION_BANCO_COMPROBAR,
     OPCION_BANCO_INFORME, OPCION_DESCARGAR_MODELO, OPCION_DIAGNOSTICO, OPCION_MODELO,
-    OPCION_REGISTRO_ANOTAR, OPCION_RETIRAR_MODELO, OPCION_REVISION_BUSCAR,
+    OPCION_MODELOS, OPCION_REGISTRO_ANOTAR, OPCION_RETIRAR_MODELO, OPCION_REVISION_BUSCAR,
     OPCION_REVISION_PROPONER, OPCION_RUTA, OPCION_VERSION,
 };
 
@@ -84,8 +84,12 @@ pub fn texto_de_ayuda(version: &str) -> String {
             "Busca en Hugging Face modelos que quepan en la tarjeta.",
         ),
         (
+            format!("{programa} {OPCION_MODELOS}"),
+            "Escribe la tabla de modelos para este equipo: si caben, su licencia y lo medido.",
+        ),
+        (
             format!("{programa} {OPCION_DESCARGAR_MODELO} <repositorio> <fichero>"),
-            "Descarga un candidato de la última búsqueda y comprueba su huella.",
+            "Descarga un candidato de la última búsqueda o de la tabla y comprueba su huella.",
         ),
         (
             format!("{programa} {OPCION_REVISION_PROPONER}"),

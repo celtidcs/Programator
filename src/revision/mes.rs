@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDateTime;
+use crate::calendario::FechaHora;
 
 use crate::error::Resultado;
 use crate::ficheros;
@@ -15,8 +15,8 @@ const FORMATO_DE_LA_HORA: &str = "%H%M%S";
 /// Las cifras de la hora con que se aparta: seis, las de [`FORMATO_DE_LA_HORA`].
 const LARGO_DE_LA_HORA: usize = 6;
 
-pub fn carpeta_del_mes(carpeta_de_revisiones: &Path, ahora: NaiveDateTime) -> PathBuf {
-    carpeta_de_revisiones.join(ahora.format(FORMATO_DE_LA_CARPETA_DEL_MES).to_string())
+pub fn carpeta_del_mes(carpeta_de_revisiones: &Path, ahora: FechaHora) -> PathBuf {
+    carpeta_de_revisiones.join(ahora.strftime(FORMATO_DE_LA_CARPETA_DEL_MES).to_string())
 }
 
 /// Si en la carpeta ya está `principal`, él y cada uno de `acompanantes` que exista pasan a
@@ -25,12 +25,12 @@ pub fn apartar_lo_anterior(
     carpeta: &Path,
     principal: &str,
     acompanantes: &[&str],
-    ahora: NaiveDateTime,
+    ahora: FechaHora,
 ) -> Resultado<Option<String>> {
     if !carpeta.join(principal).exists() {
         return Ok(None);
     }
-    let hora = ahora.format(FORMATO_DE_LA_HORA).to_string();
+    let hora = ahora.strftime(FORMATO_DE_LA_HORA).to_string();
     for nombre in acompanantes {
         let actual = carpeta.join(nombre);
         if actual.exists() {
@@ -131,15 +131,11 @@ fn con_la_hora(nombre: &str, hora: &str) -> String {
 
 #[cfg(test)]
 mod pruebas {
-    use chrono::NaiveDate;
 
     use super::*;
 
-    fn a_las_tres() -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 11, 12)
-            .unwrap()
-            .and_hms_opt(15, 30, 12)
-            .unwrap()
+    fn a_las_tres() -> FechaHora {
+        crate::calendario::dia(2026, 11, 12).at(15, 30, 12, 0)
     }
 
     #[test]

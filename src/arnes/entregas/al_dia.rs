@@ -10,9 +10,9 @@ use super::archivo::{archivar, caducar};
 use super::busqueda::buscar;
 use super::deduccion::{deducir, ficheros_buscados};
 use super::disco::{guardar, leer, Leido};
+use crate::calendario::FechaHora;
 use crate::config::Entregas;
 use crate::error::Resultado;
-use chrono::NaiveDateTime;
 use std::path::Path;
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ pub fn poner_al_dia(
     raiz: &Path,
     candidatos: &Path,
     ajustes: &Entregas,
-    ahora: NaiveDateTime,
+    ahora: FechaHora,
 ) -> Resultado<Vec<String>> {
     if !ruta.exists() {
         return Ok(Vec::new());
@@ -49,7 +49,7 @@ pub fn poner_al_dia(
     };
     let mut cambio = deducir(&mut registro, encontrados.as_deref());
     if toca {
-        registro.ultima_busqueda = Some(ahora.format(FORMATO_DE_LA_HORA).to_string());
+        registro.ultima_busqueda = Some(ahora.strftime(FORMATO_DE_LA_HORA).to_string());
         cambio = true;
     }
     cambio |= caducar(&mut registro, ahora, ajustes.dias_sin_confirmar);
@@ -64,16 +64,15 @@ pub fn poner_al_dia(
 }
 
 /// Si ya toca buscar: nunca se buscó, la hora guardada no se entiende o pasó el intervalo.
-pub fn toca_buscar(ultima: Option<&str>, ajustes: &Entregas, ahora: NaiveDateTime) -> bool {
-    let Some(ultima) =
-        ultima.and_then(|t| NaiveDateTime::parse_from_str(t, FORMATO_DE_LA_HORA).ok())
+pub fn toca_buscar(ultima: Option<&str>, ajustes: &Entregas, ahora: FechaHora) -> bool {
+    let Some(ultima) = ultima.and_then(|t| crate::calendario::leer(t, FORMATO_DE_LA_HORA).ok())
     else {
         return true;
     };
     let minutos =
         i64::try_from(ajustes.deducir_cada_minutos).unwrap_or(i64::MAX / SEGUNDOS_POR_MINUTO);
-    let intervalo = chrono::Duration::seconds(minutos.saturating_mul(SEGUNDOS_POR_MINUTO));
-    ahora.signed_duration_since(ultima) >= intervalo
+    let intervalo = crate::calendario::segundos(minutos.saturating_mul(SEGUNDOS_POR_MINUTO));
+    ahora.duration_since(ultima) >= intervalo
 }
 
 #[cfg(test)]
@@ -82,8 +81,8 @@ mod pruebas {
     use super::*;
     use crate::arnes::verificacion::Veredicto;
 
-    fn hora(texto: &str) -> NaiveDateTime {
-        NaiveDateTime::parse_from_str(texto, FORMATO_DE_LA_HORA).unwrap()
+    fn hora(texto: &str) -> FechaHora {
+        crate::calendario::leer(texto, FORMATO_DE_LA_HORA).unwrap()
     }
 
     fn cada(minutos: u64) -> Entregas {

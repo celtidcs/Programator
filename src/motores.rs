@@ -15,13 +15,14 @@ use crate::arnes::espacio::ruta_del_encaje_historico;
 use crate::arnes::sesion::{Espera, EstadoMotor, ModeloPedido, Motores, Preparacion};
 use crate::config::Config;
 use crate::error::Resultado;
-use crate::motor::cabida::{cabida, por_que_no_se_puede_usar, FicheroDelModelo};
-use crate::motor::encaje::encaje_en_tarjeta;
+use crate::motor::cabida::{por_que_no_se_puede_usar, FicheroDelModelo};
+use crate::motor::encaje::cabida_en_el_equipo;
 use crate::motor::encaje_historico::{self, Memoria};
 use crate::motor::fichero_de_modelo;
 use crate::motor::gguf;
-use crate::motor::hardware::describir_gpu;
+use crate::motor::hardware::{describir_gpu, describir_ram};
 use crate::motor::proceso::{hay_servidor, EstadoServidor, ServidorLocal};
+use crate::motor::topes::tope_de_ram;
 use crate::motores::preparar::{
     asegurar_motor_para, esperar_motor_para, medida_registrada, PedidoDeMotor,
 };
@@ -133,8 +134,11 @@ impl Motores for MotoresDelCiclo<'_> {
         let por_pesar = modelo.filter(|m| self.cargado().as_deref() != Some(*m));
         if let Some(ruta) = por_pesar.filter(|_| !ajeno_listo()) {
             let ruta = Path::new(ruta);
-            let cabida =
-                || describir_gpu().map(|gpu| cabida(&encaje_en_tarjeta(&config.motor, ruta, &gpu)));
+            // El mismo criterio que la lista de disponibles y la carga.
+            let cabida = || {
+                let tope_ram = tope_de_ram(&config.motor, describir_ram());
+                describir_gpu().map(|gpu| cabida_en_el_equipo(&config.motor, ruta, &gpu, tope_ram))
+            };
             let (fichero, cabida) = if ruta.is_file() {
                 (FicheroDelModelo::Esta, cabida())
             } else {

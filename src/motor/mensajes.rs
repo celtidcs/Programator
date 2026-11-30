@@ -70,6 +70,16 @@ pub(crate) fn sin_binario(binario: &Path) -> String {
     )
 }
 
+/// En este sistema el motor no lleva `.exe`: se usa el de sin `.exe` y conviene quitarlo del TOML.
+pub(crate) fn motor_sin_exe(configurado: &Path, usado: &Path) -> String {
+    format!(
+        "«{}» no existe, pero «{}» sí: se usa ese. En este sistema el motor no lleva «.exe»; \
+         quítalo de «[motor] binario» en «programator.toml».",
+        configurado.display(),
+        usado.display()
+    )
+}
+
 /// El sistema no dejó lanzar `llama-server`.
 pub(crate) fn no_se_lanzo(binario: &Path, causa: &std::io::Error) -> String {
     format!("no se pudo lanzar «{}»: {causa}", binario.display())
@@ -139,6 +149,58 @@ pub(crate) fn aviso_de_medida(medida: &MedidaDelBanco, gpu: &Gpu, tope_mib: Opti
 /// El aviso, con el tope de `vram_maxima_mib` que se aplicó.
 pub(crate) fn aviso_con_tope(aviso: &str, tope_mib: u64) -> String {
     format!("{aviso} (con el tope de {tope_mib} MiB de vram_maxima_mib)")
+}
+
+/// `vram_maxima_mib` pasa de lo que tiene la tarjeta.
+pub(crate) fn tope_de_vram_recortado(tope_mib: u64, tarjeta_mib: u64) -> String {
+    format!(
+        "vram_maxima_mib = {tope_mib} pasa de los {tarjeta_mib} MiB que tiene la tarjeta: se usa \
+         la tarjeta entera."
+    )
+}
+
+/// `ram_maxima_mib` pasa de la RAM total menos la reserva.
+pub(crate) fn tope_de_ram_recortado(tope_mib: u64, total_mib: u64, reserva_mib: u64) -> String {
+    format!(
+        "ram_maxima_mib = {tope_mib} pasa de lo que se puede dar al modelo: {total_mib} MiB de RAM \
+         menos los {reserva_mib} de reserva_ram_mib. Se usa como tope {} MiB.",
+        total_mib.saturating_sub(reserva_mib)
+    )
+}
+
+/// La RAM no se pudo medir, así que `ram_maxima_mib` se aplica sin comprobarlo.
+pub(crate) fn tope_de_ram_sin_medir(tope_mib: u64) -> String {
+    format!(
+        "No se ha podido medir la RAM de este equipo: el tope de {tope_mib} MiB de ram_maxima_mib \
+         se aplica tal cual, sin comprobar que la haya."
+    )
+}
+
+/// Lo que va a la RAM pasa del tope: el modelo no se carga.
+pub(crate) fn no_cabe_en_el_tope_de_ram(necesita_mib: u64, tope_mib: u64) -> String {
+    format!(
+        "este modelo necesita {necesita_mib} MiB de RAM con este reparto y el tope de \
+         ram_maxima_mib es {tope_mib}: no se carga. Sube el tope, o elige un modelo que quepa en \
+         la tarjeta."
+    )
+}
+
+/// Sin tope de RAM, lo que va a la RAM pasa de la disponible ahora: se carga, pero se avisa.
+pub(crate) fn no_cabe_en_la_ram_disponible(necesita_mib: u64, disponible_mib: u64) -> String {
+    format!(
+        "Este modelo deja {necesita_mib} MiB en la RAM y ahora hay {disponible_mib} MiB \
+         disponibles: el equipo puede tirar del disco y volverse muy lento. Cierra programas o pon \
+         un tope con ram_maxima_mib."
+    )
+}
+
+/// Por qué no se sabe si un modelo cabe en el tope de RAM.
+pub(crate) const RAM_SIN_CALCULAR: &str =
+    "no se ha podido calcular cuánto del modelo iría a la RAM";
+
+/// La parte del aviso del encaje que dice cuánto va a la RAM.
+pub(crate) fn aviso_con_la_ram(aviso: &str, en_ram_mib: u64) -> String {
+    format!("{aviso}; en la RAM, {en_ram_mib} MiB")
 }
 
 /// El aviso, con un tope de `vram_maxima_mib` que no se pudo aplicar por no medir la tarjeta.
@@ -284,6 +346,32 @@ pub(crate) fn argumentos_ininterpretables(nombre: &str, truncado: &str) -> Strin
 /// El cuerpo de la respuesta del motor no se deja leer como JSON.
 pub(crate) fn respuesta_ilegible(causa: &dyn std::fmt::Display) -> String {
     format!("respuesta ilegible: {causa}")
+}
+
+/// El motor cerró la respuesta en streaming sin decir por qué terminaba.
+pub(crate) fn flujo_sin_terminar() -> String {
+    "el motor cerró la respuesta antes de terminarla".to_string()
+}
+
+/// El hilo que leía la respuesta se perdió sin avisar.
+pub(crate) fn lector_perdido() -> String {
+    "se perdió la lectura de la respuesta del motor".to_string()
+}
+
+/// Pasó `[motor] tiempo_lectura_segundos` sin que el motor mandara nada.
+pub(crate) fn silencio_del_motor(segundos: u64) -> String {
+    format!(
+        "el motor estuvo {segundos} s sin mandar nada («[motor] tiempo_lectura_segundos»); se \
+         cortó la petición"
+    )
+}
+
+/// La respuesta no terminó en `[motor] tiempo_total_respuesta_segundos`.
+pub(crate) fn respuesta_sin_terminar_a_tiempo(segundos: u64) -> String {
+    format!(
+        "la respuesta del motor no terminó en {segundos} s («[motor] \
+         tiempo_total_respuesta_segundos»); se cortó la petición"
+    )
 }
 
 /// No se pudo instalar el manejador de Ctrl+C que apaga el motor al salir.

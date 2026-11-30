@@ -9,6 +9,97 @@ use crate::plataforma::{EJEMPLO_DE_RUTA, NOMBRE_DEL_EJECUTABLE};
 /// marcadores.
 const DESEMPENO_VACIO: &str = "CIFRAS";
 
+/// La carpeta y el tope de preparar que se dan a la guía en las pruebas que no los examinan.
+const PREPARACION: &str = ".gestor/programator/preparacion";
+const TOPE_PREPARACION_MIB: u64 = 512;
+
+/// La ruta del latido que se da a la guía en las pruebas que no la examinan.
+const LATIDO: &str = ".gestor/programator/latido.json";
+
+/// P3: la guía de verdad da la ruta del latido que se le pasa, y no le queda ningún `<agente>`
+/// que el agente de pago tenga que adivinar.
+#[test]
+fn la_guia_da_la_ruta_real_del_latido() {
+    let canal = tempfile::tempdir().unwrap();
+    let comprobadores = crate::arnes::verificacion::Comprobadores::new();
+    let latido = crate::arnes::espacio::ruta_del_latido_en_la_guia("Ayudante", "estado.json");
+
+    publicar_guia(
+        canal.path(),
+        std::path::Path::new("plantillas/como-encargar-a-programator.md"),
+        "GUIA.md",
+        &DatosDeLaGuia {
+            contexto: 16384,
+            latido: &latido,
+            preparacion: PREPARACION,
+            tope_preparacion_mib: TOPE_PREPARACION_MIB,
+            desempeno: DESEMPENO_VACIO,
+            comprobadores: &comprobadores,
+        },
+    )
+    .unwrap();
+
+    let publicada = std::fs::read_to_string(canal.path().join("GUIA.md")).unwrap();
+    assert_eq!(
+        publicada.matches("`.gestor/ayudante/estado.json`").count(),
+        2,
+        "{publicada}"
+    );
+    assert!(!publicada.contains("<agente>"), "{publicada}");
+    assert_eq!(marcadores_sin_sustituir(&publicada), Vec::<&str>::new());
+}
+
+/// La guía de verdad dice la carpeta y el tope de preparar que manda la configuración, no los de
+/// fábrica escritos a mano.
+#[test]
+fn la_guia_da_la_carpeta_y_el_tope_de_preparar_en_vigor() {
+    let plantilla = std::fs::read_to_string("plantillas/como-encargar-a-programator.md").unwrap();
+    let comprobadores = crate::arnes::verificacion::Comprobadores::new();
+
+    let guia = componer_la_guia(
+        &plantilla,
+        &DatosDeLaGuia {
+            contexto: 16384,
+            latido: LATIDO,
+            preparacion: ".gestor/ayudante/preparacion",
+            tope_preparacion_mib: 256,
+            desempeno: DESEMPENO_VACIO,
+            comprobadores: &comprobadores,
+        },
+    );
+
+    assert!(
+        guia.contains("hasta 256 MiB) a `.gestor/ayudante/preparacion/`"),
+        "{guia}"
+    );
+    assert!(!guia.contains("512 MiB"), "{guia}");
+    assert!(!guia.contains(".gestor/programator/preparacion"), "{guia}");
+}
+
+/// Los `{palabra}` que quedan en un texto: un marcador de plantilla que nadie sustituyó.
+fn marcadores_sin_sustituir(texto: &str) -> Vec<&str> {
+    let mut quedan = Vec::new();
+    let mut resto = texto;
+    while let Some(inicio) = resto.find('{') {
+        resto = &resto[inicio..];
+        let Some(fin) = resto.find('}') else { break };
+        let dentro = &resto[1..fin];
+        if !dentro.is_empty() && dentro.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+            quedan.push(&resto[..=fin]);
+        }
+        resto = &resto[1..];
+    }
+    quedan
+}
+
+#[test]
+fn los_marcadores_sin_sustituir_se_encuentran() {
+    assert_eq!(
+        marcadores_sin_sustituir("a {latido} b {\"x\": 1} {} {otro_mas}"),
+        ["{latido}", "{otro_mas}"]
+    );
+}
+
 #[test]
 fn la_guia_para_el_equipo_se_actualiza_en_cada_arranque() {
     // Al revés que las normas: una guía vieja es peor que ninguna, porque dice qué sabe hacer
@@ -24,9 +115,14 @@ fn la_guia_para_el_equipo_se_actualiza_en_cada_arranque() {
         canal.path(),
         &plantilla,
         "GUIA.md",
-        16384,
-        DESEMPENO_VACIO,
-        &comprobadores,
+        &DatosDeLaGuia {
+            contexto: 16384,
+            latido: LATIDO,
+            preparacion: PREPARACION,
+            tope_preparacion_mib: TOPE_PREPARACION_MIB,
+            desempeno: DESEMPENO_VACIO,
+            comprobadores: &comprobadores,
+        },
     )
     .unwrap();
 
@@ -35,9 +131,14 @@ fn la_guia_para_el_equipo_se_actualiza_en_cada_arranque() {
         canal.path(),
         &plantilla,
         "GUIA.md",
-        16384,
-        DESEMPENO_VACIO,
-        &comprobadores,
+        &DatosDeLaGuia {
+            contexto: 16384,
+            latido: LATIDO,
+            preparacion: PREPARACION,
+            tope_preparacion_mib: TOPE_PREPARACION_MIB,
+            desempeno: DESEMPENO_VACIO,
+            comprobadores: &comprobadores,
+        },
     )
     .unwrap();
 
@@ -62,9 +163,14 @@ fn la_guia_publica_el_contexto_en_vigor_y_no_una_cifra_escrita_a_mano() {
         canal.path(),
         &plantilla,
         "GUIA.md",
-        32768,
-        DESEMPENO_VACIO,
-        &comprobadores,
+        &DatosDeLaGuia {
+            contexto: 32768,
+            latido: LATIDO,
+            preparacion: PREPARACION,
+            tope_preparacion_mib: TOPE_PREPARACION_MIB,
+            desempeno: DESEMPENO_VACIO,
+            comprobadores: &comprobadores,
+        },
     )
     .unwrap();
 
@@ -88,9 +194,14 @@ fn la_guia_compone_el_repertorio_el_desempeno_y_los_comprobadores() {
         canal.path(),
         &plantilla,
         "GUIA.md",
-        16384,
-        desempeno,
-        &comprobadores,
+        &DatosDeLaGuia {
+            contexto: 16384,
+            latido: LATIDO,
+            preparacion: PREPARACION,
+            tope_preparacion_mib: TOPE_PREPARACION_MIB,
+            desempeno,
+            comprobadores: &comprobadores,
+        },
     )
     .unwrap();
 
@@ -404,6 +515,32 @@ fn mensaje_fallo_arranque_explica_fallo_consecuencia_y_accion_segun_error() {
     assert!(texto_1.contains("Consecuencia:"));
     assert!(texto_1.contains("Qué hacer:"));
     assert!(texto_1.contains("programator.ejemplo.toml"));
+
+    // P6: cerrar la ventana sin elegir no es configuración inválida, ni manda a revisar la clave
+    // «ruta» como si estuviera mal: dice qué pasó y las tres salidas.
+    let sin_elegir = Error::SinCarpetaElegida(mensaje_sin_carpeta_elegida());
+    let texto_sin_elegir = mensaje_fallo_arranque(&sin_elegir);
+    assert!(
+        texto_sin_elegir
+            .contains("no pudo arrancar: se cerró la ventana sin elegir la carpeta de trabajo"),
+        "{texto_sin_elegir}"
+    );
+    assert!(
+        !texto_sin_elegir.contains("configuración inválida"),
+        "{texto_sin_elegir}"
+    );
+    assert!(
+        texto_sin_elegir.contains("elige la carpeta en la ventana"),
+        "{texto_sin_elegir}"
+    );
+    assert!(
+        texto_sin_elegir.contains("--ruta <DIRECTORIO>"),
+        "{texto_sin_elegir}"
+    );
+    assert!(
+        !texto_sin_elegir.contains("Revisa la clave"),
+        "{texto_sin_elegir}"
+    );
 
     // Caso 2: configuración con problema de carpeta
     let fallo_carpeta =

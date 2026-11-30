@@ -17,13 +17,34 @@ pub const CARPETA_DEL_CANAL: &str = "canal";
 /// mismo protocolo: es donde los demás agentes buscan lo que se les entrega.
 pub const CARPETA_DE_CANDIDATOS: &str = "candidatos";
 
+/// Dentro de los candidatos, donde van las propuestas de poda de un buzón ajeno.
+pub const CARPETA_DE_LA_PODA: &str = "poda";
+
 /// El fichero del canal con el estado del equipo, que no es el buzón de nadie. Lo fija el
 /// protocolo del canal.
 pub const FICHERO_DE_ESTADO: &str = "estado.md";
 
+/// La extensión de los buzones del canal. La fija el protocolo del canal: cada buzón es un
+/// fichero Markdown.
+pub const EXTENSION_DEL_BUZON: &str = ".md";
+
+/// El nombre del fichero del buzón de `identidad` en el canal: su nombre en minúsculas con
+/// [`EXTENSION_DEL_BUZON`], como `programator.md`. Es la única regla para componerlo: la usan el
+/// canal, para el buzón propio y los ajenos, y el banco, para el de quien encarga.
+pub fn nombre_del_buzon_de(identidad: &str) -> String {
+    format!("{}{EXTENSION_DEL_BUZON}", identidad.to_lowercase())
+}
+
 /// El nombre con que se publica en el canal la guía para los demás agentes. Es un contrato
 /// publicado: la nombran las instrucciones que se les dan a los modelos de pago.
 pub const NOMBRE_DE_LA_GUIA: &str = "COMO-ENCARGAR-A-PROGRAMATOR.md";
+
+/// La ruta de `nombre` dentro del espacio del agente `agente`, relativa a la carpeta de trabajo y
+/// con barras `/` en cualquier sistema: `.gestor/<agente en minúsculas>/<nombre>`. Es como la
+/// escriben la guía y la configuración; la ruta absoluta la da `arnes::espacio`.
+pub fn en_el_espacio_del_agente(agente: &str, nombre: &str) -> String {
+    format!("{CARPETA_DEL_GESTOR}/{}/{nombre}", agente.to_lowercase())
+}
 
 /// `<carpeta>/.gestor`.
 pub fn carpeta_del_gestor(carpeta: &Path) -> PathBuf {
@@ -44,6 +65,15 @@ pub fn ruta_legible_de_la_guia() -> String {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    /// El buzón va siempre en minúsculas, se escriba como se escriba la identidad: con
+    /// `buzon_que_encarga = "Banco"` el banco escribía antes `Banco.md`, y en Linux ese no es el
+    /// mismo fichero que `banco.md`.
+    #[test]
+    fn el_nombre_del_buzon_va_en_minusculas_con_su_extension() {
+        assert_eq!(nombre_del_buzon_de("Banco"), "banco.md");
+        assert_eq!(nombre_del_buzon_de("programator"), "programator.md");
+    }
 
     #[test]
     fn el_canal_esta_en_la_carpeta_de_siempre() {

@@ -6,7 +6,16 @@
 //! arnés hace no pueden divergir: la sección sale de `[verificacion.comprobadores]`, que es
 //! exactamente lo que se va a ejecutar sobre cada propuesta.
 
-use crate::arnes::verificacion::Comprobadores;
+use crate::arnes::verificacion::{Comprobadores, MARCADOR_FICHERO};
+
+/// Qué es el `{fichero}` de las órdenes: sin decirlo, quien lee la guía lo toma por un marcador
+/// que alguien olvidó sustituir (prueba de uso real de la 1.4.0).
+fn que_es_el_marcador_del_fichero() -> String {
+    format!(
+        "`{MARCADOR_FICHERO}` es la propuesta que se comprueba: el arnés pone ahí su ruta completa \
+         antes de ejecutar la orden."
+    )
+}
 
 /// Lo que la plantilla trae escrito y esta función sustituye.
 pub const MARCADOR_COMPROBADORES: &str = "{comprobadores}";
@@ -39,6 +48,14 @@ fn seccion(comprobadores: &Comprobadores) -> String {
         lineas.push(format!("- `.{extension}` → `{}`", orden.join(" ")));
     }
     lineas.push(String::new());
+    let lleva_el_marcador = comprobadores
+        .values()
+        .flatten()
+        .any(|argumento| argumento.contains(MARCADOR_FICHERO));
+    if lleva_el_marcador {
+        lineas.push(que_es_el_marcador_del_fichero());
+        lineas.push(String::new());
+    }
     lineas.push(
         "Una extensión que no esté en esa lista se entrega **sin comprobar**, y así se dirá en el \
          canal."
@@ -89,6 +106,19 @@ mod pruebas {
             compuesta.contains("`.py` → `python -m py_compile {fichero}`"),
             "{compuesta}"
         );
+    }
+
+    /// Q1: si alguna orden lleva `{fichero}`, la sección dice qué es; si ninguna lo lleva, no.
+    #[test]
+    fn se_explica_el_marcador_del_fichero_solo_si_alguna_orden_lo_lleva() {
+        let con = componer(
+            "{comprobadores}",
+            &comprobadores(&[("py", &["python", "{fichero}"]), ("rs", &["rustc"])]),
+        );
+        assert!(con.contains(&que_es_el_marcador_del_fichero()), "{con}");
+
+        let sin = componer("{comprobadores}", &comprobadores(&[("rs", &["rustc"])]));
+        assert!(!sin.contains("es la propuesta que se comprueba"), "{sin}");
     }
 
     #[test]

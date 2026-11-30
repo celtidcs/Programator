@@ -7,7 +7,6 @@ use super::respuesta::responder;
 use super::ResumenPasada;
 use crate::arnes::registro_de_encargos::{EstadoDelEncargo, RegistroDeEncargos};
 use crate::protocolo::Encargo;
-use chrono::Local;
 
 /// Un encargo sin modelo con el que atenderlo: se responde en el acto con el motivo y cómo
 /// conseguir uno, y sale de la cola. Si la respuesta no se publica, queda pendiente.
@@ -101,7 +100,7 @@ pub(super) fn dejar_pendiente(
 
 /// La fecha de ahora, como la marca de tiempo del canal: la de las fichas del registro.
 pub(super) fn fecha_de_ahora() -> String {
-    Local::now()
-        .format(crate::protocolo::canal::FORMATO_DE_LA_MARCA_DE_TIEMPO)
+    crate::calendario::ahora_local()
+        .strftime(crate::protocolo::canal::FORMATO_DE_LA_MARCA_DE_TIEMPO)
         .to_string()
 }

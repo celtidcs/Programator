@@ -641,6 +641,58 @@ fn escribir_propuesta_solo_puede_escribir_bajo_candidatos() {
     );
 }
 
+/// El destino se decide sin escribir nada: un nombre libre queda tal cual bajo la carpeta de
+/// candidatos, y el fichero todavía no existe.
+#[test]
+fn el_destino_de_una_propuesta_se_decide_sin_escribir_nada() {
+    let (carpeta, r) = repertorio_de_prueba();
+
+    let destino = r.destino_de_la_propuesta("src/nuevo.rs").unwrap();
+
+    let candidatos = carpeta.path().join(".gestor/candidatos/programator");
+    assert!(destino.fichero.ends_with("src/nuevo.rs"), "{destino:?}");
+    assert!(destino.fichero.starts_with(&destino.carpeta), "{destino:?}");
+    assert!(
+        destino.carpeta.ends_with(".gestor/candidatos/programator"),
+        "{destino:?}"
+    );
+    assert!(!destino.fichero.exists());
+    assert!(!candidatos.exists(), "decidir no crea ninguna carpeta");
+}
+
+/// Un nombre ocupado da el siguiente libre, sin tocar la entrega anterior.
+#[test]
+fn el_destino_de_un_nombre_ocupado_es_el_siguiente_libre() {
+    let (carpeta, r) = repertorio_de_prueba();
+    let candidatos = carpeta.path().join(".gestor/candidatos/programator");
+    std::fs::create_dir_all(&candidatos).unwrap();
+    std::fs::write(candidatos.join("calculo.rs"), "// la buena\n").unwrap();
+
+    let destino = r.destino_de_la_propuesta("calculo.rs").unwrap();
+
+    assert!(destino.fichero.ends_with("calculo-002.rs"), "{destino:?}");
+    assert_eq!(
+        std::fs::read_to_string(candidatos.join("calculo.rs")).unwrap(),
+        "// la buena\n"
+    );
+}
+
+/// La carpeta reservada del archivo y lo que sale del ámbito se deniegan al decidir, con su
+/// motivo, antes de escribir nada.
+#[test]
+fn el_destino_deniega_el_archivo_y_lo_que_sale_del_ambito() {
+    let (carpeta, r) = repertorio_de_prueba();
+
+    for nombre in ["archivo/viejo.rs", "Archivo\\viejo.rs", "../../src/main.rs"] {
+        let decision = r.destino_de_la_propuesta(nombre);
+        assert!(
+            matches!(decision, Err(Decision::Denegada(_))),
+            "«{nombre}»: {decision:?}"
+        );
+    }
+    assert!(!carpeta.path().join(".gestor/candidatos").exists());
+}
+
 /// Con las variantes 002 a 098 ocupadas y la 099 como enlace roto hacia fuera, si
 /// `siguiente_libre` devolviera la 099, la escritura saldría del proyecto.
 #[cfg(unix)]
@@ -959,7 +1011,7 @@ fn reservar_escribe_la_linea_del_canal_con_la_hora_del_sistema() {
         .expect("empieza por el agente y una coma");
     let (cuando, tras_la_hora) = resto.split_at("AAAA-MM-DD HH:MM".len());
     assert!(
-        chrono::NaiveDateTime::parse_from_str(cuando, "%Y-%m-%d %H:%M").is_ok(),
+        crate::calendario::leer(cuando, "%Y-%m-%d %H:%M").is_ok(),
         "la hora va como AAAA-MM-DD HH:MM: {linea}"
     );
     assert_eq!(tras_la_hora, ": src/main.rs — voy a tocarlo");

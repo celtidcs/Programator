@@ -36,6 +36,8 @@ pub enum Desenlace {
     Fallo(Option<i32>),
     /// Seguía en marcha al llegar al tiempo máximo.
     Agotada,
+    /// La vigilancia la cortó antes de que terminara; el motivo.
+    Cortada(String),
     /// No se pudo lanzar o esperar; el motivo.
     NoSeLanzo(String),
 }
@@ -197,6 +199,7 @@ fn lanzar(
             (desenlace, juntas)
         }
         DesenlaceDeOrden::Agotada => (Desenlace::Agotada, String::new()),
+        DesenlaceDeOrden::Cortada(motivo) => (Desenlace::Cortada(motivo), String::new()),
         DesenlaceDeOrden::NoSeLanzo(motivo)
         | DesenlaceDeOrden::NoSePudoEsperar(motivo)
         | DesenlaceDeOrden::SalidaIlegible(motivo) => (Desenlace::NoSeLanzo(motivo), String::new()),

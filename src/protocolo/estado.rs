@@ -106,47 +106,62 @@ fn dice_que_no_hay_ninguna(linea: &str) -> bool {
     recortada == SIN_RESERVAS || recortada == SIN_RESERVAS_ANTIGUO
 }
 
-/// Las líneas de la sección: tras el título, las de lista y sus continuaciones sangradas, hasta
-/// un encabezado o una línea que no es de lista. El «ninguna» no cuenta como reserva.
+/// Las líneas de la sección, hasta el siguiente encabezado: las de lista y sus continuaciones
+/// sangradas. Una nota en prosa no es reserva ni corta la sección: el gestor de agentes pone la
+/// nota de formato antes del «Ninguna.». El «ninguna» no cuenta como reserva.
 pub fn lineas_de_la_seccion(estado: &str) -> Vec<&str> {
     let mut lineas = estado.lines().skip_while(|l| !es_titulo_de_la_seccion(l));
     if lineas.next().is_none() {
         return Vec::new();
     }
-    lineas
-        .take_while(|l| {
-            let recortada = l.trim_start();
-            recortada.is_empty()
-                || dice_que_no_hay_ninguna(l)
-                || recortada.starts_with("- ")
-                || recortada.starts_with("* ")
-                || (l.starts_with(char::is_whitespace) && !recortada.starts_with('#'))
-        })
-        .filter(|l| !l.trim().is_empty() && !dice_que_no_hay_ninguna(l))
-        .collect()
+    let mut reservas = Vec::new();
+    let mut tras_una_de_lista = false;
+    for linea in lineas {
+        let recortada = linea.trim_start();
+        if recortada.starts_with('#') {
+            break;
+        }
+        if recortada.is_empty() {
+            continue;
+        }
+        let de_lista = !dice_que_no_hay_ninguna(linea)
+            && (recortada.starts_with("- ") || recortada.starts_with("* "));
+        let continuacion = tras_una_de_lista && linea.starts_with(char::is_whitespace);
+        if de_lista || continuacion {
+            reservas.push(linea);
+        }
+        tras_una_de_lista = de_lista || continuacion;
+    }
+    reservas
 }
 
-/// Añade `linea` al principio de la sección, quitando el «ninguna» de la sección si estaba (solo
-/// de esa: el de «Mutaciones vivas» se queda). Si no hay sección, la crea al final.
+/// Añade `linea` a la sección: en el sitio del «ninguna» si lo había, quitando los demás de la
+/// sección (solo de esa: el de «Mutaciones vivas» se queda), y si no, al principio. Así, al
+/// quitarla, el «ninguna» vuelve a su sitio. Si no hay sección, la crea al final.
 pub fn con_la_linea(estado: &str, linea: &str) -> String {
     let mut lineas: Vec<String> = estado.lines().map(str::to_string).collect();
     match lineas.iter().position(|l| es_titulo_de_la_seccion(l)) {
         Some(titulo) => {
             let fin = fin_de_la_seccion(&lineas, titulo);
-            let mut quitadas = 0;
-            for indice in (titulo + 1..fin).rev() {
-                if dice_que_no_hay_ninguna(&lineas[indice]) {
-                    lineas.remove(indice);
-                    quitadas += 1;
+            let ningunas: Vec<usize> = (titulo + 1..fin)
+                .filter(|&indice| dice_que_no_hay_ninguna(&lineas[indice]))
+                .collect();
+            match ningunas.split_first() {
+                Some((&primera, resto)) => {
+                    for &indice in resto.iter().rev() {
+                        lineas.remove(indice);
+                    }
+                    lineas[primera] = linea.to_string();
+                }
+                None => {
+                    let hueco = if lineas.get(titulo + 1).is_some_and(|l| l.trim().is_empty()) {
+                        titulo + 2
+                    } else {
+                        titulo + 1
+                    };
+                    lineas.insert(hueco.min(fin.max(titulo + 1)), linea.to_string());
                 }
             }
-            let fin = fin - quitadas;
-            let hueco = if lineas.get(titulo + 1).is_some_and(|l| l.trim().is_empty()) {
-                titulo + 2
-            } else {
-                titulo + 1
-            };
-            lineas.insert(hueco.min(fin.max(titulo + 1)), linea.to_string());
         }
         None => {
             lineas.push(String::new());
@@ -179,8 +194,10 @@ fn fin_de_la_seccion(lineas: &[String], titulo: usize) -> usize {
         .map_or(lineas.len(), |(indice, _)| indice)
 }
 
-/// Quita exactamente `linea`; si la sección se queda vacía, vuelve a poner el «ninguna».
+/// Quita exactamente `linea`; si la sección se queda vacía, vuelve a poner el «ninguna» donde
+/// estaba la línea quitada.
 pub fn sin_la_linea(estado: &str, linea: &str) -> String {
+    let sitio = estado.lines().position(|l| l.trim() == linea.trim());
     let mut lineas: Vec<String> = estado
         .lines()
         .filter(|l| l.trim() != linea.trim())
@@ -193,12 +210,17 @@ pub fn sin_la_linea(estado: &str, linea: &str) -> String {
             let ya_lo_dice = lineas[titulo + 1..fin]
                 .iter()
                 .any(|l| dice_que_no_hay_ninguna(l));
+            let en_la_seccion = sitio.filter(|&indice| indice > titulo && indice <= fin);
             if !ya_lo_dice {
-                if lineas.get(titulo + 1).is_some_and(|l| l.trim().is_empty()) {
-                    lineas.insert(titulo + 2, SIN_RESERVAS.to_string());
-                } else {
-                    lineas.insert(titulo + 1, String::new());
-                    lineas.insert(titulo + 2, SIN_RESERVAS.to_string());
+                match en_la_seccion {
+                    Some(indice) => lineas.insert(indice, SIN_RESERVAS.to_string()),
+                    None if lineas.get(titulo + 1).is_some_and(|l| l.trim().is_empty()) => {
+                        lineas.insert(titulo + 2, SIN_RESERVAS.to_string());
+                    }
+                    None => {
+                        lineas.insert(titulo + 1, String::new());
+                        lineas.insert(titulo + 2, SIN_RESERVAS.to_string());
+                    }
                 }
             }
         }
@@ -477,6 +499,83 @@ mod pruebas {
         assert_eq!(
             lineas_de_la_seccion(&texto),
             ["- yo, 2026-11-13 15:40: a — b"]
+        );
+    }
+
+    /// La sección como la escribe hoy el gestor de agentes: la nota de formato va antes del
+    /// «Ninguna.».
+    const PLANTILLA_CON_NOTA: &str = "# Estado\n\n## Reservas activas\n\n\
+        Formato, una línea por reserva: `- <Agente>, <fecha hora>: <ruta> — <motivo>`.\n\n\
+        Ninguna.\n\n## Mutaciones vivas\n\nNinguna.\n";
+
+    /// En la prueba de uso real de la 1.4.0, anotar y quitar una reserva dejaba «Ninguna.»
+    /// delante de la nota de formato. La reserva ocupa el sitio del «Ninguna.» y, al quitarla,
+    /// el fichero vuelve a ser el de antes, byte a byte.
+    #[test]
+    fn anotar_y_quitar_deja_la_plantilla_con_nota_como_estaba() {
+        for fin_de_linea in ["\n", "\r\n"] {
+            let original = PLANTILLA_CON_NOTA.replace('\n', fin_de_linea);
+            let carpeta = tempfile::tempdir().unwrap();
+            let ruta = carpeta.path().join("estado.md");
+            std::fs::write(&ruta, &original).unwrap();
+
+            let linea = anotar_reserva(&ruta, &reserva("x.md", "motivo")).unwrap();
+            let anotado = std::fs::read_to_string(&ruta).unwrap();
+            assert_eq!(anotado, original.replacen(SIN_RESERVAS, &linea, 1));
+            assert_eq!(lineas_de_la_seccion(&anotado), [linea.as_str()]);
+
+            retirar_reserva(&ruta, &linea).unwrap();
+            assert_eq!(std::fs::read_to_string(&ruta).unwrap(), original);
+        }
+    }
+
+    /// El «Ninguna.» también vuelve a su sitio cuando es la última línea de la sección: al final
+    /// del fichero o pegado al siguiente encabezado.
+    #[test]
+    fn anotar_y_quitar_con_el_ninguna_al_final_de_la_seccion() {
+        let secciones = [
+            "# Estado\n\n## Reservas activas\n\n_Nota._\n\nNinguna.\n",
+            "# Estado\n\n## Reservas activas\n\n_Nota._\n\nNinguna.\n## Mutaciones vivas\n",
+        ];
+        for seccion in secciones {
+            for fin_de_linea in ["\n", "\r\n"] {
+                let original = seccion.replace('\n', fin_de_linea);
+                let carpeta = tempfile::tempdir().unwrap();
+                let ruta = carpeta.path().join("estado.md");
+                std::fs::write(&ruta, &original).unwrap();
+
+                let linea = anotar_reserva(&ruta, &reserva("x.md", "motivo")).unwrap();
+                retirar_reserva(&ruta, &linea).unwrap();
+
+                assert_eq!(std::fs::read_to_string(&ruta).unwrap(), original);
+            }
+        }
+    }
+
+    /// Si la sección dice dos veces que no hay reservas, al anotar solo queda la reserva.
+    #[test]
+    fn anotar_quita_todos_los_ninguna_de_la_seccion() {
+        let texto = con_la_linea(
+            "## Reservas activas\n\nNinguna.\n- *(ninguna)*\n",
+            "- yo, 2026-11-13 15:40: a — b",
+        );
+
+        assert_eq!(
+            texto,
+            "## Reservas activas\n\n- yo, 2026-11-13 15:40: a — b\n"
+        );
+    }
+
+    /// Una reserva detrás de una nota en prosa sigue siendo de la sección; una línea sangrada solo
+    /// es continuación detrás de una de lista.
+    #[test]
+    fn las_reservas_detras_de_una_nota_cuentan() {
+        let texto = "## Reservas activas\n\n_Nota._\n\n- a, 2026-11-13 15:40: x — y\n  sigue\n\
+            Otra nota.\n  no es continuación\n\n## Otra\n\n- no es reserva\n";
+
+        assert_eq!(
+            lineas_de_la_seccion(texto),
+            ["- a, 2026-11-13 15:40: x — y", "  sigue"]
         );
     }
 

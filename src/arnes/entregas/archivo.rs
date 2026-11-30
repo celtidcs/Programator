@@ -8,8 +8,8 @@
 
 use super::{EntradaDeEntrega, EstadoDeLaPropuesta, RegistroDeEntregas, LO_DIO_PROGRAMATOR};
 use crate::arnes::herramientas::{con_variante, CARPETA_DEL_ARCHIVO, PRIMERA_VARIANTE};
+use crate::calendario::FechaHora;
 use crate::error::Resultado;
-use chrono::NaiveDateTime;
 use std::path::{Path, PathBuf};
 
 /// El formato de la fecha de las entradas: el del latido.
@@ -23,8 +23,8 @@ const MAX_VARIANTES_EN_EL_ARCHIVO: u32 = 999;
 
 /// Pasa a `sin_confirmar` lo que sigue en `propuesta` pasados `dias` desde que se escribió.
 /// Devuelve si cambió algo. Puro.
-pub fn caducar(registro: &mut RegistroDeEntregas, ahora: NaiveDateTime, dias: u64) -> bool {
-    let plazo = chrono::Duration::days(i64::try_from(dias).unwrap_or(i64::MAX / 86_400));
+pub fn caducar(registro: &mut RegistroDeEntregas, ahora: FechaHora, dias: u64) -> bool {
+    let plazo = crate::calendario::dias(i64::try_from(dias).unwrap_or(i64::MAX));
     let mut cambio = false;
     for entrada in registro
         .entregas
@@ -34,7 +34,7 @@ pub fn caducar(registro: &mut RegistroDeEntregas, ahora: NaiveDateTime, dias: u6
         let Some(escrita) = fecha_de(entrada) else {
             continue;
         };
-        if ahora.signed_duration_since(escrita) >= plazo {
+        if ahora.duration_since(escrita) >= plazo {
             entrada.estado = EstadoDeLaPropuesta::SinConfirmar;
             entrada.estado_lo_dio = LO_DIO_PROGRAMATOR.to_string();
             cambio = true;
@@ -51,7 +51,7 @@ pub fn por_archivar(entrada: &EntradaDeEntrega) -> bool {
 /// Dónde va en el archivo, relativo a la carpeta de candidatos: `archivo/AAAA-MM/<propuesta>`.
 pub fn destino_en_el_archivo(entrada: &EntradaDeEntrega) -> String {
     let mes = fecha_de(entrada)
-        .map(|fecha| fecha.format(FORMATO_DEL_MES).to_string())
+        .map(|fecha| fecha.strftime(FORMATO_DEL_MES).to_string())
         .unwrap_or_else(|| MES_DESCONOCIDO.to_string());
     format!("{CARPETA_DEL_ARCHIVO}/{mes}/{}", entrada.propuesta)
 }
@@ -102,8 +102,8 @@ fn relativa(base: &Path, ruta: &Path) -> String {
         .unwrap_or_else(|_| ruta.display().to_string())
 }
 
-fn fecha_de(entrada: &EntradaDeEntrega) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(&entrada.fecha, FORMATO_DE_LA_FECHA).ok()
+fn fecha_de(entrada: &EntradaDeEntrega) -> Option<FechaHora> {
+    crate::calendario::leer(&entrada.fecha, FORMATO_DE_LA_FECHA).ok()
 }
 
 #[cfg(test)]
@@ -130,8 +130,8 @@ mod pruebas {
         }
     }
 
-    fn hora(texto: &str) -> NaiveDateTime {
-        NaiveDateTime::parse_from_str(texto, FORMATO_DE_LA_FECHA).unwrap()
+    fn hora(texto: &str) -> FechaHora {
+        crate::calendario::leer(texto, FORMATO_DE_LA_FECHA).unwrap()
     }
 
     #[test]
@@ -170,6 +170,27 @@ mod pruebas {
                 EstadoDeLaPropuesta::Propuesta,
             ]
         );
+    }
+
+    /// El borde del plazo: con exactamente `dias` días ya han pasado («pasados treinta días», en el
+    /// Manual) y caduca; un segundo antes, todavía no.
+    #[test]
+    fn caduca_justo_al_cumplir_el_plazo_y_no_un_segundo_antes() {
+        let mut justo = RegistroDeEntregas {
+            entregas: vec![entrada(
+                "a.rs",
+                "2026-10-26 10:00:00",
+                EstadoDeLaPropuesta::Propuesta,
+            )],
+            ..RegistroDeEntregas::default()
+        };
+        let mut casi = justo.clone();
+
+        assert!(caducar(&mut justo, hora("2026-11-25 10:00:00"), 30));
+        assert!(!caducar(&mut casi, hora("2026-11-25 09:59:59"), 30));
+
+        assert_eq!(justo.entregas[0].estado, EstadoDeLaPropuesta::SinConfirmar);
+        assert_eq!(casi.entregas[0].estado, EstadoDeLaPropuesta::Propuesta);
     }
 
     /// E5: lo resuelto sale del primer nivel al archivo de su mes, con sus subcarpetas, y lo que

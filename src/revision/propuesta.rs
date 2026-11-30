@@ -413,6 +413,21 @@ fn para_retirar_a(modelo: &EntradaDeModelo, ganadores: &[Ganador]) -> Option<Par
         })
 }
 
+/// El modelo que la revisión dejaría por defecto en esta tarjeta: el que está en uso si gana algo
+/// y, si no, o si no hay ninguno en uso, el que lo sustituiría al cerrarla (`cerrar.rs`). Ninguno
+/// si nadie gana nada.
+pub fn el_que_quedaria_por_defecto(entrada: &Entrada) -> Option<String> {
+    let propuesta = proponer(entrada);
+    match propuesta
+        .se_quedan
+        .iter()
+        .find(|q| q.en_uso && !q.gana.is_empty())
+    {
+        Some(en_uso) => Some(en_uso.nombre.clone()),
+        None => sustituto(&propuesta.se_quedan),
+    }
+}
+
 /// El que más categorías gana, de los que se quedan; si empatan, el primero en el registro.
 pub(crate) fn sustituto(se_quedan: &[SeQueda]) -> Option<String> {
     se_quedan
@@ -766,6 +781,44 @@ mod pruebas {
                 sustituto: Some("mejor".into()),
             })
         );
+    }
+
+    /// Lo que la tabla marca como «el que elegiría», con la carpeta montada como en `proponer_con`.
+    fn quedaria(modelos: Vec<EntradaDeModelo>, en_uso: Option<&str>) -> Option<String> {
+        let en_modelos: Vec<(String, u64)> = modelos
+            .iter()
+            .map(|m| (format!("{}.gguf", m.nombre), TAMANO_DEL_MONTAJE))
+            .collect();
+        el_que_quedaria_por_defecto(&Entrada {
+            registro: &Registro { modelo: modelos },
+            tarjeta: TARJETA,
+            en_modelos: &en_modelos,
+            modelo_en_uso: en_uso,
+        })
+    }
+
+    #[test]
+    fn t7_el_modelo_en_uso_que_gana_algo_se_queda_por_defecto() {
+        let en_uso = con_nota_en(modelo("en-uso", 3.0), FilaDeDesempeno::Formas, 5.0);
+        let modelos = vec![modelo("mejor", 4.0), en_uso];
+        assert_eq!(quedaria(modelos, Some("en-uso")).as_deref(), Some("en-uso"));
+    }
+
+    #[test]
+    fn t7_el_que_no_gana_nada_lo_sustituye_el_que_mas_gana() {
+        let modelos = vec![modelo("en-uso", 1.0), modelo("mejor", 4.0)];
+        assert_eq!(quedaria(modelos, Some("en-uso")).as_deref(), Some("mejor"));
+    }
+
+    #[test]
+    fn t7_sin_modelo_en_uso_queda_el_que_mas_gana() {
+        let modelos = vec![modelo("peor", 1.0), modelo("mejor", 4.0)];
+        assert_eq!(quedaria(modelos, None).as_deref(), Some("mejor"));
+    }
+
+    #[test]
+    fn t7_sin_nada_medido_no_queda_ninguno() {
+        assert_eq!(quedaria(Vec::new(), Some("en-uso")), None);
     }
 
     #[test]

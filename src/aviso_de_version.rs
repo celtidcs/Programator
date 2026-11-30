@@ -288,6 +288,21 @@ mod pruebas {
         assert!(registrado.is_empty());
     }
 
+    /// N10, recomendada desde la 0.3.0: la consulta real se presenta con el nombre y la versión
+    /// de Programator (`para_programa`), sin red. Si cae en `ConsultaHttps::nueva`, da rojo.
+    #[test]
+    fn la_consulta_real_se_presenta_como_programator() {
+        let origen = OrigenDeLasVersiones::desde_ajustes(&de_fabrica().ajustes_de_version).unwrap();
+        let programa =
+            ProgramaQueConsulta::nuevo(NOMBRE_DEL_PROGRAMA, env!("CARGO_PKG_VERSION")).unwrap();
+        assert_eq!(
+            consulta_real(&origen).cabecera_de_usuario(),
+            Some(aviso_version_github::cabecera_de_usuario_para(Some(
+                &programa
+            )))
+        );
+    }
+
     /// Las constantes son válidas para la biblioteca y `[actualizaciones]` llega entero.
     #[test]
     fn las_constantes_y_la_configuracion_llegan_a_la_biblioteca() {

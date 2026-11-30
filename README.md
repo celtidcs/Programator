@@ -54,12 +54,14 @@ La memoria de la tarjeta se decide con tres opciones de la configuración. Con c
 
 Desde la 1.1.0, el registro recuerda de qué repositorio de Hugging Face salió cada modelo. Si falta en la carpeta de modelos uno que sigue siendo el mejor en algo, Programator lo avisa al arrancar, y la revisión de modelos lo vuelve a bajar, comprobando que es el mismo fichero que se midió. Los que faltan y ya no ganan nada salen del registro.
 
+Desde la 1.4.0, programator.exe --modelos escribe una tabla con los modelos de Hugging Face que podrías usar en tu equipo: los de unas organizaciones conocidas que admiten herramientas, si caben enteros en tu tarjeta o con parte en la RAM, su licencia, con un aviso si tiene condiciones, y lo que el banco midió de cada uno en tu tarjeta. Marca el que elegiría, y cualquier agente puede pedirla por el canal con modelos:. Programator la recuerda cada mes, y la revisión de modelos saca sus candidatos de ella.
+
 
 Cómo se ve
 
 Programator no tiene ventanas: es una terminal que cuenta lo que está haciendo. En la carpeta recursos/capturas de este repositorio hay dos capturas de una sesión de trabajo de verdad, hechas con la versión 0.10.0. Lo único que se ha tocado en ellas es el nombre de usuario, tapado en la barra de título y en una ruta del registro del motor; todo lo demás es lo que salió.
 
-La primera, arranque-y-carga-del-motor.png, enseña el arranque. Arriba del todo está el informe de arranque, que es lo que escribe antes de hacer nada. Desde la 1.1.0 va en este orden: qué tarjeta gráfica ha encontrado con cuánta memoria libre, qué motor y qué modelo tiene configurados, cuántas capas del modelo caben en la tarjeta y, al final, qué carpeta de trabajo va a usar y de dónde ha salido esa decisión; en la captura, que es de una versión anterior, la carpeta sale la primera. La línea de las capas es la que evita la mitad de los disgustos: si dice que caben 35 de 40, ya sabes antes de empezar que cinco van a ir por el procesador y que el ciclo será más lento. Debajo del informe va la lista Modelos disponibles, que tampoco sale en la captura: cada modelo de la carpeta de modelos, si cabe entero o en parte en la tarjeta, o si no cabe, y qué clases de encargo atendería según el banco. Después, si hay una versión nueva en GitHub, lo dice. Desde la 1.1.0 cada uno de estos bloques va separado del siguiente por una línea en blanco, y no todo seguido como en la captura.
+La primera, arranque-y-carga-del-motor.png, enseña el arranque. Arriba del todo está el informe de arranque, que es lo que escribe antes de hacer nada. Desde la 1.4.0 va en este orden: qué tarjeta gráfica ha encontrado con cuánta memoria libre, cuánta RAM tiene el equipo y cuánta puede usar el modelo, qué motor y qué modelo tiene configurados, cuántas capas del modelo caben en la tarjeta y, al final, qué carpeta de trabajo va a usar y de dónde ha salido esa decisión; en la captura, que es de una versión anterior, la carpeta sale la primera. La línea de las capas es la que evita la mitad de los disgustos: si dice que caben 35 de 40, ya sabes antes de empezar que cinco van a ir por el procesador y que el ciclo será más lento. Debajo del informe va la lista Modelos disponibles, que tampoco sale en la captura: cada modelo de la carpeta de modelos, si cabe entero o en parte en la tarjeta, o si no cabe, y qué clases de encargo atendería según el banco. Después, si hay una versión nueva en GitHub, lo dice. Desde la 1.1.0 cada uno de estos bloques va separado del siguiente por una línea en blanco, y no todo seguido como en la captura.
 
 Después avisa de que ha publicado la guía para el resto del equipo en el canal y de cada cuánto va a mirar si hay encargos nuevos. Si falta en la carpeta de modelos alguno de los que el registro tiene por útiles, también lo avisa ahí. El motor no arranca al abrir Programator, sino cuando llega el primer encargo: a partir de ahí lo que se ve es el motor cargando el modelo, con su propio registro intercalado. Fíjate en la línea que dice que el motor todavía está cargando y que se reintentará en el ciclo siguiente: el arnés no se queda colgado esperando ni da el encargo por perdido.
 
@@ -91,7 +93,7 @@ La tarjeta gráfica es una NVIDIA GeForce RTX 4070 Ti SUPER con 16 GiB de memori
 
 Con esa configuración y el margen de seguridad de 1 GiB que se usaba entonces, Programator colocaba 39 de las 40 capas del modelo en la tarjeta, lo que daba unos 18,4 tokens por segundo (medido el 22/09/2026). Desde el 12/11/2026 Programator mide la memoria de toda la tarjeta, que antes salía exagerada en alrededor de 1 GiB, y el margen por defecto bajó a 512 MiB. Forzando las 40 capas la generación sube a 23,0 tokens por segundo, pero entonces el proceso ocupa 15.851 de los 16.376 MiB disponibles y el margen se vuelve muy estrecho. Por eso el valor por defecto deja siempre un margen.
 
-En cuanto a Linux, Programator nació en Windows y ahí es donde está probado contra hardware real. Desde la versión 0.10.0 también funciona en Linux: la suite entera se ha ejecutado dentro de un Linux de verdad, con formato verificado, clippy sin avisos y todas las pruebas en verde, y la integración continua lo repite en los dos sistemas en cada cambio. Lo que todavía no ha hecho nadie es arrancarlo en un Linux con una tarjeta gráfica delante, así que la medición de la tarjeta y la carga del modelo están sin verificar ahí. Lo que puede fallar, y cómo sortearlo, está contado en el documento de defectos conocidos, docs/defectos-conocidos.md.
+En cuanto a Linux, Programator nació en Windows y ahí es donde está probado contra hardware real. Desde la versión 0.10.0 también funciona en Linux: la suite entera se ha ejecutado dentro de un Linux de verdad, con formato verificado, clippy sin avisos y todas las pruebas en verde, y la integración continua lo repite en los dos sistemas en cada cambio. Desde la 1.2.0 está probado también en un Linux con una tarjeta NVIDIA, con las mismas pruebas manuales que en Windows. Lo que puede fallar, y cómo sortearlo, está contado en el documento de defectos conocidos, docs/defectos-conocidos.md.
 
 Nada de esto significa que la aplicación solo funcione ahí. Programator mide la tarjeta que encuentre, pesa el modelo que le indiques y calcula cuántas capas caben, así que se adapta a otro equipo sin que tengas que tocar nada. Lo que sí cambia con el hardware es el rendimiento, y si tu tarjeta tiene menos memoria es posible que tengas que usar un modelo más pequeño. Las cifras de esta sección son un punto de referencia de un equipo concreto, no una promesa sobre el tuyo.
 
@@ -103,20 +105,21 @@ La puesta en marcha detallada se explica en la guía del paquete portable, plant
 
 Compilación y verificación mecánica
 
-El proyecto se rige por un criterio de verificación estricto: ninguna entrega se acepta sin la superación limpia e independiente de tres comprobaciones mecánicas, que son estas tres órdenes:
+El proyecto se rige por un criterio de verificación estricto: ninguna entrega se acepta sin la superación limpia e independiente de cuatro comprobaciones mecánicas, que son estas cuatro órdenes:
 
     cargo test
     cargo clippy --all-targets -- -D warnings
     cargo fmt --check
+    cargo audit
 
-Las tres deben ejecutarse sin fallos, sin advertencias y sin diferencias de formato.
+Las cuatro deben ejecutarse sin fallos, sin advertencias, sin diferencias de formato y sin vulnerabilidades en las dependencias.
 
 
 Estructura del código fuente
 
 El código fuente, en la carpeta src, se organiza en módulos con responsabilidades aisladas.
 
-El fichero src/main.rs es el punto de entrada del programa: inicia el bucle principal de sondeo y gestiona las paradas, y src/argumentos.rs interpreta la línea de órdenes. Los ficheros src/config.rs y la carpeta src/config cargan el archivo de configuración TOML, lo validan y dan los valores por defecto. El fichero src/carpeta.rs resuelve, valida y recuerda la carpeta de trabajo del proyecto.
+El fichero src/main.rs es el punto de entrada del programa y solo reparte la orden recibida, que src/argumentos.rs interpreta. Las órdenes que no arrancan el ciclo, como la ayuda, la versión, el banco y la revisión de modelos, están en src/ordenes_sin_ciclo, y el arranque del ciclo y el bucle que vigila el canal y gestiona las paradas, en src/ciclo_del_agente. El fichero src/calendario.rs es el único que trata con fechas y horas. Los ficheros src/config.rs y la carpeta src/config cargan el archivo de configuración TOML, lo validan y dan los valores por defecto. El fichero src/carpeta.rs resuelve, valida y recuerda la carpeta de trabajo del proyecto.
 
 La carpeta src/protocolo implementa el canal de comunicación basado en archivos: la lectura de los buzones, la emisión del latido, la gestión del estado y las propuestas de poda. La carpeta src/motor se ocupa de llama-server: controla el ciclo de vida del proceso de inferencia, evalúa la salud del servidor, lee el fichero GGUF del modelo y calcula cuántas capas caben en la tarjeta gráfica.
 
@@ -135,7 +138,7 @@ La carpeta docs contiene lo que hace falta saber para usar el programa y para se
 
 El Manual de uso explica qué es Programator, para qué sirve y cómo se pone en marcha, pensado para quien lo abre por primera vez. La guía Instalación paso a paso, en docs/instalacion-paso-a-paso.md, cuenta qué descarga el script de instalación, de dónde lo saca, cómo comprueba que es lo que debía ser, y qué hacer a mano si alguna de esas descargas falla o deja de estar disponible. La guía Como adaptar el banco de modelos explica cómo cambiar los lenguajes y los encargos del banco de pruebas.
 
-El documento de defectos conocidos, docs/defectos-conocidos.md, es de obligada consulta: detalla las limitaciones vigentes, las pruebas que requieren hardware real y los aspectos estructurales pospuestos. El de pruebas manuales, docs/pruebas-manuales.md, recoge los procedimientos de verificación sobre tarjeta gráfica y modelo real. Ninguna prueba automática enciende la tarjeta, así que esa es la única comprobación de la junta entre el arnés y el motor.
+El documento de defectos conocidos, docs/defectos-conocidos.md, es de obligada consulta: detalla los defectos abiertos, qué consecuencia tienen y cómo sortearlos. El de pruebas manuales, docs/pruebas-manuales.md, recoge los procedimientos de verificación sobre tarjeta gráfica y modelo real. Ninguna prueba automática enciende la tarjeta, así que esa es la única comprobación de la junta entre el arnés y el motor.
 
 
 Sobre Celtilander

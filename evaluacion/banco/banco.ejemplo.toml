@@ -38,7 +38,7 @@ buzon_que_encarga = "banco"
 # máquina. Son opcionales y van ENCENDIDAS POR DEFECTO, también si esta sección no está: el banco
 # ejecuta el código que escribió el modelo para ver si funciona.
 #
-# **El código del modelo se ejecuta aquí, sin que nadie lo haya revisado**, con el aislamiento de
+# El código del modelo se ejecuta aquí, sin que nadie lo haya revisado, con el aislamiento de
 # abajo, y hace falta tener instalados los lenguajes de los encargos. El banco lo recuerda al
 # arrancar. Para apagarlas basta con dos líneas:
 #
@@ -102,6 +102,8 @@ buzon_que_encarga = "banco"
 # #                         del modelo intenta conectarse fuera del equipo, ese paso falla.
 # #   "espacio_de_nombres"  Linux: corre sin red, con «envoltorio» delante de cada orden. Algunas
 # #                         distribuciones lo prohíben a los usuarios normales; el banco lo dice.
+# #                         Se vigila la tabla de conexiones del espacio: si el código del modelo
+# #                         intenta conectarse fuera del equipo, la orden se corta y ese paso falla.
 # # El [preparar] de las fichas, que descarga dependencias y no toca el código del modelo, va
 # # siempre con red: sin envoltorio y sin las variables de red de abajo.
 # #   "ninguno"             sin aislar: con todos los permisos de tu usuario. El banco avisa al
@@ -111,8 +113,10 @@ buzon_que_encarga = "banco"
 # # 64 y 8192.
 # procesos_maximos = 64
 # memoria_maxima_mib = 8192
-# # Con «integridad_baja», cada cuántos milisegundos se mira si algún proceso de la orden tiene
-# # una conexión abierta fuera del equipo. Una más breve puede no verse. Por defecto 50.
+# # Con «integridad_baja» y con «espacio_de_nombres», cada cuántos milisegundos se mira si la
+# # orden tiene una conexión abierta fuera del equipo. Una más breve puede no verse. Por defecto 50.
+# # En Windows solo se ven las conexiones TCP: las consultas de nombres las hace un servicio del
+# # sistema, no la orden, y no dejan rastro.
 # vigilar_red_cada_ms = 50
 # # Los programas que lanzan las herramientas por su cuenta y se conectan fuera, cuyas
 # # conexiones no cuentan como intento del código del modelo. Cada intento dice en el informe
@@ -122,7 +126,11 @@ buzon_que_encarga = "banco"
 # # Lo que se antepone a cada orden con «espacio_de_nombres». Por defecto, el unshare de
 # # util-linux, que además enciende «lo» antes de la orden: el espacio nace con ella apagada, y
 # # sin ella tampoco funciona 127.0.0.1, donde las pruebas que necesitan red levantan su servidor.
-# envoltorio = ["unshare", "--user", "--map-root-user", "--net", "--", "sh", "-c", 'ip link set lo up && exec "$@"', "envoltorio"]
+# # Y pone la ruta por defecto hacia «lo», para que un intento de conexión hacia fuera quede en la
+# # tabla y se vea, en vez de fallar sin rastro. Si pones otro envoltorio, que no haga «fork»
+# # (como «unshare --fork» o bwrap): la vigilancia mira el espacio del proceso que lanza
+# # Programator, y si la orden corre en un hijo suyo con otro espacio, no la ve.
+# envoltorio = ["unshare", "--user", "--map-root-user", "--net", "--", "sh", "-c", 'ip link set lo up && ip route add default dev lo && exec "$@"', "envoltorio"]
 #
 # # Las fichas llaman a los programas como se llaman en Linux. Si aquí tienen otro nombre, cada
 # # línea crea una función de bash con el nombre de la ficha. Por defecto, ninguna.

@@ -114,6 +114,9 @@ pub fn borrar_si_existe(carpeta: &Path) -> Resultado<()> {
     })
 }
 
+/// Crea `carpeta` con las que le falten por encima; si ya existe, no hace nada.
+///
+/// Errores: [`Error::Escritura`] con la ruta de `carpeta`.
 pub fn crear_carpeta(carpeta: &Path) -> Resultado<()> {
     std::fs::create_dir_all(carpeta).map_err(|causa| Error::Escritura {
         ruta: carpeta.to_path_buf(),
@@ -121,6 +124,9 @@ pub fn crear_carpeta(carpeta: &Path) -> Resultado<()> {
     })
 }
 
+/// Escribe `contenido` en `ruta`, entero, en lugar de lo que hubiera. No crea la carpeta.
+///
+/// Errores: [`Error::Escritura`] con la ruta.
 pub fn escribir(ruta: &Path, contenido: &str) -> Resultado<()> {
     std::fs::write(ruta, contenido).map_err(|causa| Error::Escritura {
         ruta: ruta.to_path_buf(),
@@ -198,6 +204,9 @@ pub fn renombrar(origen: &Path, destino: &Path) -> Resultado<()> {
     })
 }
 
+/// El contenido entero de `ruta`, como texto UTF-8.
+///
+/// Errores: [`Error::Lectura`] con la ruta, también si no existe o no es UTF-8.
 pub fn leer(ruta: &Path) -> Resultado<String> {
     std::fs::read_to_string(ruta).map_err(|causa| Error::Lectura {
         ruta: ruta.to_path_buf(),

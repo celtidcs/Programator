@@ -4,8 +4,8 @@
 //! **Por qué existe.** Hasta la 1.1.0 un encargo no tenía identidad propia: se detectaba en el
 //! trozo nuevo de cada buzón, por desplazamiento en bytes, y la cola de pendientes lo reconocía
 //! por su buzón y su texto. Editar lo anterior del buzón o cambiar sus saltos de línea hacía
-//! reatender encargos ya atendidos, y lo añadido dentro de una sección ya leída se perdía
-//! (limitación 1 de `docs/defectos-conocidos.md`). Con el registro, es nuevo lo que no tiene ficha.
+//! reatender encargos ya atendidos, y lo añadido dentro de una sección ya leída se perdía. Con el
+//! registro, es nuevo lo que no tiene ficha.
 //!
 //! Aquí está lo que decide, sobre [`FichaDeEncargo`]; la lectura y el guardado van en [`disco`].
 
@@ -13,8 +13,8 @@ pub mod disco;
 pub mod migracion;
 
 use crate::arnes::prioridad::Prioridad;
+use crate::calendario::FechaHora;
 use crate::protocolo::encargo::{Encargo, Forma};
-use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -146,11 +146,11 @@ pub struct RegistroDeEncargos {
 
 /// Desde cuándo falta la ficha. Una marca que no se entiende cuenta como ninguna: se vuelve a
 /// anotar y el plazo empieza otra vez, que es lo prudente.
-fn desde_cuando(ficha: &FichaDeEncargo) -> Option<NaiveDateTime> {
+fn desde_cuando(ficha: &FichaDeEncargo) -> Option<FechaHora> {
     ficha
         .falta_desde
         .as_deref()
-        .and_then(|texto| NaiveDateTime::parse_from_str(texto, FORMATO_DE_FALTA_DESDE).ok())
+        .and_then(|texto| crate::calendario::leer(texto, FORMATO_DE_FALTA_DESDE).ok())
 }
 
 impl RegistroDeEncargos {
@@ -292,8 +292,8 @@ impl RegistroDeEncargos {
         &mut self,
         presentes: &BTreeMap<String, BTreeSet<String>>,
         existentes: &BTreeSet<String>,
-        ahora: NaiveDateTime,
-        plazo: chrono::Duration,
+        ahora: FechaHora,
+        plazo: crate::calendario::Lapso,
     ) -> Vec<String> {
         // `None`: no se miró, así que no hay nada nuevo que saber de ella.
         let falta = |ficha: &FichaDeEncargo| match presentes.get(&ficha.de) {
@@ -308,12 +308,12 @@ impl RegistroDeEncargos {
                     ficha.falta_desde = None;
                     self.cambiadas.insert(ficha.id.clone());
                 }
-                (Some(true) | None, Some(desde)) if ahora.signed_duration_since(desde) >= plazo => {
+                (Some(true) | None, Some(desde)) if ahora.duration_since(desde) >= plazo => {
                     quitados.push(ficha.id.clone());
                 }
                 (Some(false) | None, None) | (Some(true) | None, Some(_)) => {}
                 (Some(true), None) => {
-                    ficha.falta_desde = Some(ahora.format(FORMATO_DE_FALTA_DESDE).to_string());
+                    ficha.falta_desde = Some(ahora.strftime(FORMATO_DE_FALTA_DESDE).to_string());
                     self.cambiadas.insert(ficha.id.clone());
                 }
             }
@@ -417,9 +417,8 @@ mod pruebas {
         )]);
         let existentes = BTreeSet::from(["a.md".to_string(), "b.md".to_string()]);
 
-        let hora =
-            |texto: &str| NaiveDateTime::parse_from_str(texto, FORMATO_DE_FALTA_DESDE).unwrap();
-        let plazo = chrono::Duration::minutes(60);
+        let hora = |texto: &str| crate::calendario::leer(texto, FORMATO_DE_FALTA_DESDE).unwrap();
+        let plazo = crate::calendario::minutos(60);
 
         // La primera vez que faltan solo se anota desde cuándo.
         assert!(registro
@@ -450,9 +449,8 @@ mod pruebas {
         let existentes = BTreeSet::from([otro("a").de.clone()]);
         let vacio = BTreeMap::from([(otro("a").de.clone(), BTreeSet::new())]);
         let con_el = BTreeMap::from([(otro("a").de.clone(), BTreeSet::from([id.clone()]))]);
-        let hora =
-            |texto: &str| NaiveDateTime::parse_from_str(texto, FORMATO_DE_FALTA_DESDE).unwrap();
-        let plazo = chrono::Duration::minutes(60);
+        let hora = |texto: &str| crate::calendario::leer(texto, FORMATO_DE_FALTA_DESDE).unwrap();
+        let plazo = crate::calendario::minutos(60);
 
         registro.podar(&vacio, &existentes, hora("2026-11-25 10:00:00"), plazo);
         assert!(registro.fichas()[0].falta_desde.is_some());

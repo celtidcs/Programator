@@ -940,6 +940,69 @@ fn cancelar_un_encargo_de_la_cola_mientras_se_atiende_otro_lo_da_por_no_empezado
     assert_eq!(buzon.matches("Memoria: de prueba").count(), 1, "{buzon}");
 }
 
+/// Un motor que, como llama-server escribiendo una respuesta larga, recibe la cancelación a mitad
+/// de su primera llamada: la deja en el buzón, mira la vigilancia y corta.
+struct MotorCortadoEnLaPrimeraLlamada {
+    ruta: std::path::PathBuf,
+    cancelacion: String,
+}
+
+impl crate::motor::Motor for MotorCortadoEnLaPrimeraLlamada {
+    fn responder(&mut self, _: &[crate::motor::Mensaje]) -> crate::error::Resultado<Respuesta> {
+        unreachable!("el ciclo tiene que llamar a responder_vigilando")
+    }
+
+    fn responder_vigilando(
+        &mut self,
+        _: &[crate::motor::Mensaje],
+        vigilancia: &crate::motor::Vigilancia,
+    ) -> crate::error::Resultado<Respuesta> {
+        let antes = std::fs::read_to_string(&self.ruta).unwrap();
+        std::fs::write(&self.ruta, format!("{antes}{}", self.cancelacion)).unwrap();
+        match (vigilancia.cancelada)() {
+            Some(quien) => Err(crate::error::Error::MotorCancelado(quien)),
+            None => panic!("la vigilancia no vio la cancelación"),
+        }
+    }
+}
+
+/// Visto en las pruebas manuales: cancelado mientras el modelo escribe su primera respuesta, el encargo sí
+/// usó el modelo. Contesta «Cancelado a petición de…», no «sin atender», y lleva la memoria.
+#[test]
+fn cancelar_durante_la_primera_llamada_no_lo_da_por_no_empezado() {
+    let (_dir, carpeta) = carpeta_de_prueba();
+    sembrar_registro_no_vacio(&carpeta);
+    let ruta_buzon = carpeta.join(".gestor/canal/codex.md");
+    std::fs::write(
+        &ruta_buzon,
+        "# Bandeja de Codex\n\nLATIDO: 2026-11-25 10:00:00\nPara Programator: PG-3 escribir la cola\n",
+    )
+    .unwrap();
+    let motor = MotorCortadoEnLaPrimeraLlamada {
+        ruta: ruta_buzon,
+        cancelacion: "\nLATIDO: 2026-11-25 10:00:40\nPara Programator: cancelar: PG-3\n"
+            .to_string(),
+    };
+    let mut motores = MotoresDeMentira {
+        memoria: Some("Memoria: de prueba · 40 capas".to_string()),
+        motor_a_medida: Some(Box::new(motor)),
+        ..MotoresDeMentira::default()
+    };
+
+    pasar(&carpeta, &mut motores);
+
+    let buzon = buzon_propio(&carpeta);
+    assert!(
+        buzon.contains(&format!(
+            "Cancelado a petición de {} mientras se atendía",
+            "Codex 1"
+        )),
+        "{buzon}"
+    );
+    assert!(!buzon.contains("sin atender"), "{buzon}");
+    assert_eq!(buzon.matches("Memoria: de prueba").count(), 1, "{buzon}");
+}
+
 #[test]
 fn cada_entrega_lleva_lo_que_cuentan_los_motores_de_la_memoria() {
     let (_dir, carpeta) = carpeta_de_prueba();

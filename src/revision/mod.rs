@@ -30,9 +30,11 @@ pub mod propuesta;
 #[cfg(test)]
 pub(crate) mod pruebas_comunes;
 pub mod publicacion;
+pub mod recordatorio;
 pub mod redaccion;
 pub mod reponer;
 pub mod retirada;
+pub mod tabla;
 pub mod traer;
 pub mod uso_real;
 

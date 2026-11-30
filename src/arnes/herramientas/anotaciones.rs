@@ -54,7 +54,7 @@ impl Repertorio<'_> {
                 if !self.reservas.contains(&linea) {
                     self.reservas.push(linea);
                 }
-                Decision::Concedida(mensajes::RESERVA_ANOTADA.to_string())
+                Decision::Concedida(mensajes::reserva_anotada())
             }
             // Por la misma razón que arriba: el error lleva la ruta absoluta de `estado.md` y esa
             // ruta no puede acabar en el canal si el modelo cita la denegación.

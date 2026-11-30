@@ -6,9 +6,10 @@ use std::path::Path;
 use super::ausentes::Util;
 use super::buscar::{BusquedaHecha, CARPETA_DE_RESPUESTAS, NOMBRE_DEL_INFORME};
 use super::candidatos::MotivoDeDescarte;
+use super::config::MODELOS_POR_PROCEDENCIA_MAXIMO;
 use super::descarga::{Aviso, Descargado, SUFIJO_PARCIAL};
 use super::donde::Donde;
-use super::encargo::CandidatoPedido;
+use super::encargo::{CandidatoPedido, DeDondeSalen};
 use super::lista::NOMBRE_DE_LA_LISTA;
 use super::probados::NOMBRE_DE_LO_PROBADO;
 use super::proponer::PropuestaHecha;
@@ -16,11 +17,14 @@ use super::propuesta::{Categoria, Excluida, ParaRetirar};
 use super::redaccion::NOMBRE_DE_LAS_RETIRADAS;
 use super::reponer::{AvisoDeReposicion, MotivoSinReponer, Reposicion};
 use super::retirada::Retirada;
+use super::tabla::redaccion::dia_y_hora;
+use super::tabla::{DeDonde, TablaHecha, NOMBRE_DE_LA_TABLA};
 use super::DECIMALES_DE_LA_NOTA;
 use crate::argumentos::{
-    OPCION_BANCO, OPCION_DIAGNOSTICO, OPCION_MODELO, OPCION_RETIRAR_MODELO, OPCION_REVISION_BUSCAR,
+    OPCION_BANCO, OPCION_DIAGNOSTICO, OPCION_MODELO, OPCION_MODELOS, OPCION_RETIRAR_MODELO,
+    OPCION_REVISION_BUSCAR,
 };
-use crate::arranque::disponibles::PEDIDO_DE_BUSQUEDA;
+use crate::arranque::disponibles::{AvisoEnElCanal, PEDIDO_DE_BUSQUEDA};
 use crate::banco::resultados::{decimal, nombre_de_familia};
 use crate::concordancia::{cantidad, juntar_con_y, segun};
 use crate::config::{Config, NOMBRE_DEL_FICHERO_DE_CONFIGURACION};
@@ -29,6 +33,129 @@ use crate::informe::en_gib;
 use crate::motor::fichero_de_modelo::con_extension;
 use crate::plataforma::NOMBRE_DEL_EJECUTABLE;
 use crate::registro::modelo::CodigoPuntuadoCon;
+
+/// Para decir en minutos lo que Hugging Face da en segundos.
+const SEGUNDOS_POR_MINUTO: u64 = 60;
+
+/// Lo que la tabla guardada dice de este equipo, para el recordatorio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaGuardada {
+    pub hecha_el: String,
+    pub caben_enteros: usize,
+}
+
+/// El asunto de la línea `Para` del recordatorio.
+pub fn asunto_del_recordatorio() -> &'static str {
+    "recordatorio de la tabla de modelos"
+}
+
+/// Lo que dice el recordatorio, en la terminal y en el canal. `agente` es el nombre con que se
+/// escribe a Programator en el canal.
+///
+/// No escribe «Para Programator:» delante de las formas: el canal pone en minúscula todo «Para» de
+/// lo que publica Programator, y quien copiara `para Programator: modelos:` no lo despertaría
+/// (visto en la prueba de uso real de la 1.4.0). Como en `linea_de_confirmacion`.
+pub fn cuerpo_del_recordatorio(agente: &str, guardada: Option<&LaGuardada>) -> String {
+    let lo_que_cabe = guardada.map_or(String::new(), |guardada| {
+        format!(
+            " Según la tabla guardada del {}, {} en la tarjeta de este equipo.",
+            dia_y_hora(&guardada.hecha_el),
+            cantidad(
+                guardada.caben_enteros,
+                "fichero cabe entero",
+                "ficheros caben enteros"
+            )
+        )
+    });
+    format!(
+        "🔔 Recordatorio: se puede pedir la tabla de modelos para este equipo, con \
+         «{NOMBRE_DEL_EJECUTABLE} {OPCION_MODELOS}» o con un encargo para {agente} en el canal cuya \
+         primera línea sea `modelos:`. Dice qué modelos de Hugging Face admiten herramientas, si caben, su licencia y lo \
+         que el banco midió de cada uno.{lo_que_cabe} Probar uno lo pide quien esté en \
+         `[revision] identidades_que_ordenan`, con un encargo cuya primera línea sea \
+         `modelos: probar <repositorio> <fichero>`. El aviso se repite cada `[revision] recordar_la_tabla` \
+         («semana», «mes» o «nunca»)."
+    )
+}
+
+/// El recordatorio en la terminal: lo mismo que en el canal y, después, si se dejó allí.
+pub fn recordatorio_en_la_terminal(cuerpo: &str, canal: &AvisoEnElCanal) -> String {
+    format!("{cuerpo}\n\n{}", recordatorio_en_el_canal(canal))
+}
+
+fn recordatorio_en_el_canal(canal: &AvisoEnElCanal) -> String {
+    match canal {
+        AvisoEnElCanal::Publicado => {
+            "Se ha dejado el mismo aviso en el canal a quien puede ordenar revisiones.".to_string()
+        }
+        AvisoEnElCanal::NoPublicado(fallo) => {
+            format!("No se pudo dejar el aviso en el canal: {fallo}.")
+        }
+        AvisoEnElCanal::SinIdentidades => "No se ha avisado en el canal a nadie: para que lo \
+             reciba un agente, añade su identidad («Claude 1», como en la cabecera de su buzón) a \
+             `[revision] identidades_que_ordenan`."
+            .to_string(),
+    }
+}
+
+/// No se pudo guardar cuándo se recordó la tabla: se volverá a recordar al arrancar otra vez.
+pub fn recordatorio_sin_guardar(fallo: &dyn std::fmt::Display) -> String {
+    format!(
+        "⚠️ No se pudo guardar cuándo se recordó la tabla de modelos, así que se volverá a \
+         recordar al arrancar otra vez: {fallo}"
+    )
+}
+
+/// Por qué la tabla no marca ninguno: no se ha medido ninguno de ella, o el que se elegiría con
+/// lo medido no está en ella (en las pruebas manuales: con uno medido, decía que no había ninguno).
+pub fn sin_elegido_en_la_tabla(medidos: usize) -> String {
+    const NINGUNO_MEDIDO: &str =
+        "Ninguno marcado: el banco no ha medido en esta tarjeta ninguno de la tabla.";
+    let cuantos = match medidos {
+        0 => return NINGUNO_MEDIDO.to_string(),
+        1 => "uno".to_string(),
+        n => n.to_string(),
+    };
+    format!(
+        "Ninguno marcado: el banco ha medido en esta tarjeta {cuantos} de la tabla, pero el que se \
+         elegiría con lo medido no está en ella."
+    )
+}
+
+/// Lo que dejó pedir la tabla de modelos, para la terminal y para el canal.
+pub fn tabla_hecha(hecha: &TablaHecha) -> String {
+    let resumen = &hecha.resumen;
+    let dia = dia_y_hora(&hecha.hecha_el);
+    let de_donde = match &hecha.de_donde {
+        DeDonde::Nueva => "pedida ahora a Hugging Face".to_string(),
+        DeDonde::Guardada => format!("la guardada del {dia}"),
+        DeDonde::AnteriorPorFallo(causa) => {
+            format!("la guardada del {dia}, porque no se ha podido pedir de nuevo: {causa}")
+        }
+    };
+    let elegido = match &resumen.elegido {
+        Some((repositorio, fichero)) => format!("El que elegiría: «{fichero}», de {repositorio}."),
+        None => sin_elegido_en_la_tabla(resumen.medidos),
+    };
+    let incompleta = if hecha.sin_pedir.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Está incompleta: faltan {}, porque se gastó la cuota de Hugging Face; pídela otra \
+             vez dentro de unos minutos.",
+            juntar_con_y(hecha.sin_pedir.clone())
+        )
+    };
+    format!(
+        "📋 Tabla de modelos ({de_donde}): {} en {}; {} en la tarjeta y {} con parte en la \
+         RAM. {elegido}{incompleta}\nEstá en «{}».",
+        cantidad(resumen.filas, "fichero", "ficheros"),
+        cantidad(resumen.repositorios, "repositorio", "repositorios"),
+        cantidad(resumen.enteros, "cabe entero", "caben enteros"),
+        resumen.con_ram,
+        hecha.ruta.display()
+    )
+}
 
 /// Una lista de `[revision]` que está vacía, y qué pasaría con ella así.
 pub fn lista_vacia(clave: &str, consecuencia: &str) -> String {
@@ -40,14 +167,25 @@ pub fn clave_a_cero(clave: &str, consecuencia: &str) -> String {
     format!("«[revision] {clave}» es 0: {consecuencia}")
 }
 
-/// La consulta de búsqueda al catálogo, tal como se nombra en su fallo.
-pub fn la_busqueda(texto: &str) -> String {
-    format!("la búsqueda «{texto}»")
+/// `modelos_por_procedencia` por encima de lo que la API da en una página.
+pub fn demasiados_por_procedencia(pedidos: u32) -> String {
+    format!(
+        "«[revision] modelos_por_procedencia» es {pedidos}: como mucho, \
+         {MODELOS_POR_PROCEDENCIA_MAXIMO}"
+    )
 }
 
-/// La consulta del detalle de un repositorio, tal como se nombra en su fallo.
-pub fn el_detalle_de(repositorio: &str) -> String {
-    format!("el detalle de «{repositorio}»")
+/// Una licencia escrita en dos listas de `[revision]`.
+pub fn licencia_en_dos_listas(licencia: &str, una: &str, otra: &str) -> String {
+    format!(
+        "la licencia «{licencia}» está a la vez en «[revision] {una}» y en «[revision] {otra}»: \
+         déjala en una sola"
+    )
+}
+
+/// La consulta de búsqueda al catálogo, tal como se nombra en su fallo.
+pub fn la_tabla_de_modelos() -> String {
+    "la consulta de la tabla de modelos".to_string()
 }
 
 /// Sin la VRAM no se puede descartar nada con criterio.
@@ -92,14 +230,37 @@ pub fn busqueda_hecha(hecha: &BusquedaHecha) -> String {
     });
     format!(
         "{}✅ Búsqueda hecha: {} candidatos, {} ya descargados sin medir y {} descartados.\n\
+         {}\n\
          Está todo en «{}»: «{NOMBRE_DEL_INFORME}» para leerlo, «{NOMBRE_DE_LA_LISTA}» para \
          descargar y «{CARPETA_DE_RESPUESTAS}/» con lo que contestó Hugging Face.{anterior}",
         lo_que_faltaba(&hecha.reposicion),
         hecha.candidatos,
         hecha.ya_descargados,
         hecha.descartados,
+        de_que_tabla(&hecha.tabla, &hecha.tabla_hecha_el, &hecha.sin_pedir),
         hecha.carpeta.display(),
     )
+}
+
+/// De qué tabla de modelos salen los candidatos: su fecha, si se quedó la guardada por un fallo,
+/// y si está incompleta. Lo dicen la terminal, el canal y `candidatos.md`.
+pub fn de_que_tabla(de_donde: &DeDonde, hecha_el: &str, sin_pedir: &[String]) -> String {
+    let dia = dia_y_hora(hecha_el);
+    let mut texto = match de_donde {
+        DeDonde::Nueva => format!("Los candidatos salen de la tabla de modelos pedida ahora ({dia})."),
+        DeDonde::Guardada => format!("Los candidatos salen de la tabla de modelos guardada del {dia}."),
+        DeDonde::AnteriorPorFallo(causa) => format!(
+            "Los candidatos salen de la tabla de modelos guardada del {dia}, porque no se ha podido \
+             pedir de nuevo: {causa}."
+        ),
+    };
+    if !sin_pedir.is_empty() {
+        texto += &format!(
+            " Está incompleta: faltan {}, porque se gastó la cuota de Hugging Face.",
+            juntar_con_y(sin_pedir.to_vec())
+        );
+    }
+    texto
 }
 
 /// Una frase con las cuentas de la reposición, para la terminal. Sin ausentes, nada.
@@ -195,6 +356,16 @@ pub fn no_esta_en_la_lista(repositorio: &str, fichero: &str, lista: &Path) -> St
     )
 }
 
+/// Lo que no está en la lista del mes ni en la tabla de modelos no se descarga.
+pub fn tampoco_en_la_tabla(causa: &str, tabla: &Path) -> String {
+    format!(
+        "{causa}. Tampoco está entero, con huella y con tamaño, en la tabla de modelos «{}»: \
+         pídela con «{NOMBRE_DEL_EJECUTABLE} {OPCION_MODELOS}» y copia de «{NOMBRE_DE_LA_TABLA}» \
+         el repositorio y el fichero exactos",
+        tabla.display()
+    )
+}
+
 /// Un candidato sin huella o sin tamaño no se puede comprobar.
 pub fn sin_huella_o_tamano(repositorio: &str, fichero: &str) -> String {
     format!(
@@ -261,8 +432,8 @@ pub fn retirar_solo_gguf(fichero: &str) -> String {
 
 pub fn retirar_el_modelo_en_uso(fichero: &str) -> String {
     format!(
-        "«{fichero}» es el modelo de «programator.toml» y no se retira. Para retirarlo, \
-         primero hay que cambiar «[motor] modelo»"
+        "«{fichero}» es el modelo de «programator.toml» y no se retira. Antes de retirarlo, \
+         hay que cambiar «[motor] modelo»"
     )
 }
 
@@ -416,10 +587,18 @@ const FORMAS_DEL_PEDIDO: &str =
                                  («<repositorio> <fichero>») o «revisión: cerrar»";
 
 /// Un `revisión: probar` sin líneas debajo.
-pub fn probar_sin_candidatos() -> String {
+pub fn probar_sin_candidatos(de_donde: DeDondeSalen) -> String {
+    let donde_va = if de_donde.en_la_misma_linea {
+        format!(
+            "va detrás, en la misma línea («{} <repositorio> <fichero>»), o uno por línea debajo",
+            de_donde.orden
+        )
+    } else {
+        "va uno por línea debajo, «<repositorio> <fichero>»".to_string()
+    };
     format!(
-        "«revisión: probar» no trae ningún candidato: va uno por línea debajo, «<repositorio> \
-         <fichero>», con los nombres exactos de «{NOMBRE_DE_LA_LISTA}»"
+        "«{}» no trae ningún candidato: {donde_va}, con los nombres exactos de «{}»",
+        de_donde.orden, de_donde.fichero
     )
 }
 
@@ -438,11 +617,21 @@ pub fn pedido_desconocido(palabra: &str) -> String {
     )
 }
 
+/// Un `modelos:` con algo que no es `probar`.
+pub fn pedido_de_la_tabla_desconocido(resto: &str) -> String {
+    format!(
+        "no sé qué es «{resto}» tras «modelos:». Se pide «modelos:» sola, para la tabla, o \
+         «modelos: probar <repositorio> <fichero>», con los nombres exactos de \
+         «{NOMBRE_DE_LA_TABLA}»"
+    )
+}
+
 /// Una línea de `revisión: probar` que no es `<repositorio> <fichero>`.
-pub fn linea_de_candidato_mal_escrita(linea: &str) -> String {
+pub fn linea_de_candidato_mal_escrita(linea: &str, de_donde: DeDondeSalen) -> String {
     format!(
         "la línea «{linea}» no es un candidato: cada uno va como «<repositorio> <fichero>», \
-         separados por un espacio y con los nombres exactos de «{NOMBRE_DE_LA_LISTA}»"
+         separados por un espacio y con los nombres exactos de «{}»",
+        de_donde.fichero
     )
 }
 
@@ -475,8 +664,8 @@ pub fn configuracion_sin_releer(fallo: &Error) -> String {
 /// En el puerto del motor escucha un servidor que no arrancó Programator.
 pub fn motor_ajeno(puerto: u16) -> String {
     format!(
-        "en el puerto {puerto} hay un llama-server que no arrancó Programator. Para pasar el banco \
-         hace falta la tarjeta libre, y no se para un proceso ajeno: ciérralo y vuelve a pedir la \
+        "en el puerto {puerto} hay un llama-server que no arrancó Programator. El banco necesita \
+         la tarjeta libre, y no se para un proceso ajeno: ciérralo y vuelve a pedir la \
          prueba"
     )
 }
@@ -531,7 +720,7 @@ pub fn que_hacer_sin_modelos(
 {o_a_mano}"
         ),
         Donde::EnLaInstalacion if permiso == PermisoDeRevision::Nadie => format!(
-            "Programator no descarga nada por su cuenta. Para buscar, descargar y probar modelos \
+            "Programator no descarga nada por su cuenta. Si quieres buscar, descargar y probar modelos \
              que quepan, {como}.
 
 {o_a_mano}"
@@ -746,14 +935,31 @@ pub(crate) fn hugging_face_no_contesto(url: &str, causa: &dyn std::fmt::Display)
     format!("Hugging Face no contestó a {url}: {causa}")
 }
 
+/// Hugging Face contestó 429: se gastó la cuota de consultas sin cuenta. Con los segundos que
+/// faltan para que se renueve, si los dijo.
+pub(crate) fn sin_cuota_en_hugging_face(segundos: Option<u64>) -> String {
+    let cuando = match segundos {
+        Some(segundos) => {
+            let minutos = segundos.div_ceil(SEGUNDOS_POR_MINUTO).max(1);
+            let minutos = usize::try_from(minutos).unwrap_or(usize::MAX);
+            format!(
+                "se renueva dentro de {}",
+                cantidad(minutos, "minuto", "minutos")
+            )
+        }
+        None => "se renueva cada pocos minutos".to_string(),
+    };
+    format!("Hugging Face no admite más consultas sin cuenta por ahora: la cuota {cuando}")
+}
+
 /// La respuesta de Hugging Face llegó pero no se pudo leer entera.
 pub(crate) fn respuesta_sin_leer(url: &str, causa: &dyn std::fmt::Display) -> String {
     format!("la respuesta de {url} no se pudo leer: {causa}")
 }
 
-/// La respuesta de una búsqueda en Hugging Face no se deja interpretar.
-pub(crate) fn busqueda_que_no_se_entiende(causa: &dyn std::fmt::Display) -> String {
-    format!("la búsqueda no se entiende: {causa}")
+/// Una página de la lista de modelos de Hugging Face no se deja interpretar.
+pub(crate) fn lista_de_modelos_que_no_se_entiende(causa: &dyn std::fmt::Display) -> String {
+    format!("la lista de modelos no se entiende: {causa}")
 }
 
 /// El detalle de un repositorio de Hugging Face no se deja interpretar.
@@ -779,6 +985,19 @@ pub(crate) fn descarga_sin_empezar(url: &str, causa: &dyn std::fmt::Display) -> 
 /// La lista de candidatos no se pudo pasar a TOML.
 pub(crate) fn lista_sin_componer(causa: &dyn std::fmt::Display) -> String {
     format!("la lista de candidatos no se compone: {causa}")
+}
+
+/// La lista de la tabla de modelos no se pudo pasar a TOML.
+pub(crate) fn tabla_sin_componer(causa: &dyn std::fmt::Display) -> String {
+    format!("la lista de la tabla de modelos no se compone: {causa}")
+}
+
+/// `modelos.toml` no se deja interpretar.
+pub(crate) fn tabla_que_no_se_entiende(causa: &dyn std::fmt::Display) -> String {
+    format!(
+        "«{}» no se entiende: {causa}",
+        super::tabla::lista::NOMBRE_DE_LA_LISTA_DE_MODELOS
+    )
 }
 
 /// El fichero de la lista de candidatos no se deja interpretar.
@@ -809,6 +1028,96 @@ pub(crate) fn retiradas_que_no_se_entienden(causa: &dyn std::fmt::Display) -> St
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::revision::tabla::Resumen;
+
+    #[test]
+    fn t13_el_recordatorio_dice_como_pedir_la_tabla_y_cuantos_caben() {
+        let sin_tabla = cuerpo_del_recordatorio("Programator", None);
+        assert!(sin_tabla.contains("--modelos"), "{sin_tabla}");
+        assert!(
+            sin_tabla.contains(
+                "un encargo para Programator en el canal cuya primera línea sea `modelos:`"
+            ),
+            "{sin_tabla}"
+        );
+        assert!(
+            sin_tabla.contains("`modelos: probar <repositorio> <fichero>`"),
+            "{sin_tabla}"
+        );
+        // Sin «Para» delante de una forma: en el canal saldría en minúscula y no se atendería.
+        assert!(!sin_tabla.contains("Para Programator:"), "{sin_tabla}");
+        assert!(!sin_tabla.contains("Según la tabla"), "{sin_tabla}");
+        let con_tabla = cuerpo_del_recordatorio(
+            "Programator",
+            Some(&LaGuardada {
+                hecha_el: "2026-11-22T21:00:00".into(),
+                caben_enteros: 4,
+            }),
+        );
+        assert!(
+            con_tabla.contains(
+                "Según la tabla guardada del 2026-11-22 21:00, 4 ficheros caben enteros en la tarjeta"
+            ),
+            "{con_tabla}"
+        );
+        assert!(
+            recordatorio_en_la_terminal("x", &AvisoEnElCanal::SinIdentidades)
+                .contains("identidades_que_ordenan")
+        );
+    }
+
+    #[test]
+    fn t10_el_resumen_de_la_tabla_dice_sus_cuentas_el_elegido_y_la_ruta() {
+        let mut hecha = TablaHecha {
+            ruta: Path::new("revisiones/modelos/modelos.md").to_path_buf(),
+            resumen: Resumen {
+                repositorios: 2,
+                filas: 5,
+                enteros: 1,
+                con_ram: 3,
+                medidos: 1,
+                elegido: Some(("a/b".into(), "b-Q4_K_M.gguf".into())),
+            },
+            de_donde: DeDonde::Nueva,
+            hecha_el: "2026-11-28T20:00:00".into(),
+            sin_pedir: Vec::new(),
+            lista: Default::default(),
+        };
+        let texto = tabla_hecha(&hecha);
+        assert!(
+            texto.contains("5 ficheros en 2 repositorios; 1 cabe entero en la tarjeta y 3 con"),
+            "{texto}"
+        );
+        assert!(texto.contains("«b-Q4_K_M.gguf», de a/b"), "{texto}");
+        assert!(texto.contains("modelos.md»"), "{texto}");
+        assert!(!texto.contains("incompleta"), "{texto}");
+        // Q4: en plural, «enteros» concuerda con los ficheros.
+        hecha.resumen.enteros = 2;
+        assert!(
+            tabla_hecha(&hecha).contains("; 2 caben enteros en la tarjeta y 3 con"),
+            "{}",
+            tabla_hecha(&hecha)
+        );
+        hecha.de_donde = DeDonde::AnteriorPorFallo("sin red".into());
+        hecha.sin_pedir = vec!["nvidia".into()];
+        hecha.resumen.elegido = None;
+        hecha.resumen.medidos = 2;
+        assert!(
+            tabla_hecha(&hecha).contains("ha medido en esta tarjeta 2 de la tabla, pero el que"),
+            "medidos sin elegido"
+        );
+        hecha.resumen.medidos = 0;
+        let texto = tabla_hecha(&hecha);
+        assert!(texto.contains("guardada del 2026-11-28 20:00"), "{texto}");
+        assert!(texto.contains(": sin red"), "{texto}");
+        assert!(texto.contains("faltan nvidia"), "{texto}");
+        assert!(
+            texto.contains("Ninguno marcado: el banco no ha medido en esta tarjeta ninguno"),
+            "{texto}"
+        );
+        hecha.de_donde = DeDonde::Guardada;
+        assert!(tabla_hecha(&hecha).contains("(la guardada del 2026-11-28 20:00)"));
+    }
 
     #[test]
     fn hay_permiso_si_la_lista_nombra_a_alguien() {
@@ -820,6 +1129,27 @@ mod pruebas {
             PermisoDeRevision::de::<String>(&[]),
             PermisoDeRevision::Nadie
         );
+    }
+
+    /// P5: el canal pone en minúscula todo «Para» suelto de lo que publica Programator
+    /// (`protocolo::respuesta::neutralizar_para`), y una frase que empieza por «para» queda rara.
+    /// Lo que la revisión publica no lleva ninguno.
+    #[test]
+    fn lo_que_publica_la_revision_no_lleva_un_para_que_el_canal_cambie() {
+        let textos = [
+            cuerpo_del_recordatorio("Programator", None),
+            retirar_el_modelo_en_uso("x.gguf"),
+            motor_ajeno(8080),
+            que_hacer_sin_modelos(
+                &Donde::EnLaInstalacion,
+                Path::new("programator.toml"),
+                "modelos",
+                PermisoDeRevision::Nadie,
+            ),
+        ];
+        for texto in &textos {
+            assert_eq!(&crate::protocolo::respuesta::neutralizar_para(texto), texto);
+        }
     }
 
     /// La alternativa de dejar un modelo a mano va en su propio párrafo, detrás de una línea en
@@ -1065,7 +1395,27 @@ También puedes dejar tú un modelo"
             descartados: 40,
             anterior: anterior.map(str::to_string),
             reposicion: Reposicion::default(),
+            tabla: DeDonde::Guardada,
+            tabla_hecha_el: "2026-11-28T20:00:00".into(),
+            sin_pedir: Vec::new(),
         }
+    }
+
+    #[test]
+    fn t11_la_busqueda_dice_de_que_tabla_salen_sus_candidatos() {
+        assert!(busqueda_hecha(&hecha(None))
+            .contains("salen de la tabla de modelos guardada del 2026-11-28 20:00."));
+        let mut por_fallo = hecha(None);
+        por_fallo.tabla = DeDonde::AnteriorPorFallo("sin red".into());
+        por_fallo.sin_pedir = vec!["nvidia".into()];
+        let texto = busqueda_hecha(&por_fallo);
+        assert!(
+            texto.contains("no se ha podido pedir de nuevo: sin red."),
+            "{texto}"
+        );
+        assert!(texto.contains("faltan nvidia"), "{texto}");
+        por_fallo.tabla = DeDonde::Nueva;
+        assert!(busqueda_hecha(&por_fallo).contains("pedida ahora (2026-11-28 20:00)"));
     }
 
     #[test]
