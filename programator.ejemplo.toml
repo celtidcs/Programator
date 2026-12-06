@@ -94,7 +94,7 @@ registro_de_modelos = "registro-de-modelos.toml"
 # «.exe» y el arranque avisa de que conviene quitarlo.
 binario = "herramientas/llama-server"
 # Ruta al fichero GGUF del modelo. Obligatorio: sin esta clave, Programator no arranca.
-# El modelo que fija la especificación del proyecto es devstral-small-2-24b-Q4_K_M.gguf.
+# El modelo de referencia de Programator es devstral-small-2-24b-Q4_K_M.gguf.
 modelo = "modelos/devstral-small-2-24b-Q4_K_M.gguf"
 # Puerto donde escucha (o debe escuchar) llama-server. Por defecto: 8080.
 puerto = 8080
@@ -223,17 +223,36 @@ clave = "auto"
 
 # A partir de qué porcentaje de la ventana se avisa de que la conversación va justa. Por defecto: 70.
 #
-# Cuando la conversación crece demasiado, el motor la rechaza con un código 400 y no hay aviso
-# claro de por qué. Este umbral avisa ANTES de que llegue a eso, estimando cuántos tokens ocupa.
-# La estimación cuenta bytes, no tokens reales: el arnés no tiene tokenizador. Por defecto es 70 %,
-# así que con una ventana de 16384 tokens se avisa al llegar a unos 11468.
+# Cuando la conversación crece demasiado, el motor la rechaza con un código 400. Este umbral avisa
+# ANTES de que llegue a eso. Por defecto es 70 %, así que con una ventana de 16384 tokens se avisa
+# al llegar a unos 11468.
 umbral_aviso_contexto = 70
-# Cuántos bytes se cuentan por token al estimar la ocupación. Por defecto: 4.
+# Cuántos bytes se cuentan por token cuando hay que pasar de tokens a bytes. Por defecto: 2.
 #
-# Esto depende del modelo y del idioma. 4 es lo habitual en texto latino con el tokenizador de
-# Devstral. Si tu conversación ocupa menos espacio del predicho, bájalo; si ocupa más, súbelo.
-# La estimación es aproximada: el arnés lo dice cuando avisa.
-bytes_por_token = 4
+# Se usa para dos cosas. La primera, estimar la ocupación de la conversación, que normalmente no
+# hace falta: Programator le pide a llama-server la cuenta exacta, y solo si esa consulta falla
+# estima contando bytes. La segunda se usa siempre: pasar a bytes el tope de las novedades del
+# canal (tope_novedades_porcentaje, más abajo), que se aplica antes de contar.
+#
+# Con el Devstral, en español y con código, salen unos 2,8 bytes por token; el 2 de fábrica se
+# queda por debajo a propósito, para que la estimación se pase y no se quede corta. Si ves que la
+# estimación se queda corta con tu modelo, bájalo. No puede ser 0: si lo es, vuelve a 2 y se
+# avisa al arrancar.
+bytes_por_token = 2
+# Qué parte de la ventana, en porcentaje, pueden ocupar las novedades del canal en cada encargo.
+# Por defecto: 25. Va de 1 a 100; fuera de ahí vuelve a 25 y se avisa al arrancar. Se mide en
+# bytes con bytes_por_token, así que en tokens reales queda algo por debajo.
+#
+# Lo que los demás agentes han escrito desde la última vez se le pasa al modelo con cada encargo.
+# Si es mucho, se le pasa solo lo más reciente, y se le dice cuánto se ha dejado fuera para que lo
+# lea con leer_fichero si lo necesita. El encargo en sí nunca se recorta.
+tope_novedades_porcentaje = 25
+# Cuántos tokens de la ventana se guardan para la respuesta del modelo. Por defecto: 4096.
+#
+# Una petición que no deja este sitio no se envía: el encargo se cierra con un aviso que dice
+# cuánto ocupaba y cuánto cabe. Tiene que ser menor que la ventana de una conversación, contexto
+# entre paralelo; si no lo es, se queda en un cuarto de esa ventana y se avisa al arrancar.
+reserva_para_la_respuesta = 4096
 
 # Plazos máximos de espera HTTP con llama-server (en segundos).
 # La respuesta llega por trozos, según la genera el modelo.

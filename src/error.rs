@@ -43,6 +43,16 @@ pub enum Error {
     #[error("el motor local no respondió: {0}")]
     MotorSinRespuesta(String),
 
+    /// El motor rechazó la petición porque no cabe en su ventana de contexto. Reintentarla da lo
+    /// mismo, porque se manda la misma conversación. Lleva los tokens pedidos y la ventana si el
+    /// motor los dio, y el mismo texto que antes de la 1.5.0 llevaba `MotorSinRespuesta`.
+    #[error("el motor local no respondió: {motivo}")]
+    VentanaDesbordada {
+        pedidos: Option<u32>,
+        ventana: Option<u32>,
+        motivo: String,
+    },
+
     /// Se cortó la respuesta del motor a mitad porque cancelaron el encargo; lleva quién.
     #[error("respuesta cortada: {0} canceló el encargo")]
     MotorCancelado(String),

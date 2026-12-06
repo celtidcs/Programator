@@ -137,7 +137,7 @@ mod pruebas {
         }
     }
 
-    /// F5: la copia caduca a los días de vida.
+    /// La copia caduca a los días de vida.
     #[test]
     fn una_copia_sobra_pasados_sus_dias() {
         let registro = RegistroDeEntregas::default();
@@ -146,7 +146,7 @@ mod pruebas {
         assert!(sobra(Some(&m), &registro, hora("2026-11-27 10:00:00"), 2));
     }
 
-    /// F5: y en cuanto el agente dice que aceptó o rechazó la propuesta; la última entrada con ese
+    /// La copia caduca también en cuanto el agente dice que aceptó o rechazó la propuesta; la última entrada con ese
     /// nombre es la que cuenta.
     #[test]
     fn una_copia_sobra_cuando_su_propuesta_se_resuelve() {

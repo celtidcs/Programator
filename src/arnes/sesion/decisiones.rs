@@ -46,9 +46,74 @@ pub(super) fn fallo_de_cierre_pierde_el_encargo(
     propuestas_de_este_encargo == 0 || veredictos_pendientes > 0
 }
 
+/// En qué queda un encargo cuyo desenlace se publicó. Cancelado, `cancelado`; cortado por el arnés
+/// o fuera de plazo, `cerrado`: se publicó un aviso, no una respuesta del modelo. Lo demás,
+/// `atendido`.
+///
+/// Hasta la 1.4.0 todo lo publicado quedaba `atendido`, también un encargo que el motor rechazó y
+/// que acabó sin entrega: el registro decía que se había atendido lo que nadie llegó a hacer.
+pub(super) fn estado_tras_publicar(
+    desenlace: &crate::arnes::ciclo::Desenlace,
+) -> crate::arnes::registro_de_encargos::EstadoDelEncargo {
+    use crate::arnes::ciclo::Desenlace;
+    use crate::arnes::registro_de_encargos::EstadoDelEncargo;
+    match desenlace {
+        Desenlace::Cancelado { .. } => EstadoDelEncargo::Cancelado,
+        Desenlace::Abortado(_) | Desenlace::FueraDePlazo(_) => EstadoDelEncargo::Cerrado,
+        Desenlace::Publicado(_)
+        | Desenlace::SinEntrega(_)
+        | Desenlace::SinPublicar { .. }
+        | Desenlace::Cortado { .. } => EstadoDelEncargo::Atendido,
+    }
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    /// Lo abortado o fuera de plazo queda cerrado; lo cancelado, cancelado; el resto, atendido.
+    #[test]
+    fn el_estado_tras_publicar_distingue_el_aviso_de_la_respuesta() {
+        use crate::arnes::ciclo::Desenlace;
+        use crate::arnes::registro_de_encargos::EstadoDelEncargo;
+        let casos = [
+            (Desenlace::Abortado("m".into()), EstadoDelEncargo::Cerrado),
+            (
+                Desenlace::FueraDePlazo("m".into()),
+                EstadoDelEncargo::Cerrado,
+            ),
+            (
+                Desenlace::Cancelado {
+                    a_peticion_de: "Claude 2".into(),
+                    propuestas: Vec::new(),
+                    sin_empezar: false,
+                },
+                EstadoDelEncargo::Cancelado,
+            ),
+            (Desenlace::Publicado("x".into()), EstadoDelEncargo::Atendido),
+            (
+                Desenlace::SinEntrega("x".into()),
+                EstadoDelEncargo::Atendido,
+            ),
+            (
+                Desenlace::SinPublicar {
+                    texto: "x".into(),
+                    propuestas: Vec::new(),
+                },
+                EstadoDelEncargo::Atendido,
+            ),
+            (
+                Desenlace::Cortado {
+                    texto: "x".into(),
+                    propuestas: Vec::new(),
+                },
+                EstadoDelEncargo::Atendido,
+            ),
+        ];
+        for (desenlace, esperado) in casos {
+            assert_eq!(estado_tras_publicar(&desenlace), esperado, "{desenlace:?}");
+        }
+    }
 
     #[test]
     fn el_encargo_pide_fichero_si_nombra_escribir_propuesta() {

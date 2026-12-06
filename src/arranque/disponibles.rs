@@ -72,7 +72,7 @@ pub fn reunir(
     let gpu = gpu?;
     let carpeta = config.resolver(&config.revision.carpeta_de_modelos);
     let en_modelos = ficheros_con_tamano(&carpeta).unwrap_or_default();
-    // El mismo criterio que la elección y la carga (especificación de la 1.3.0, 2.6).
+    // El mismo criterio que la elección y la carga: lo que se ofrece es lo que se podría cargar.
     let tope_ram = tope_de_ram(&config.motor, ram);
     let modelos = en_modelos
         .iter()
@@ -268,7 +268,7 @@ mod pruebas {
         }
     }
 
-    /// K4 (verificación de `13490b3`): la lista usa el tope de RAM, como la elección y la carga.
+    /// La lista usa el tope de RAM, como la elección y la carga.
     /// El modelo de juguete deja algo más de 2 MiB en la RAM con dos capas en 2,5 MiB de tarjeta.
     #[test]
     fn a4_a5_la_lista_de_disponibles_aplica_el_tope_de_ram() {

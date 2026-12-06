@@ -3,7 +3,7 @@
 //! RAM cabe en ellos.
 //!
 //! Lógica pura: la tarjeta y la RAM llegan medidas, y los textos para una persona se redactan en
-//! `motor::mensajes`. Especificación de la 1.3.0, apartados 2.3 a 2.5.
+//! `motor::mensajes`.
 
 use super::hardware::{Gpu, Ram};
 use super::mensajes;

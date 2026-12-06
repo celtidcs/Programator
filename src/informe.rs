@@ -474,9 +474,9 @@ mod pruebas {
 
         assert!(texto.contains("devstral"), "{texto}");
         assert!(texto.contains("40 capas"), "{texto}");
-        // Corrección vinculante del encargo: 14.334.446.752 bytes ÷ 1024³ da 13,349993… GiB, que
-        // redondeado a un decimal es 13,3 GiB, no 13,4 GiB. El «13,4 GiB» de la especificación es
-        // un redondeo humano de 13,35 hecho a mano; ningún redondeo correcto a un decimal da 13,4.
+        // 14.334.446.752 bytes ÷ 1024³ da 13,349993… GiB, que redondeado a un decimal es 13,3 GiB,
+        // no 13,4 GiB. Un «13,4» saldría de redondear dos veces (primero a 13,35 y luego a un
+        // decimal); ningún redondeo correcto a un decimal lo da.
         assert!(texto.contains("13,3 GiB"), "{texto}");
     }
 

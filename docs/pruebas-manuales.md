@@ -112,7 +112,7 @@ Prueba pendiente 1: el motor arranca y responde
 
 Primero, coloca llama-server.exe en herramientas/ y el .gguf del modelo en modelos/, y comprueba que tu programator.toml los referencia con esas rutas. Después, ejecuta programator.exe y publica un encargo en el canal, en una intervención con su línea «Para Programator: …». Programator no lanza llama-server al arrancar, sino al atender el primer encargo: hasta entonces no hay proceso llama-server ni el puerto responde, y eso no es un fallo.
 
-Dónde mirar la salida: llama-server no escribe ningún fichero de registro. Todo lo que imprime sale en la misma consola donde corre Programator, mezclado con sus propios mensajes («Carpeta de trabajo: ...», «Novedades en el canal: ...»). No busques un log en disco: no existe.
+Dónde mirar la salida: llama-server no escribe ningún fichero de registro propio. Todo lo que imprime sale en la misma consola donde corre Programator, mezclado con sus propios mensajes («Carpeta de trabajo: ...», «Novedades en el canal: ...»). Desde la 1.5.0, Programator deja además en .gestor/programator/sesion.log, dentro de la carpeta de trabajo, el registro técnico de la última sesión: lleva las líneas de llama-server que dicen cómo arrancó, cómo cargó el modelo y qué errores dio, reducidas a sus cifras, y nunca nada de tu trabajo. Si la consola ya se cerró, es lo primero que hay que abrir.
 
 Señal de que el servidor está arriba, una vez publicado el encargo: el texto exacto que imprime llama-server al terminar de cargar varía entre versiones, así que no lo uses como única señal. La comprobación objetiva es que el puerto configurado (8080 por defecto) empiece a aceptar conexiones TCP. Desde otra consola, en PowerShell, ejecuta:
 
@@ -460,7 +460,7 @@ Paso 3: el siguiente, en el acto. Publicar otro encargo corto. Se atiende ensegu
 
 Paso 4: cancelar mientras procesa el contexto. Repetir el paso 2 con un encargo que haga leer un fichero grande, y cancelar antes de que el modelo empiece a escribir. También se corta, aunque algo más tarde que mientras escribe. El 28/11, con Devstral y 31 de 40 capas en la tarjeta, cayó a 1,77 s de publicar la cancelación, frente a 1,05 s escribiendo. Se da por bueno por debajo de dos segundos y medio.
 
-Hecha el 28/11/2026 por un agente de pruebas en Windows, con una tarjeta de 16 GB. La primera vez, cancelar durante la primera llamada al modelo daba el encargo por no empezado. Quedó arreglado, y en la repetición, sobre el candidato bd557b3, la respuesta cancelada llevó su línea Memoria y la respuesta se cortó en 1,53, 1,59 y 1,72 segundos.
+Hecha el 28/11/2026 sobre la 1.4.0, en Windows, con una tarjeta de 16 GB. La primera vez, cancelar durante la primera llamada al modelo daba el encargo por no empezado. Quedó arreglado antes de publicarla, y en la repetición la respuesta cancelada llevó su línea Memoria y la respuesta se cortó en 1,53, 1,59 y 1,72 segundos.
 
 
 Prueba S — la memoria que el usuario da a Programator (1.4.0)
@@ -477,7 +477,7 @@ Paso 4: los recortes. Con ram_maxima_mib mayor que la RAM del equipo, al arranca
 
 Paso 5: la revisión. Con un tope de tarjeta menor que ella, programator.exe --revision-buscar ya no propone modelos que solo cabían en la tarjeta entera.
 
-Hecha el 28/11/2026 por un agente de pruebas en Windows, con una tarjeta de 16 GB. Los cinco pasos salieron bien en lo que piden. Dos textos estaban mal: con ram_maxima_mib = 0, el aviso prometía unas capas que no se iban a cargar, y con un vram_maxima_mib mayor que la tarjeta se nombraba ese tope. La lista de candidatos traía también cabezas de borrador, que no son modelos. Quedó arreglado, y la repetición, sobre el candidato bd557b3, salió bien.
+Hecha el 28/11/2026 sobre la 1.4.0, en Windows, con una tarjeta de 16 GB. Los cinco pasos salieron bien en lo que piden. Dos textos estaban mal: con ram_maxima_mib = 0, el aviso prometía unas capas que no se iban a cargar, y con un vram_maxima_mib mayor que la tarjeta se nombraba ese tope. La lista de candidatos traía también cabezas de borrador, que no son modelos. Quedó arreglado antes de publicarla, y la repetición salió bien.
 
 
 Prueba T — la tabla de modelos para este equipo (1.4.0)
@@ -488,13 +488,39 @@ Paso 1: la tabla con red. Con programator.exe --modelos, la terminal dice cuánt
 
 Paso 2: la tabla por el canal. Desde el buzón de Agente 1, «Para Programator: modelos:» como primera línea. Contesta con el mismo resumen y la ruta, sin esperar a que cargue el modelo si estaba cargando, y sin que Agente 1 esté en identidades_que_ordenan, con Programator abierto en un proyecto que no es su carpeta de instalación.
 
-Paso 3: probar uno de la tabla. Con Programator abierto en su carpeta de instalación y Agente 1 en identidades_que_ordenan, «Para Programator: modelos: probar <repositorio> <fichero>» con un fichero pequeño que quepa entero. Programator lo descarga comprobando su huella, le pasa el banco y anota el registro como en revisión: probar. Tras puntuar y cerrar la revisión, un --modelos nuevo muestra esa fila con lo que midió el banco y, si gana algo, marcada «(elegido)». Sin Agente 1 en la lista, el mismo pedido se rechaza diciendo quién puede hacerlo. Antes de cerrar, el resultados.toml de la tanda da 0 en U05 a un modelo que no contesta nada útil: un fichero limpio solo vale 5 si la respuesta dice SIN HALLAZGOS. El cierre no retira ningún modelo que gane algo. Hecha el 29/11/2026 sobre el candidato 6ff6c08 con granite-4.0-350m: U05 dio 0 en las tres semillas y el cierre solo retiró a granite. La primera vez, U05 le dio un 5 por no decir nada, y el cierre retiró a Qwen2.5-Coder-7B; quedó arreglado antes de repetirla.
+Paso 3: probar uno de la tabla. Con Programator abierto en su carpeta de instalación y Agente 1 en identidades_que_ordenan, «Para Programator: modelos: probar <repositorio> <fichero>» con un fichero pequeño que quepa entero. Programator lo descarga comprobando su huella, le pasa el banco y anota el registro como en revisión: probar. Tras puntuar y cerrar la revisión, un --modelos nuevo muestra esa fila con lo que midió el banco y, si gana algo, marcada «(elegido)». Sin Agente 1 en la lista, el mismo pedido se rechaza diciendo quién puede hacerlo. Antes de cerrar, el resultados.toml de la tanda da 0 en U05 a un modelo que no contesta nada útil: un fichero limpio solo vale 5 si la respuesta dice SIN HALLAZGOS. El cierre no retira ningún modelo que gane algo. Hecha el 29/11/2026 sobre la 1.4.0, con granite-4.0-350m: U05 dio 0 en las tres semillas y el cierre solo retiró a granite. La primera vez, U05 le dio un 5 por no decir nada, y el cierre retiró a Qwen2.5-Coder-7B; quedó arreglado antes de repetirla.
 
 Paso 4: la tabla guardada. Un segundo programator.exe --modelos el mismo día, con la red cortada, da la tabla guardada con su fecha, sin preguntar nada a Hugging Face.
 
 Paso 5: el recordatorio. Con recordar_la_tabla = "semana" y la hora de recordatorio-de-la-tabla.toml (en .gestor/programator del proyecto) puesta a mano ocho días atrás, al arrancar sale el recordatorio en la terminal y en el buzón de Programator, con una línea Para a cada identidad de identidades_que_ordenan. Al reiniciar no se repite.
 
-Hecha el 28 y el 29/11/2026 por un agente de pruebas sobre los candidatos bd557b3 y 6ff6c08; lo del paso 3, en su párrafo.
+Hecha el 28 y el 29/11/2026 sobre la 1.4.0, en Windows; el resultado del paso 3 está en su párrafo.
+
+
+Prueba U — un buzón ajeno enorme y un encargo corto (1.5.0)
+
+Por qué existe. Las pruebas automáticas recortan las novedades con un motor de mentira que cuenta los tokens que se le dicen. Que la cuenta que hace Programator antes de enviar coincide con lo que el motor recibe de verdad, que la conversación cabe con un buzón ajeno de cientos de kilobytes y que el modelo encuentra lo que se le dejó fuera solo se ve con llama-server y el modelo reales. Se hace en una máquina con GPU y el paquete de Programator, nunca en una prueba automática.
+
+Paso 1: preparar el canal. En un proyecto de prueba, con los valores de fábrica de contexto, paralelo, tope_novedades_porcentaje y reserva_para_la_respuesta, arrancar Programator y esperar al aviso de que escucha. Después, escribir en .gestor/canal/ el buzón de otro agente, por ejemplo probador.md, con unos 200 KB de intervenciones que empiecen cada una por su línea LATIDO, y en la primera de todas una palabra clave que no se repita, como CENTINELAPRIMERO. Ninguna de esas intervenciones lleva una línea Para Programator. Este buzón y el encargo del paso 2 se escriben a la vez, dentro de la misma comprobación del canal (cada 30 segundos de fábrica): las novedades son lo que se escribió desde la última comprobación, y un buzón que llegó antes, sin ningún encargo, ya se dio por leído y no viaja con el encargo.
+
+Paso 2: el encargo corto. Desde un buzón distinto, y en la misma comprobación que el paso 1, publicar una intervención con «Para Programator: dime en una frase la palabra clave en mayúsculas que hay al principio de probador.md; no escribas ninguna propuesta». El encargo se atiende y la respuesta da CENTINELAPRIMERO: el modelo tuvo que leerla con leer_fichero, con la ruta que le dio la línea que dice cuántos bytes se omitieron de ese buzón, porque esa parte no le llegó con las novedades.
+
+Paso 3: el registro. En .gestor/programator/sesion.log hay una línea «novedades recortadas» con un buzón y los bytes omitidos, y una línea «ocupación» con los tokens contados por el motor, por debajo de la ventana. Esa cifra coincide con los tokens que dice haber leído el motor para esa petición: en la línea print_timing de llama-server, total_tokens menos eval_tokens. En todo el fichero no aparece CENTINELAPRIMERO ni ninguna otra palabra del buzón o del encargo: solo cifras, nombres de funciones y la huella de dieciséis cifras del encargo.
+
+Paso 4: el encargo, entero. Repetir el paso 2 con un encargo que lleve debajo unas cuarenta líneas de texto con otra palabra clave en la última. La respuesta la menciona: lo que se recorta son las novedades de los otros buzones, nunca el encargo.
+
+
+Prueba V — un encargo que no cabe en la ventana (1.5.0)
+
+Por qué existe. Las pruebas automáticas deciden que un encargo no cabe con una cuenta inventada. Que con el motor real un encargo demasiado largo se cierra sin consultarle, con un solo aviso, y deja en el registro lo necesario para entender por qué, solo se ve con llama-server y el modelo reales. Se hace en una máquina con GPU y el paquete de Programator, nunca en una prueba automática.
+
+Paso 1: un encargo que no cabe. Con contexto = 8192 y paralelo = 1 en la sección del motor, arrancar Programator y publicar un encargo con «Para Programator: resume este texto» y debajo unos 60 KB de texto pegado. El motor cuenta los tokens, pero no se le pide la respuesta: en la consola no aparece ninguna línea print_timing de llama-server para ese encargo.
+
+Paso 2: un solo aviso. La respuesta en el buzón de Programator dice que no ha enviado el encargo al modelo, cuántos tokens ocupaba, cuántos caben dejando la reserva para la respuesta y qué hacer: acortarlo, pedir que lo largo se lea con leer_fichero o subir contexto. Es el único aviso: ni en la respuesta ni en la terminal sale además el de que la conversación va justa de ventana.
+
+Paso 3: la ficha, cerrada. La ficha del encargo, en .gestor/programator/encargos/ con el nombre de su huella, queda en estado cerrado, no atendido ni pendiente. Al reiniciar Programator, el encargo no se vuelve a intentar.
+
+Paso 4: el registro. En .gestor/programator/sesion.log hay una línea «encargo sin enviar, no cabe» con la huella, los tokens y lo que cabe, y debajo un bloque «FALLO en arnés: EncargoQueNoCabe» con la causa probable, que trae las cifras del momento, y qué mirar primero, que remite a esta prueba. No aparece ninguna palabra del texto pegado.
 
 
 

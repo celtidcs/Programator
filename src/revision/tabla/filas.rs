@@ -1,5 +1,4 @@
-//! Cómo se cuenta cada fila de la tabla: de qué modelo base sale, dónde cabe y en qué destaca
-//! (apartados 4.2, 4.5 y 4.6).
+//! Cómo se cuenta cada fila de la tabla: de qué modelo base sale, dónde cabe y en qué destaca.
 //!
 //! Puro: recibe lo ya leído y lo ya medido, y no toca red, disco ni reloj.
 
@@ -12,7 +11,7 @@ use crate::unidades::BYTES_POR_MIB;
 /// `base_model:quantized:mistralai/Devstral-Small-2507`, en las respuestas reales del 28/11/2026.
 const PREFIJO_DEL_MODELO_BASE: &str = "base_model:quantized:";
 
-/// Dónde cabe un fichero, estimado por su tamaño (apartado 4.5). Las cifras van en MiB.
+/// Dónde cabe un fichero, estimado por su tamaño. Las cifras van en MiB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DondeCabe {
     EnteroEnLaTarjeta,

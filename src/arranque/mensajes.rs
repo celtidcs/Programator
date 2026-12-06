@@ -64,6 +64,7 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
             "Comprueba que llama-server esté en ejecución en el puerto configurado o ejecuta \
              «{NOMBRE_DEL_EJECUTABLE} {OPCION_DIAGNOSTICO}» para revisar la GPU y el motor."
         ),
+        Error::VentanaDesbordada { .. } => consejo_de_la_ventana(),
         Error::GgufInvalido { .. } => {
             "Comprueba que el fichero del modelo configurado no esté dañado o incompleto y sea \
              compatible."
@@ -126,6 +127,14 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
     )
 }
 
+/// Qué hacer cuando la conversación no cabe en la ventana del motor: reintentar no sirve.
+fn consejo_de_la_ventana() -> String {
+    "La conversación no cabe en la ventana del motor y reintentarla da lo mismo. Acorta el \
+     encargo o pide que se lean los ficheros con «leer_fichero»; si hace falta, sube «contexto» o \
+     baja «tope_novedades_porcentaje» en la sección [motor] de «programator.toml»."
+        .to_string()
+}
+
 /// Redacta el aviso emitido cuando la guía para el equipo no se pudo publicar en el canal al arrancar.
 pub fn mensaje_fallo_publicar_guia(fallo: &Error) -> String {
     format!(
@@ -157,6 +166,7 @@ pub fn mensaje_fallo_pasada_ciclo(fallo: &Error) -> String {
              con «{NOMBRE_DEL_EJECUTABLE} {OPCION_DIAGNOSTICO}» si el servidor de inferencia sigue \
              activo."
         ),
+        Error::VentanaDesbordada { .. } => consejo_de_la_ventana(),
         Error::Lectura { .. } | Error::Escritura { .. } => {
             "Comprueba que los ficheros del proyecto y del canal sigan siendo accesibles y \
              dispongan de permisos de lectura y escritura."

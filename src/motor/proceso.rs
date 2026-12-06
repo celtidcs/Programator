@@ -10,9 +10,10 @@
 mod cierre;
 mod instalacion;
 mod linea_de_arranque;
+mod salida;
 mod salud;
 
-pub use cierre::registrar_cierre_ordenado;
+pub use cierre::{anotar_el_cierre_en, registrar_cierre_ordenado};
 pub use instalacion::{revisar_motor, MotorInstalado};
 pub use salud::{hay_servidor, hay_servidor_url, EstadoServidor, CABECERA_DE_LA_CLAVE};
 
@@ -20,11 +21,76 @@ use crate::config::MotorConfig;
 use crate::error::{Error, Resultado};
 use crate::motor::clave::{ClaveDelMotor, VARIABLE_DE_LA_CLAVE};
 use crate::motor::mensajes;
+use crate::registro_tecnico::{EventoTecnico, RegistroIntercambiable, RegistroTecnico};
 use cierre::{matar_y_esperar, registrar_para_cierre_ordenado, tomar_hijo, Compartido};
 use linea_de_arranque::linea_de_arranque;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Cuántas veces mira el hilo de la salida si el motor terminó, una vez cerrada su salida de
+/// errores, y cuánto espera entre una mirada y la siguiente: cerrar la salida y terminar no son
+/// el mismo instante. Veinte miradas cada cincuenta milisegundos son un segundo como mucho,
+/// elegido al escribir la 1.5.0 sin medirlo: de sobra para que el sistema recoja un proceso que
+/// ya cerró sus tuberías, y poco para un hilo que no hace nada más. Si se agota sin verlo
+/// terminado, lo anota quien lo suelte (`ServidorLocal::drop`).
+const VECES_QUE_SE_MIRA_SI_TERMINO: u32 = 20;
+const ESPERA_ENTRE_MIRADAS: Duration = Duration::from_millis(50);
+
+/// Cómo se anota que el motor terminó por su cuenta, una sola vez: lo puede ver el hilo que lee
+/// su salida o quien suelta el `ServidorLocal` (la pasada que lo encuentra muerto lo suelta, y
+/// se queda con el proceso antes de que el hilo lo mire).
+#[derive(Debug, Clone)]
+struct Terminacion {
+    registro: RegistroIntercambiable,
+    lanzado: Instant,
+    anotada: Arc<AtomicBool>,
+}
+
+impl Terminacion {
+    fn nueva(registro: RegistroIntercambiable) -> Self {
+        Self {
+            registro,
+            lanzado: Instant::now(),
+            anotada: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Anota cómo terminó el motor, si nadie lo anotó antes.
+    fn anotar(&self, estado: ExitStatus) {
+        if self.anotada.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.registro.anotar(EventoTecnico::MotorTerminado {
+            codigo: estado.code(),
+            senal: crate::plataforma::senal_de_salida(&estado),
+            vivo: self.lanzado.elapsed(),
+        });
+    }
+}
+
+/// Cómo se reparte el modelo al lanzarlo: las capas en la GPU y lo que se deja en la CPU, ya
+/// resueltos por `encaje`, la VRAM libre, en bytes, medida justo antes, y las capas que tiene el
+/// modelo, si se pudieron leer de su cabecera (solo para el registro técnico).
+#[derive(Debug, Clone, Copy)]
+pub struct Reparto {
+    pub capas_gpu: u32,
+    pub en_cpu: crate::motor::encaje::EnCpu,
+    pub vram_libre_antes: Option<u64>,
+    pub capas_del_modelo: Option<u32>,
+}
+
+/// El evento del registro técnico de un motor recién lanzado con `modelo` y `reparto`: del modelo,
+/// solo el nombre de su fichero.
+fn evento_del_arranque(modelo: &Path, reparto: &Reparto) -> EventoTecnico {
+    EventoTecnico::MotorArrancado {
+        modelo: crate::registro_tecnico::eventos::Identificador::de(&modelo.to_string_lossy()),
+        capas_en_tarjeta: Some(reparto.capas_gpu),
+        capas_del_modelo: reparto.capas_del_modelo,
+    }
+}
 
 /// Un `llama-server` lanzado por Programator, que se cierra al soltarlo.
 #[derive(Debug)]
@@ -36,6 +102,11 @@ pub struct ServidorLocal {
     en_cpu: crate::motor::encaje::EnCpu,
     vram_libre_antes: Option<u64>,
     vram_ocupada_mib: Option<u64>,
+    /// Dónde se anota lo que pasa con este motor: lo comparten los hilos que leen su salida, y se
+    /// puede cambiar por otro registro con [`Self::fijar_registro`]. Lleva también cuándo se lanzó.
+    terminacion: Terminacion,
+    /// Si ya se anotó que estaba listo: solo se anota la primera vez.
+    listo_anotado: bool,
 }
 
 impl ServidorLocal {
@@ -45,16 +116,22 @@ impl ServidorLocal {
     /// ver la documentación de `linea_de_arranque`; `en_cpu`, igual, con `"auto"` ya resuelto.
     /// `vram_libre_antes` es la VRAM libre, en
     /// bytes, medida justo antes de lanzarlo; con ella se calcula después lo que ocupa. `clave` es
-    /// la que exigirá el motor en cada petición.
+    /// la que exigirá el motor en cada petición. A `registro` va lo que deja pasar el filtro de su
+    /// salida (`salida`).
     pub fn arrancar(
         config: &MotorConfig,
         binario: &Path,
         modelo: &Path,
-        capas_gpu: u32,
-        en_cpu: crate::motor::encaje::EnCpu,
-        vram_libre_antes: Option<u64>,
+        reparto: Reparto,
         clave: &ClaveDelMotor,
+        registro: Arc<dyn RegistroTecnico>,
     ) -> Resultado<Self> {
+        let Reparto {
+            capas_gpu,
+            en_cpu,
+            vram_libre_antes,
+            ..
+        } = reparto;
         if !binario.exists() {
             return Err(Error::ConfiguracionDelMotor(mensajes::sin_binario(binario)));
         }
@@ -64,13 +141,71 @@ impl ServidorLocal {
         // encontró el binario».
         let argumentos = linea_de_arranque(config, binario, modelo, capas_gpu, en_cpu);
         let hijo = orden_del_motor(binario, &argumentos, clave)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Error::ConfiguracionDelMotor(mensajes::no_se_lanzo(binario, &e)))?;
 
-        let mut servidor = Self::desde_hijo(hijo, modelo, capas_gpu, vram_libre_antes);
+        registro.anotar(evento_del_arranque(modelo, &reparto));
+        let mut servidor =
+            Self::envolver_escuchando(hijo, modelo, capas_gpu, vram_libre_antes, registro);
         servidor.en_cpu = en_cpu;
         registrar_para_cierre_ordenado(&servidor.hijo);
         Ok(servidor)
+    }
+
+    /// Como [`Self::desde_hijo`], y además escucha su salida: dos hilos que la pasan a la terminal
+    /// y al registro, y que, si el motor termina por su cuenta, anotan su código de salida.
+    fn envolver_escuchando(
+        mut hijo: Child,
+        modelo: &Path,
+        capas_gpu: u32,
+        vram_libre_antes: Option<u64>,
+        registro: Arc<dyn RegistroTecnico>,
+    ) -> Self {
+        let salida = hijo.stdout.take();
+        let errores = hijo.stderr.take();
+        let servidor = Self::desde_hijo(hijo, modelo, capas_gpu, vram_libre_antes);
+        servidor.fijar_registro(registro);
+        if let Some(salida) = salida {
+            let registro = servidor.terminacion.registro.clone();
+            std::thread::spawn(move || {
+                salida::escuchar(
+                    std::io::BufReader::new(salida),
+                    &mut |linea| salida::escribir_sin_fallar(&mut std::io::stdout().lock(), linea),
+                    &registro,
+                );
+            });
+        }
+        if let Some(errores) = errores {
+            let hijo = Arc::clone(&servidor.hijo);
+            let terminacion = servidor.terminacion.clone();
+            std::thread::spawn(move || {
+                salida::escuchar(
+                    std::io::BufReader::new(errores),
+                    &mut |linea| salida::escribir_sin_fallar(&mut std::io::stderr().lock(), linea),
+                    &terminacion.registro,
+                );
+                if let Some(estado) = estado_si_termino(&hijo) {
+                    terminacion.anotar(estado);
+                }
+            });
+        }
+        servidor
+    }
+
+    /// Solo para las pruebas de quien prepara el motor: envuelve un proceso ya lanzado, sin
+    /// escuchar su salida ni registrarlo para el cierre ordenado.
+    #[cfg(test)]
+    pub(crate) fn de_prueba(hijo: Child, modelo: &Path) -> Self {
+        Self::desde_hijo(hijo, modelo, 0, None)
+    }
+
+    /// Desde ahora, lo que se anote de este motor, también lo de los hilos que leen su salida, va
+    /// a `registro`. Lo usa la pasada que reutiliza un motor que lanzó otro con el registro nulo,
+    /// como la revisión de modelos.
+    pub fn fijar_registro(&self, registro: Arc<dyn RegistroTecnico>) {
+        self.terminacion.registro.fijar(registro);
     }
 
     /// Envuelve un proceso ya lanzado. No lo registra para el cierre ordenado: eso es de
@@ -88,7 +223,24 @@ impl ServidorLocal {
             en_cpu: crate::motor::encaje::EnCpu::default(),
             vram_libre_antes,
             vram_ocupada_mib: None,
+            terminacion: Terminacion::nueva(RegistroIntercambiable::nuevo(Arc::clone(
+                crate::registro_tecnico::nulo(),
+            ))),
+            listo_anotado: false,
         }
+    }
+
+    /// Anota en el registro técnico cuánto pasó desde que se lanzó hasta que Programator lo vio
+    /// listo; solo la primera vez. Lo llama quien lo comprueba antes de usarlo, así que la cifra
+    /// incluye la espera hasta esa comprobación.
+    pub fn anotar_que_esta_listo(&mut self) {
+        if self.listo_anotado {
+            return;
+        }
+        self.listo_anotado = true;
+        self.terminacion.registro.anotar(EventoTecnico::MotorListo {
+            tardo: self.terminacion.lanzado.elapsed(),
+        });
     }
 
     /// Si el proceso sigue vivo. Un `llama-server` recién lanzado puede no escuchar aún en el
@@ -136,11 +288,38 @@ impl ServidorLocal {
 }
 
 impl Drop for ServidorLocal {
+    /// Lo para y espera a que salga. Si ya había terminado por su cuenta (la pasada que lo
+    /// encuentra muerto lo suelta), antes anota cómo terminó, por si el hilo de su salida no llegó
+    /// a verlo.
     fn drop(&mut self) {
-        if let Some(hijo) = tomar_hijo(&self.hijo) {
+        if let Some(mut hijo) = tomar_hijo(&self.hijo) {
+            if let Ok(Some(estado)) = hijo.try_wait() {
+                self.terminacion.anotar(estado);
+            }
             matar_y_esperar(hijo);
         }
     }
+}
+
+/// Cómo terminó un motor que terminó por su cuenta. `None` si ya no está en el hueco (lo soltó
+/// Programator, que lo anota él si había terminado solo) o si sigue vivo tras mirar
+/// [`VECES_QUE_SE_MIRA_SI_TERMINO`] veces.
+fn estado_si_termino(hijo: &Compartido) -> Option<ExitStatus> {
+    for _ in 0..VECES_QUE_SE_MIRA_SI_TERMINO {
+        {
+            let mut guardia = match hijo.lock() {
+                Ok(guardia) => guardia,
+                Err(envenenado) => envenenado.into_inner(),
+            };
+            match guardia.as_mut().map(Child::try_wait) {
+                None | Some(Err(_)) => return None,
+                Some(Ok(Some(estado))) => return Some(estado),
+                Some(Ok(None)) => {}
+            }
+        }
+        std::thread::sleep(ESPERA_ENTRE_MIRADAS);
+    }
+    None
 }
 
 /// La orden que lanza el motor, sin lanzarla. `Command::new` ya pone el binario como primer
@@ -221,6 +400,10 @@ mod pruebas {
             empezar_en_frio: true,
             umbral_aviso_contexto: 70,
             bytes_por_token: 4,
+            tope_novedades_porcentaje:
+                crate::config::ventana::TOPE_NOVEDADES_POR_DEFECTO_PORCENTAJE,
+            reserva_para_la_respuesta:
+                crate::config::ventana::RESERVA_PARA_LA_RESPUESTA_POR_DEFECTO,
             tiempo_lectura_segundos: crate::config::tiempo_lectura_motor_segundos_por_defecto(),
             tiempo_escritura_segundos: crate::config::tiempo_escritura_motor_segundos_por_defecto(),
             tiempo_total_respuesta_segundos:
@@ -236,6 +419,26 @@ mod pruebas {
         }
     }
 
+    /// El arranque anota las capas del modelo cuando se
+    /// conocen, y del modelo solo el nombre del fichero.
+    #[test]
+    fn el_arranque_anota_las_capas_del_modelo() {
+        let evento = evento_del_arranque(
+            std::path::Path::new("CENTINELA-RUTA/modelos/devstral-Q4_K_M.gguf"),
+            &Reparto {
+                capas_gpu: 31,
+                en_cpu: crate::motor::encaje::EnCpu::default(),
+                vram_libre_antes: None,
+                capas_del_modelo: Some(40),
+            },
+        );
+        let texto = crate::registro_tecnico::mensajes::texto_del_evento(&evento);
+        assert_eq!(
+            texto,
+            "motor arrancado: modelo=devstral-Q4_K_M.gguf capas_en_tarjeta=31 capas_del_modelo=40"
+        );
+    }
+
     /// Sin el binario del motor, el fallo es del motor y sale antes de lanzar nada.
     #[test]
     fn sin_binario_el_fallo_es_del_motor() {
@@ -246,10 +449,14 @@ mod pruebas {
             &config_de_prueba(),
             &binario,
             &carpeta.path().join("m.gguf"),
-            0,
-            crate::motor::encaje::EnCpu::default(),
-            None,
+            Reparto {
+                capas_gpu: 0,
+                en_cpu: crate::motor::encaje::EnCpu::default(),
+                vram_libre_antes: None,
+                capas_del_modelo: None,
+            },
             &ClaveDelMotor::de_texto("k"),
+            Arc::new(crate::registro_tecnico::RegistroNulo),
         )
         .err()
         .unwrap();
@@ -272,10 +479,14 @@ mod pruebas {
             &config,
             std::path::Path::new("no/existe/llama-server.exe"),
             std::path::Path::new("x.gguf"),
-            99,
-            crate::motor::encaje::EnCpu::default(),
-            None,
+            Reparto {
+                capas_gpu: 99,
+                en_cpu: crate::motor::encaje::EnCpu::default(),
+                vram_libre_antes: None,
+                capas_del_modelo: None,
+            },
             &ClaveDelMotor::de_texto("k"),
+            Arc::new(crate::registro_tecnico::RegistroNulo),
         )
         .unwrap_err();
 
@@ -306,6 +517,93 @@ mod pruebas {
         let vivo = ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), 1, None);
         assert!(vivo.sigue_vivo());
         assert_eq!(vivo.modelo(), Path::new("m.gguf"));
+    }
+
+    /// Un motor que se cae deja en el registro su código de salida.
+    #[test]
+    fn un_motor_que_se_cae_deja_su_codigo_de_salida() {
+        let orden = crate::plataforma::ordenes_de_prueba::eco_y_codigo("caido", 3);
+        let hijo = std::process::Command::new(&orden[0])
+            .args(&orden[1..])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let registro = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let _servidor = ServidorLocal::envolver_escuchando(
+            hijo,
+            Path::new("m.gguf"),
+            1,
+            None,
+            Arc::clone(&registro) as Arc<dyn RegistroTecnico>,
+        );
+
+        let limite = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < limite
+            && !registro
+                .lineas()
+                .iter()
+                .any(|l| l.contains("motor terminado"))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let lineas = registro.lineas();
+        let terminado = lineas
+            .iter()
+            .find(|l| l.contains("motor terminado"))
+            .unwrap_or_else(|| panic!("{lineas:?}"));
+        assert!(terminado.contains("codigo=3"), "{terminado}");
+    }
+
+    /// Un motor que terminó solo y que Programator suelta antes de que el hilo de su salida lo
+    /// vea (la pasada que lo encuentra muerto) deja igual su código, y en el último registro que
+    /// se le fijó, no en el de quien lo lanzó.
+    #[test]
+    fn soltar_un_motor_que_termino_solo_anota_su_codigo_en_el_registro_fijado() {
+        let orden = crate::plataforma::ordenes_de_prueba::eco_y_codigo("caido", 3);
+        let mut hijo = std::process::Command::new(&orden[0])
+            .args(&orden[1..])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let limite = Instant::now() + Duration::from_secs(10);
+        while hijo.try_wait().unwrap().is_none() && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let del_lanzamiento = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let de_la_sesion = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let servidor = ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), 1, None);
+        servidor.fijar_registro(Arc::clone(&del_lanzamiento) as Arc<dyn RegistroTecnico>);
+        servidor.fijar_registro(Arc::clone(&de_la_sesion) as Arc<dyn RegistroTecnico>);
+
+        drop(servidor);
+
+        assert!(del_lanzamiento.lineas().is_empty());
+        let lineas = de_la_sesion.lineas();
+        assert_eq!(lineas.len(), 1, "{lineas:?}");
+        assert!(
+            lineas[0].contains("motor terminado: codigo=3"),
+            "{lineas:?}"
+        );
+    }
+
+    /// Un motor que sigue vivo al soltarlo no se anota como terminado: lo paró Programator.
+    #[test]
+    fn soltar_un_motor_vivo_no_lo_anota_como_terminado() {
+        let lento = crate::plataforma::ordenes_de_prueba::tardar_mucho();
+        let hijo = std::process::Command::new(&lento[0])
+            .args(&lento[1..])
+            .spawn()
+            .unwrap();
+        let _guardia = MataAlSoltar(hijo.id());
+        let registro = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let servidor = ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), 1, None);
+        servidor.fijar_registro(Arc::clone(&registro) as Arc<dyn RegistroTecnico>);
+
+        drop(servidor);
+
+        assert!(registro.lineas().is_empty(), "{:?}", registro.lineas());
     }
 
     /// Best-effort: mata el proceso de prueba por identificador aunque la prueba entre en pánico

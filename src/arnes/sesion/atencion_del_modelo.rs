@@ -8,13 +8,14 @@ use super::instrucciones::leer_instrucciones;
 use super::pasada::Pasada;
 use super::publicacion::{self, con_avisos, con_denegaciones, con_veredictos};
 use super::sin_atender::fecha_de_ahora;
-use super::{Ajustes, ModeloPedido, Motores, ResumenPasada};
+use super::{ModeloPedido, Motores, ResumenPasada};
 use crate::arnes::cancelacion::cancelaciones_nuevas_de;
 use crate::arnes::ciclo::{atender_encargo, CancelacionEnCurso, Desenlace, Limites};
-use crate::arnes::contexto::componer_contexto;
+use crate::arnes::contexto::{componer_contexto, Ocupacion};
 use crate::arnes::entregas::EncargoDeLaEntrega;
 use crate::arnes::espacio::{ruta_de_la_conversacion, ruta_de_las_entregas};
 use crate::arnes::herramientas::Repertorio;
+use crate::arnes::novedades::Novedad;
 use crate::arnes::registro::MotorRegistrado;
 use crate::arnes::registro_de_encargos::{EstadoDelEncargo, RegistroDeEncargos};
 use crate::arnes::Ambito;
@@ -24,7 +25,11 @@ use crate::motor::{Mensaje, Motor};
 use crate::motores::preparar::Procedencia;
 use crate::protocolo::respuesta::{identidad_del_buzon, nombre_corto};
 use crate::protocolo::{Canal, DetalleEncargo, Encargo, Latido, ResumenLeido};
+use crate::registro_tecnico::eventos::Huella;
+use crate::registro_tecnico::fallo::{BloqueDeFallo, EstadoDelFallo};
+use crate::registro_tecnico::EventoTecnico;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::Ordering;
 
 /// Cómo se marca el fichero del registro de una conversación: ordena por fecha al listarlos, con
 /// segundos porque dos encargos de la misma pasada pueden empezar en el mismo minuto.
@@ -148,14 +153,39 @@ impl<'a, 'p> Atencion<'a, 'p> {
         Latido::en_atencion(crate::calendario::ahora_local(), detalle.clone())
             .guardar_con_aviso(pasada.ruta_latido, pasada.ajustes.terminal);
 
+        let huella = Huella::de(&encargo.id());
+        pasada
+            .ajustes
+            .registro
+            .anotar(EventoTecnico::EncargoEmpezado {
+                encargo: huella.clone(),
+            });
         let mut avisos_del_encargo = self.avisos_previos(&encargo, pedido, fichas);
-        let conversacion =
-            self.componer_la_conversacion(&encargo, &mut avisos_del_encargo, resumen);
-        let consulta = self.consultar(&encargo, conversacion, numero, fichas);
+        let (conversacion, ocupacion) = self.componer_la_conversacion(&encargo);
+        let ventana = pasada.ajustes.ventana;
+        let reserva = pasada.ajustes.reserva_para_la_respuesta;
+        let no_cabe = crate::arnes::contexto::motivo_si_no_cabe(ocupacion, ventana, reserva);
+        let conocido = EstadoDelFallo {
+            encargo: huella,
+            tokens: Some(ocupacion.tokens()),
+            ventana: Some(ventana),
+            ..EstadoDelFallo::default()
+        };
+        match no_cabe {
+            // Lo que no se envía lleva un solo aviso, el que dice que no se envió: el de la
+            // ocupación avisaría de un desbordamiento que ya no puede pasar.
+            Some(_) => anotar_el_encargo_sin_enviar(pasada.ajustes, ocupacion, &conocido),
+            None => {
+                avisar_de_la_ocupacion(pasada.ajustes, ocupacion, &mut avisos_del_encargo, resumen)
+            }
+        }
+        let enviado = no_cabe.is_none();
+        let consulta = self.consultar(&encargo, conversacion, numero, fichas, no_cabe, conocido);
 
-        // Lo que costó en memoria, medido ya con el encargo terminado. Si no llegó a empezar, no
-        // costó nada: no se usó el modelo.
-        if !consulta.sin_empezar {
+        // Lo que costó en memoria, medido ya con el encargo terminado. Si no llegó a empezar o no
+        // se envió por no caber, no costó nada: no se usó el modelo, y el aviso de las capas
+        // diría que se atendió.
+        if !consulta.sin_empezar && enviado {
             avisos_del_encargo.extend(self.motores.tras_el_encargo());
         }
 
@@ -184,45 +214,72 @@ impl<'a, 'p> Atencion<'a, 'p> {
         avisos
     }
 
-    /// La conversación que se pasa al modelo. Si va justa de contexto, lo avisa en la terminal y lo
-    /// añade a los avisos del encargo y a los de la pasada.
-    fn componer_la_conversacion(
-        &self,
-        encargo: &Encargo,
-        avisos_del_encargo: &mut Vec<String>,
-        resumen: &mut ResumenPasada,
-    ) -> Vec<Mensaje> {
+    /// La conversación que se pasa al modelo, con las novedades dentro de su tope, y lo que ocupa.
+    fn componer_la_conversacion(&mut self, encargo: &Encargo) -> (Vec<Mensaje>, Ocupacion) {
         let pasada = self.pasada;
         let ajustes = pasada.ajustes;
         let catalogo = catalogo_para(pasada, &encargo.de);
+        let novedades = crate::arnes::novedades::recortar(
+            pasada.deltas,
+            crate::arnes::novedades::tope_en_bytes(
+                ajustes.ventana,
+                ajustes.tope_novedades_porcentaje,
+                ajustes.bytes_por_token,
+            ),
+        );
+        anotar_el_recorte(ajustes, &novedades);
         let conversacion = componer_contexto(
             pasada.agente,
             &self.normas,
             &self.estado,
-            pasada.deltas,
+            &novedades,
             encargo,
             &self.recordatorio,
             &catalogo,
         );
-        // El desbordamiento no avisa por sí solo: el motor rechaza y reintenta, y desde fuera
-        // parece que el arnés ha dejado de atender. Esto lo dice antes de que pase.
-        if let Some(aviso) = aviso_de_ocupacion(&conversacion, ajustes) {
-            ajustes.terminal.avisar(&aviso);
-            // Solo en la respuesta de este encargo; el resumen de la pasada guarda una copia.
-            resumen.avisos.push(aviso.clone());
-            avisos_del_encargo.push(aviso);
-        }
-        conversacion
+        let ocupacion = self.ocupacion(&conversacion);
+        ajustes.registro.anotar(EventoTecnico::Ocupacion {
+            tokens: ocupacion.tokens(),
+            contada: matches!(ocupacion, Ocupacion::Contada(_)),
+            ventana: ajustes.ventana,
+        });
+        (conversacion, ocupacion)
+    }
+
+    /// Cuántos tokens ocupa la conversación: los que cuenta el motor o, si no sabe o no pudo, los
+    /// estimados por bytes. Si no pudo, lo dice en la terminal una vez por sesión.
+    fn ocupacion(&mut self, conversacion: &[Mensaje]) -> Ocupacion {
+        let ajustes = self.pasada.ajustes;
+        let cuenta = match self.motor.contar_tokens(conversacion) {
+            Ok(cuenta) => cuenta,
+            Err(fallo) => {
+                if let Some(rechazo) = self.motor.ultimo_rechazo() {
+                    ajustes.registro.anotar(rechazo.evento());
+                }
+                if !ajustes.estimacion_avisada.swap(true, Ordering::Relaxed) {
+                    ajustes.registro.anotar(EventoTecnico::CuentaNoDisponible);
+                    ajustes
+                        .terminal
+                        .avisar(&crate::arnes::contexto::aviso_de_la_estimacion(&fallo));
+                }
+                None
+            }
+        };
+        Ocupacion::de(cuenta, conversacion, ajustes.bytes_por_token)
     }
 
     /// Abre la entrega del encargo, consulta al modelo con la cancelación vigilada y, si lo
-    /// cancelaron, anota las cancelaciones que lo cortaron.
+    /// cancelaron, anota las cancelaciones que lo cortaron. Con `no_cabe`, no lo consulta: el
+    /// encargo se aborta con ese motivo y queda cerrado. `conocido` es lo que el ciclo anota del
+    /// encargo si falla.
     fn consultar(
         &mut self,
         encargo: &Encargo,
         conversacion: Vec<Mensaje>,
         numero: usize,
         fichas: &mut RegistroDeEncargos,
+        no_cabe: Option<String>,
+        conocido: EstadoDelFallo,
     ) -> Consulta {
         let pasada = self.pasada;
         // Fotografía previa a este encargo concreto: `repertorio` es compartido por toda la
@@ -239,7 +296,10 @@ impl<'a, 'p> Atencion<'a, 'p> {
             ruta_de_las_entregas(pasada.carpeta, pasada.agente),
         );
         let cancelacion = comprobar_la_cancelacion(pasada, encargo, fichas);
-        let desenlace = self.consultar_al_modelo(conversacion, numero, cancelacion);
+        let desenlace = match no_cabe {
+            Some(motivo) => Desenlace::Abortado(motivo),
+            None => self.consultar_al_modelo(conversacion, numero, cancelacion, conocido),
+        };
         let leido = match desenlace {
             Desenlace::Cancelado { .. } => anotar_las_cancelaciones(pasada, encargo, fichas),
             _ => pasada.leido.clone(),
@@ -325,11 +385,14 @@ impl<'a, 'p> Atencion<'a, 'p> {
         conversacion: Vec<Mensaje>,
         numero: usize,
         cancelacion: CancelacionEnCurso,
+        conocido: EstadoDelFallo,
     ) -> Desenlace {
         let pasada = self.pasada;
         let ajustes = pasada.ajustes;
         let limites = Limites {
             cancelacion: Some(cancelacion),
+            registro: std::sync::Arc::clone(ajustes.registro),
+            estado_del_encargo: conocido,
             ..ajustes.limites.clone()
         };
         if ajustes.registro_de_conversacion {
@@ -351,6 +414,67 @@ impl<'a, 'p> Atencion<'a, 'p> {
                 &limites,
             )
         }
+    }
+}
+
+/// Si la conversación va justa de contexto, lo avisa en la terminal y lo añade a los avisos del
+/// encargo y a los de la pasada. El desbordamiento no avisa por sí solo: el motor rechaza y
+/// reintenta, y desde fuera parece que el arnés ha dejado de atender. Esto lo dice antes de que
+/// pase.
+fn avisar_de_la_ocupacion(
+    ajustes: &super::Ajustes,
+    ocupacion: Ocupacion,
+    avisos_del_encargo: &mut Vec<String>,
+    resumen: &mut ResumenPasada,
+) {
+    if let Some(aviso) = crate::arnes::contexto::aviso_de_ocupacion(
+        ocupacion,
+        ajustes.ventana,
+        ajustes.umbral_aviso_contexto,
+    ) {
+        ajustes.terminal.avisar(&aviso);
+        // Solo en la respuesta de este encargo; el resumen de la pasada guarda una copia.
+        resumen.avisos.push(aviso.clone());
+        avisos_del_encargo.push(aviso);
+    }
+}
+
+/// Anota en el registro técnico que el encargo no se envía porque no cabe: la línea con las cifras
+/// y el bloque de fallo, que dice cómo se llegó y por dónde investigar. `conocido` trae la huella
+/// del encargo, los tokens y la ventana.
+fn anotar_el_encargo_sin_enviar(
+    ajustes: &super::Ajustes,
+    ocupacion: Ocupacion,
+    conocido: &EstadoDelFallo,
+) {
+    let cabe = crate::arnes::contexto::cabe_en_la_ventana(
+        ajustes.ventana,
+        ajustes.reserva_para_la_respuesta,
+    );
+    ajustes.registro.anotar(EventoTecnico::EncargoSinEnviar {
+        encargo: conocido.encargo.clone(),
+        tokens: ocupacion.tokens(),
+        cabe,
+    });
+    // Si el motor contó los tokens, respondió hace un momento: está vivo. Con la estimación por
+    // bytes no se sabe. No hay intento: no se llamó al motor para responder.
+    let estado = EstadoDelFallo {
+        motor_vivo: matches!(ocupacion, Ocupacion::Contada(_)).then_some(true),
+        ..conocido.clone()
+    };
+    ajustes.registro.anotar(EventoTecnico::Fallo(Box::new(
+        BloqueDeFallo::del_encargo_que_no_cabe(cabe, estado),
+    )));
+}
+
+/// Anota cuántos buzones se recortaron y cuántos bytes se omitieron, si se recortó alguno.
+fn anotar_el_recorte(ajustes: &super::Ajustes, novedades: &[Novedad]) {
+    let recortados: Vec<&Novedad> = novedades.iter().filter(|n| n.omitidos > 0).collect();
+    if !recortados.is_empty() {
+        ajustes.registro.anotar(EventoTecnico::NovedadesRecortadas {
+            buzones: recortados.len(),
+            bytes_omitidos: recortados.iter().map(|n| n.omitidos).sum(),
+        });
     }
 }
 
@@ -388,15 +512,6 @@ fn catalogo_para(pasada: &Pasada, de: &str) -> String {
             String::new()
         }
     }
-}
-
-/// El aviso de que la conversación va justa de contexto, si va.
-fn aviso_de_ocupacion(conversacion: &[Mensaje], ajustes: &Ajustes) -> Option<String> {
-    crate::arnes::contexto::aviso_de_ocupacion(
-        crate::arnes::contexto::tokens_estimados(conversacion, ajustes.bytes_por_token),
-        ajustes.contexto,
-        ajustes.umbral_aviso_contexto,
-    )
 }
 
 /// La marca del fichero donde se registra la conversación: la hora y el número del encargo.

@@ -1,5 +1,5 @@
 //! La tabla de modelos para este equipo: qué modelos de Hugging Face admiten herramientas, si
-//! caben, su licencia y lo que el banco midió de cada uno (especificación de la 1.4.0).
+//! caben, su licencia y lo que el banco midió de cada uno.
 //!
 //! Lo que se mide fuera —la tarjeta, la hora, el registro— llega en [`Entorno`], y Hugging Face
 //! llega como un [`CatalogoDeModelos`], para que esto se pruebe sin red, GPU ni reloj. Lo que se

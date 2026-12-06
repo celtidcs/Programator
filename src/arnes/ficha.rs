@@ -117,10 +117,10 @@ pub mod verbo {
 /// Los ocho verbos que el arnés reconoce, en el orden del repertorio del protocolo.
 ///
 /// **Este orden no es pedagógico: es el que fija la prueba
-/// `el_repertorio_es_exactamente_el_que_fija_la_especificacion` de `herramientas.rs`, de antes de
-/// que este módulo existiera.** `Repertorio::nombres()` se deriva de aquí, así que si este orden y
-/// el de `Repertorio::nombres()` se separan, la derivación cambia el contrato sin que nadie lo pida.
-/// Por eso el orden se copia tal cual, no se reinventa.
+/// `el_repertorio_es_exactamente_el_del_protocolo` de `herramientas.rs`, de antes de que este
+/// módulo existiera.** `Repertorio::nombres()` se deriva de aquí, así que si este orden y el de
+/// `Repertorio::nombres()` se separan, la derivación cambia el contrato sin que nadie lo pida. Por
+/// eso el orden se copia tal cual, no se reinventa.
 pub const REPERTORIO: &[Ficha] = &[
     Ficha {
         nombre: verbo::LEER_FICHERO,

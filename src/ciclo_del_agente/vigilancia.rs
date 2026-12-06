@@ -13,6 +13,7 @@ mod motor_propio;
 use super::configuracion::completar_el_comprobador_de_python;
 use super::guia_del_equipo::republicar_la_guia_del_equipo;
 use super::recordatorio_de_la_tabla::Recordatorio;
+use super::registro_de_la_sesion::estado_fuera_de_un_encargo;
 use crate::VERSION;
 use atencion::atender_si_toca;
 use cola::hay_encargos_en_cola;
@@ -28,10 +29,13 @@ use programator::config::Config;
 use programator::error::Resultado;
 use programator::motor::proceso;
 use programator::motores::MotoresDelCiclo;
+use programator::registro_tecnico::fallo::BloqueDeFallo;
+use programator::registro_tecnico::{EventoTecnico, RegistroTecnico};
 use programator::revision;
 use programator::terminal::TerminalReal;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Lo que el bucle recuerda del canal de una vuelta a la siguiente.
 struct SeguimientoDelCanal {
@@ -64,6 +68,7 @@ pub(super) fn vigilar_el_canal(
     carpeta: &Path,
     carpeta_del_canal: &Path,
     instantanea: Option<sesion::Instantanea>,
+    registro_tecnico: &Arc<dyn RegistroTecnico>,
 ) -> Resultado<()> {
     let mut derivados = DerivadosDeLaConfig::de(&config, carpeta);
 
@@ -113,8 +118,23 @@ pub(super) fn vigilar_el_canal(
             &config,
             &mut seguimiento,
             || {
-                let desenlace =
-                    pasar_por_el_canal(carpeta, &config, &derivados, &servidor_local, &mut revisor);
+                let desenlace = pasar_por_el_canal(
+                    carpeta,
+                    &config,
+                    &derivados,
+                    &servidor_local,
+                    &mut revisor,
+                    registro_tecnico,
+                );
+                if let Err(fallo) = &desenlace {
+                    let motor_vivo = servidor_local
+                        .borrow()
+                        .as_ref()
+                        .map(proceso::ServidorLocal::sigue_vivo);
+                    let estado = estado_fuera_de_un_encargo(&config, motor_vivo);
+                    let bloque = BloqueDeFallo::de(fallo, estado);
+                    registro_tecnico.anotar(EventoTecnico::Fallo(Box::new(bloque)));
+                }
                 if matches!(desenlace, Ok(DesenlacePasada::Atendidos(_))) {
                     ultimo_encargo = std::time::Instant::now();
                 }
@@ -221,19 +241,24 @@ fn pasar_por_el_canal(
     derivados: &DerivadosDeLaConfig,
     servidor_local: &RefCell<Option<proceso::ServidorLocal>>,
     revisor: &mut dyn Revisor,
+    registro_tecnico: &Arc<dyn RegistroTecnico>,
 ) -> Resultado<DesenlacePasada> {
-    let mut motores = MotoresDelCiclo::nuevo(config, servidor_local, carpeta, &TerminalReal);
+    let mut motores = MotoresDelCiclo::nuevo(config, servidor_local, carpeta, &TerminalReal)
+        .con_registro_tecnico(Arc::clone(registro_tecnico));
     sesion::ejecutar_pasada_con_motores(
         carpeta,
         &config.agente.nombre,
-        &sesion::Ajustes::de_la_config(
-            config,
-            &derivados.limites,
-            &config.verificacion,
-            &derivados.preambulo,
-            &derivados.recordatorio,
-            &TerminalReal,
-        ),
+        &sesion::Ajustes {
+            registro: registro_tecnico,
+            ..sesion::Ajustes::de_la_config(
+                config,
+                &derivados.limites,
+                &config.verificacion,
+                &derivados.preambulo,
+                &derivados.recordatorio,
+                &TerminalReal,
+            )
+        },
         &mut motores,
         revisor,
     )

@@ -102,7 +102,7 @@ mod pruebas {
         assert!(toca_buscar(Some("2026-11-25 12:00:00"), &cada(0), ahora));
     }
 
-    /// E2 con el disco: la propuesta copiada al proyecto, con CRLF, queda aceptada tras la pasada
+    /// Con el disco: la propuesta copiada al proyecto, con CRLF, queda aceptada tras la pasada
     /// siguiente; y no se vuelve a buscar hasta que pase el intervalo.
     #[test]
     fn la_propuesta_copiada_queda_aceptada_y_se_guarda_cuando_se_busco() {
@@ -236,7 +236,7 @@ mod pruebas {
         );
     }
 
-    /// E5 y E6: pasado el plazo queda sin confirmar y sale al archivo; lo que espera, no.
+    /// Pasado el plazo queda sin confirmar y sale al archivo; lo que espera, no.
     #[test]
     fn pasado_el_plazo_queda_sin_confirmar_y_sale_al_archivo() {
         let carpeta = tempfile::tempdir().unwrap();

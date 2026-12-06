@@ -67,7 +67,7 @@ fn se_cerro_sin_elegir() -> Error {
 mod pruebas {
     use super::*;
 
-    /// P6: cerrar el diálogo sin elegir no es un fallo de la carpeta configurada, cuyo consejo
+    /// Cerrar el diálogo sin elegir no es un fallo de la carpeta configurada, cuyo consejo
     /// manda a revisar la clave `ruta`.
     #[test]
     fn cerrar_el_dialogo_sin_elegir_no_es_un_fallo_de_la_configuracion() {

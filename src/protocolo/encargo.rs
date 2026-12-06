@@ -9,7 +9,8 @@
 //!    `LATIDO:`, la siguiente línea `Para …`, un encabezado `## ` o un `---`. Quien solo va «con
 //!    copia» no tiene encargo, y la instancia cuenta: `Para Programator 2` no es para la 1.
 //! 2. **El encabezado `## Para <agente>`** es la forma del protocolo anterior. Se
-//!    sigue atendiendo para no perder encargos escritos así.
+//!    sigue atendiendo para no perder encargos escritos así. El encargo llega hasta el siguiente
+//!    encabezado, el siguiente `LATIDO:` o un `---`.
 //! 3. **El marcador `[→ <agente>]`** es una extensión propia de Programator; **el protocolo del
 //!    equipo no lo contempla y ningún otro agente lo escribe hoy**. Se mantiene porque permite
 //!    dirigir una línea suelta a Programator dentro de una sección destinada a otros, cosa que el
@@ -95,9 +96,9 @@ pub fn detectar(agente: &str, de: &str, contenido: &str) -> Vec<Encargo> {
         let recortada = linea.trim();
         let minusculas = recortada.to_lowercase();
 
-        if forma_abierta == Forma::Linea && cierra_un_encargo_en_linea(recortada) {
+        if seccion.is_some() && cierra_la_seccion(forma_abierta, recortada) {
             let latido = latido_de_la_seccion.take();
-            cerrar_seccion(seccion.take(), Forma::Linea, de, latido, &mut encargos);
+            cerrar_seccion(seccion.take(), forma_abierta, de, latido, &mut encargos);
             forma_abierta = Forma::Encabezado;
         }
         if let Some(marca) = crate::protocolo::tras_la_marca_de_latido(recortada) {
@@ -156,6 +157,49 @@ pub fn detectar(agente: &str, de: &str, contenido: &str) -> Vec<Encargo> {
 const SEPARADOR_DE_BLOQUES: &str = "---";
 /// Las marcas de énfasis de markdown que pueden envolver lo que sigue a los dos puntos.
 const ENFASIS: [char; 2] = ['*', '_'];
+
+/// Si la línea termina la sección abierta, que se abrió con la forma `forma`. Un encabezado nuevo
+/// cierra cualquiera, y lo trata [`detectar`] aparte.
+///
+/// La de un encabezado `## Para …` acaba también en el siguiente latido o en un `---`: sin eso, una
+/// intervención nueva escrita debajo entraría en el texto del encargo y, como el identificador se
+/// calcula sobre ese texto, el mismo encargo cambiaría de identificador y se volvería a atender
+/// como «Segunda atención». Una línea `Para …` no la cierra: en el protocolo anterior, la sección
+/// de un encabezado podía llevar dentro detalles en una línea `Para Programator: …`.
+fn cierra_la_seccion(forma: Forma, recortada: &str) -> bool {
+    match forma {
+        Forma::Linea => cierra_un_encargo_en_linea(recortada),
+        Forma::Encabezado => cierra_un_encargo_de_encabezado(recortada),
+        Forma::Marcador => false,
+    }
+}
+
+/// Si la línea termina un encargo que empezó en un encabezado `## Para …`, además del encabezado
+/// siguiente: el siguiente latido o un separador de bloques.
+fn cierra_un_encargo_de_encabezado(recortada: &str) -> bool {
+    crate::protocolo::es_linea_de_latido(recortada) || recortada == SEPARADOR_DE_BLOQUES
+}
+
+/// Si `anterior`, el texto de un encargo de encabezado tal como lo cortaba Programator antes de la
+/// 1.5.0 (solo en el encabezado siguiente), es el mismo encargo que `actual`, cortado ya también en
+/// el latido o el `---` siguientes: `actual` y, detrás, a partir de una de esas líneas, lo que se
+/// le pegaba. Con él, un encargo atendido antes de la 1.5.0 no se vuelve a atender solo porque
+/// ahora se corta antes y le cambia el identificador.
+pub fn es_el_mismo_cortado_antes(anterior: &str, actual: &str) -> bool {
+    let anterior = crate::protocolo::identificador::texto_normalizado(anterior);
+    let actual = crate::protocolo::identificador::texto_normalizado(actual);
+    let Some(resto) = anterior.strip_prefix(&actual) else {
+        return false;
+    };
+    let Some(resto) = resto.strip_prefix('\n') else {
+        return false;
+    };
+    resto
+        .lines()
+        .map(str::trim)
+        .find(|linea| !linea.is_empty())
+        .is_some_and(cierra_un_encargo_de_encabezado)
+}
 
 /// Si la línea termina un encargo que empezó en una línea `Para …`: el siguiente latido, un
 /// separador de bloques o una línea que encarga algo a otro agente, o a este otra vez, con las
@@ -245,7 +289,7 @@ mod pruebas {
         assert_eq!(encargos[0].latido, None);
     }
 
-    /// B4: el mismo texto en dos intervenciones son dos encargos, con identificadores distintos.
+    /// El mismo texto en dos intervenciones son dos encargos, con identificadores distintos.
     #[test]
     fn el_mismo_texto_en_dos_intervenciones_da_dos_identificadores() {
         let texto = "LATIDO: 2026-11-25 10:00:00\nPara Programator: repite\n\
@@ -257,7 +301,7 @@ mod pruebas {
         assert_ne!(encargos[0].id(), encargos[1].id());
     }
 
-    /// B1: el mismo buzón con CRLF da los mismos identificadores.
+    /// El mismo buzón con CRLF da los mismos identificadores.
     #[test]
     fn el_buzon_con_crlf_da_los_mismos_identificadores() {
         let lf = "LATIDO: 2026-11-25 10:00:00\nPara Programator: uno\nsigue\n";
@@ -285,6 +329,54 @@ mod pruebas {
             "no debe invadir la sección siguiente"
         );
         assert_eq!(encargos[0].de, "codex.md");
+    }
+
+    /// El encargo de encabezado acaba en el siguiente
+    /// latido o `---`, como dice la guía, y lo que se escriba después, o los saltos de línea del
+    /// final, no le cambian el texto ni el identificador.
+    #[test]
+    fn un_encargo_de_encabezado_acaba_en_el_siguiente_latido_o_separador() {
+        let solo = "LATIDO: 2026-12-06 09:46:11\n\n## Para Programator: U1\n\nHaz esto.\n";
+        let id_solo = detectar("Programator", "a.md", solo)[0].id();
+        for detras in [
+            "\nLATIDO: 2026-12-06 09:49:07\n\nOtra cosa.\n",
+            "\n---\n\nOtra cosa.\n",
+            "\n\n\n",
+        ] {
+            let encargos = detectar("Programator", "a.md", &format!("{solo}{detras}"));
+            assert_eq!(encargos.len(), 1, "{detras:?}");
+            assert_eq!(encargos[0].texto, "U1\n\nHaz esto.", "{detras:?}");
+            assert_eq!(encargos[0].id(), id_solo, "{detras:?}");
+        }
+    }
+
+    #[test]
+    fn el_texto_cortado_antes_de_la_1_5_0_se_reconoce_solo_si_lo_que_sobra_empieza_en_un_corte() {
+        let actual = "U1\n\nHaz esto.";
+        assert!(es_el_mismo_cortado_antes(
+            "U1\n\nHaz esto.\n\nLATIDO: 2026-12-06 09:49:07",
+            actual
+        ));
+        assert!(es_el_mismo_cortado_antes(
+            "U1\n\nHaz esto.\n---\nlo de después",
+            actual
+        ));
+        assert!(!es_el_mismo_cortado_antes(
+            "U1\n\nHaz esto.\nY más.\nLATIDO: 2026-12-06 09:49:07",
+            actual
+        ));
+        assert!(!es_el_mismo_cortado_antes("U1\n\nHaz esto.", actual));
+        assert!(!es_el_mismo_cortado_antes("U1\n\nHaz esto. Y más.", actual));
+        // El corte va en una línea propia: pegado a la última línea del encargo, no lo es.
+        assert!(!es_el_mismo_cortado_antes(
+            "U1\n\nHaz esto.---\nluego",
+            actual
+        ));
+        // Se compara normalizado como el identificador: CRLF y espacios al final no cuentan.
+        assert!(es_el_mismo_cortado_antes(
+            "U1\r\n\r\nHaz esto.  \r\n\r\nLATIDO: x\r\nY más.\r\n",
+            actual
+        ));
     }
 
     #[test]
@@ -686,6 +778,38 @@ mod pruebas {
             cuerpo("## Para Programator\n\nrevisión: buscar\n"),
             "revisión: buscar",
             "con encabezado, el texto entero, como antes"
+        );
+    }
+
+    /// Las líneas reales del 04/12/2026: los informes de un agente citaban encargos y
+    /// Programator los atendió como suyos.
+    #[test]
+    fn las_citas_de_un_informe_no_son_encargos() {
+        let informe = "LATIDO: 2026-11-22 19:23:08\n\
+             Para Claude 2: informe de la prueba.\n\
+             Ese encargo no se atendió (7a). Lo reenvié, con el mismo texto, como intervención \
+             nueva con LATIDO 19:12:03 y la primera línea «Para Programator: módulo de operaciones \
+             aritméticas (reenvío: el anterior quedó en tu instantánea inicial).». Este sí se \
+             atendió.\n\
+             - Publiqué «para Gemini 2: cancelar: P4-COLA» y «Para Programator: cancelar: \
+             P4-LARGO».\n\
+             - El encargo `Para Programator: escribe es_palindromo` salió bien.\n";
+        assert!(detectar("Programator", "probador.md", informe).is_empty());
+    }
+
+    /// Una cita dentro de un encargo de verdad no lo corta: sigue entero hasta el siguiente latido.
+    #[test]
+    fn una_cita_dentro_de_un_encargo_no_lo_corta() {
+        let buzon = "LATIDO: 2026-12-04 10:00:00\n\
+             Para Programator: revisa el informe\n\
+             Donde dice «Para Claude 1: hecho», cambia la hora.\n\
+             LATIDO: 2026-12-04 11:00:00\n";
+        let encargos = detectar("Programator", "a.md", buzon);
+        assert_eq!(encargos.len(), 1);
+        assert!(
+            encargos[0].texto.contains("cambia la hora"),
+            "{}",
+            encargos[0].texto
         );
     }
 }

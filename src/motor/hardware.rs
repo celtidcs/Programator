@@ -113,7 +113,7 @@ mod pruebas {
     /// compararlo a mano con la salida de una sonda desechable. No se afirma
     /// nada por assert porque el resultado depende del hardware; el valor de esta prueba es la
     /// inspección visual con `--nocapture`, y se deja puesta para el futuro.
-    /// A2: se lanza a mano en cada sistema (`cargo test --lib motor::hardware -- --ignored
+    /// Se lanza a mano en cada sistema (`cargo test --lib motor::hardware -- --ignored
     /// --nocapture`), como la de la GPU. Lo que se mide depende de la máquina; lo que se afirma es
     /// que en Windows y Linux se mide y que es coherente.
     #[test]

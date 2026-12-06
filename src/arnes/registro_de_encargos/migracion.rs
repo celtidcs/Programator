@@ -4,7 +4,10 @@
 //!   Sin migrarlo, todo lo antiguo de los buzones se volvería a atender al cambiar de versión,
 //!   porque la instantánea inicial no se toma si `lectura.json` existe. Si todavía no hay carpeta
 //!   de encargos, los encargos por debajo del desplazamiento de cada buzón se anotan como vistos,
-//!   salvo los que esperan en la cola.
+//!   salvo los que esperan en la cola. Un buzón que `lectura.json` no conoce se da por visto
+//!   entero si Programator ya respondió en el canal, como haría la instantánea (desde la 1.5.0).
+//!   Un buzón que apareció después de escribirse `lectura.json` no tiene desplazamiento; sin esta
+//!   regla, todo su contenido antiguo se atendería como encargos nuevos.
 //! - **`pendientes.toml`.** Cada pendiente pasa al registro como pendiente, con sus intentos y su
 //!   motivo, y el fichero se renombra a `pendientes.toml.migrado`. Si no se entiende, se deja
 //!   intacto y la pasada falla con el error que lo nombra, como en la 1.1.0.
@@ -31,6 +34,9 @@ pub struct Entrada<'a> {
     pub lectura: &'a RegistroLectura,
     /// Cada buzón ajeno con su contenido de ahora.
     pub buzones: &'a [(String, String)],
+    /// El buzón propio de Programator. Solo se lee si hay que migrar, para saber si ya respondió
+    /// en este canal. Si no existe, no respondió.
+    pub ruta_del_buzon_propio: &'a Path,
     /// El nombre del agente, para detectar sus encargos.
     pub agente: &'a str,
     /// La fecha que se anota en las fichas nuevas.
@@ -48,9 +54,17 @@ pub fn migrar(registro: &mut RegistroDeEncargos, entrada: &Entrada) -> Resultado
     let cola = pendientes::leer(entrada.ruta_de_los_pendientes)?;
 
     if viene_de_la_1_1 {
-        for encargo in
-            vistos_por_la_lectura(entrada.lectura, entrada.buzones, entrada.agente, &cola)
-        {
+        // Sin buzón propio, no respondió. Si existe y no se puede leer, se para aquí: tomarlo por
+        // vacío haría atender de nuevo todo lo que el registro no conoce.
+        let ya_respondio = entrada.ruta_del_buzon_propio.exists()
+            && crate::protocolo::tiene_intervenciones(&ficheros::leer(
+                entrada.ruta_del_buzon_propio,
+            )?);
+        let leido = Leido {
+            lectura: entrada.lectura,
+            ya_respondio,
+        };
+        for encargo in vistos_por_la_lectura(&leido, entrada.buzones, entrada.agente, &cola) {
             registro.anotar(&encargo, entrada.fecha, EstadoDelEncargo::Visto);
         }
     }
@@ -74,10 +88,19 @@ pub fn migrar(registro: &mut RegistroDeEncargos, entrada: &Entrada) -> Resultado
     Ok(())
 }
 
+/// Lo que se sabe de lo leído antes de migrar.
+pub struct Leido<'a> {
+    /// El registro de lectura, tal como se guardó.
+    pub lectura: &'a RegistroLectura,
+    /// Si Programator ya respondió alguna vez en este canal.
+    pub ya_respondio: bool,
+}
+
 /// Los encargos que la 1.1.0 ya había leído: los que caben en el desplazamiento guardado de cada
-/// buzón, salvo los que esperan en la cola. Si el buzón encogió desde entonces, todo él.
+/// buzón, salvo los que esperan en la cola. Si el buzón encogió desde entonces, todo él. Un buzón
+/// sin desplazamiento guardado, todo él si Programator ya respondió en el canal y nada si no.
 pub fn vistos_por_la_lectura(
-    lectura: &RegistroLectura,
+    leido: &Leido,
     buzones: &[(String, String)],
     agente: &str,
     cola: &Cola,
@@ -85,9 +108,12 @@ pub fn vistos_por_la_lectura(
     buzones
         .iter()
         .filter_map(|(nombre, contenido)| {
-            let leidos = lectura.bytes_leidos(nombre)?;
-            let leido = contenido.get(..leidos).unwrap_or(contenido);
-            Some(detectar(agente, nombre, leido))
+            let visto = match leido.lectura.bytes_leidos(nombre) {
+                Some(leidos) => contenido.get(..leidos).unwrap_or(contenido),
+                None if leido.ya_respondio => contenido,
+                None => return None,
+            };
+            Some(detectar(agente, nombre, visto))
         })
         .flatten()
         .filter(|encargo| !cola.contiene(encargo))
@@ -149,6 +175,15 @@ mod pruebas {
         lectura
     }
 
+    /// Lo leído de un canal donde Programator todavía no había respondido: el caso de las pruebas
+    /// anteriores a la 1.5.0.
+    fn sin_responder(lectura: &RegistroLectura) -> Leido<'_> {
+        Leido {
+            lectura,
+            ya_respondio: false,
+        }
+    }
+
     fn encargo_de_la_cola(texto: &str) -> Encargo {
         Encargo {
             de: "claude.md".into(),
@@ -164,7 +199,8 @@ mod pruebas {
         let lectura = lectura_hasta("claude.md", &texto[..leidos]);
         let buzones = vec![("claude.md".to_string(), texto)];
 
-        let vistos = vistos_por_la_lectura(&lectura, &buzones, AGENTE, &Cola::default());
+        let vistos =
+            vistos_por_la_lectura(&sin_responder(&lectura), &buzones, AGENTE, &Cola::default());
 
         let textos: Vec<_> = vistos.iter().map(|e| e.texto.as_str()).collect();
         assert_eq!(textos, ["Para Programator: uno", "Para Programator: dos"]);
@@ -178,7 +214,7 @@ mod pruebas {
         let mut cola = Cola::default();
         cola.anotar_fallo(&encargo_de_la_cola("Para Programator: dos"), "f", "m", 9);
 
-        let vistos = vistos_por_la_lectura(&lectura, &buzones, AGENTE, &cola);
+        let vistos = vistos_por_la_lectura(&sin_responder(&lectura), &buzones, AGENTE, &cola);
 
         assert_eq!(vistos.len(), 1);
         assert_eq!(vistos[0].texto, "Para Programator: uno");
@@ -189,12 +225,93 @@ mod pruebas {
         let (texto, _) = buzon(false);
         let buzones = vec![("claude.md".to_string(), texto)];
         let vistos = vistos_por_la_lectura(
-            &RegistroLectura::default(),
+            &sin_responder(&RegistroLectura::default()),
             &buzones,
             AGENTE,
             &Cola::default(),
         );
         assert!(vistos.is_empty());
+    }
+
+    /// Un canal antiguo en pequeño: el registro conoce `claude.md`, no `probador.md`, y
+    /// Programator ya había respondido. Todo `probador.md` se da por visto.
+    #[test]
+    fn un_buzon_que_la_lectura_no_conoce_se_da_por_visto_si_programator_ya_respondio() {
+        let (texto, leidos) = buzon(true);
+        let lectura = lectura_hasta("claude.md", &texto[..leidos]);
+        let buzones = vec![
+            ("claude.md".to_string(), texto.clone()),
+            ("probador.md".to_string(), texto),
+        ];
+        let leido = Leido {
+            lectura: &lectura,
+            ya_respondio: true,
+        };
+
+        let vistos = vistos_por_la_lectura(&leido, &buzones, AGENTE, &Cola::default());
+
+        let de_probador: Vec<_> = vistos
+            .iter()
+            .filter(|e| e.de == "probador.md")
+            .map(|e| e.texto.as_str())
+            .collect();
+        assert_eq!(
+            de_probador,
+            [
+                "Para Programator: uno",
+                "Para Programator: dos",
+                "Para Programator: tres"
+            ]
+        );
+        // Lo que `claude.md` escribió después de la lectura sigue sin verse, como antes.
+        assert_eq!(vistos.iter().filter(|e| e.de == "claude.md").count(), 2);
+    }
+
+    /// Con el buzón propio en disco, la migración entera deja `probador.md` sin pendientes si
+    /// el buzón de Programator tiene latidos, y con ellos pendientes si no.
+    #[test]
+    fn la_migracion_mira_el_buzon_propio_para_decidir() {
+        for (propio, quedan_pendientes) in [
+            (
+                "# Programator\n\nLATIDO: 2026-11-30 10:00:00\nhecho\n",
+                false,
+            ),
+            ("# Programator\n", true),
+        ] {
+            let carpeta_temporal = tempfile::tempdir().unwrap();
+            let carpeta = carpeta_temporal.path().join("encargos");
+            let ruta_propio = carpeta_temporal.path().join("programator.md");
+            std::fs::write(&ruta_propio, propio).unwrap();
+            let (texto, _) = buzon(false);
+            let buzones = vec![("probador.md".to_string(), texto)];
+            let lectura = RegistroLectura::default();
+            let mut registro = RegistroDeEncargos::default();
+
+            migrar(
+                &mut registro,
+                &Entrada {
+                    carpeta_de_los_encargos: &carpeta,
+                    ruta_de_los_pendientes: &carpeta_temporal.path().join("pendientes.toml"),
+                    lectura: &lectura,
+                    buzones: &buzones,
+                    ruta_del_buzon_propio: &ruta_propio,
+                    agente: AGENTE,
+                    fecha: "f",
+                },
+            )
+            .unwrap();
+
+            let vistos = registro
+                .fichas()
+                .iter()
+                .filter(|f| f.estado == EstadoDelEncargo::Visto)
+                .count();
+            assert_eq!(
+                vistos == 0,
+                quedan_pendientes,
+                "con el buzón propio {propio:?}"
+            );
+        }
     }
 
     #[test]
@@ -216,7 +333,7 @@ mod pruebas {
         assert_eq!(fichas[0].estado, EstadoDelEncargo::Pendiente);
     }
 
-    /// B5: una cola escrita por la 1.1.0, tal cual, pasa al registro y se renombra.
+    /// Una cola escrita por la 1.1.0, tal cual, pasa al registro y se renombra.
     #[test]
     fn una_cola_de_la_1_1_se_migra_con_sus_intentos_y_se_renombra() {
         let carpeta_temporal = tempfile::tempdir().unwrap();
@@ -238,6 +355,7 @@ mod pruebas {
                 ruta_de_los_pendientes: &ruta_cola,
                 lectura: &RegistroLectura::default(),
                 buzones: &[],
+                ruta_del_buzon_propio: &carpeta_temporal.path().join("programator.md"),
                 agente: AGENTE,
                 fecha: "2026-11-25 10:00:00",
             },
@@ -269,6 +387,7 @@ mod pruebas {
                 ruta_de_los_pendientes: &ruta_cola,
                 lectura: &RegistroLectura::default(),
                 buzones: &[],
+                ruta_del_buzon_propio: &carpeta_temporal.path().join("programator.md"),
                 agente: AGENTE,
                 fecha: "f",
             },
@@ -293,6 +412,7 @@ mod pruebas {
             ruta_de_los_pendientes: &ruta_cola,
             lectura: &lectura,
             buzones: &buzones,
+            ruta_del_buzon_propio: &carpeta_temporal.path().join("programator.md"),
             agente: AGENTE,
             fecha: "f",
         };

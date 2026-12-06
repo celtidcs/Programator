@@ -108,7 +108,7 @@ mod pruebas {
         );
     }
 
-    /// Q1: si alguna orden lleva `{fichero}`, la sección dice qué es; si ninguna lo lleva, no.
+    /// Si alguna orden lleva `{fichero}`, la sección dice qué es; si ninguna lo lleva, no.
     #[test]
     fn se_explica_el_marcador_del_fichero_solo_si_alguna_orden_lo_lleva() {
         let con = componer(

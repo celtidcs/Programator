@@ -348,6 +348,11 @@ pub(crate) fn respuesta_ilegible(causa: &dyn std::fmt::Display) -> String {
     format!("respuesta ilegible: {causa}")
 }
 
+/// Una respuesta del motor que no trae el campo que se esperaba de esa ruta.
+pub(crate) fn respuesta_sin_campo(ruta: &str, campo: &str) -> String {
+    format!("la respuesta de «{ruta}» no trae «{campo}»")
+}
+
 /// El motor cerró la respuesta en streaming sin decir por qué terminaba.
 pub(crate) fn flujo_sin_terminar() -> String {
     "el motor cerró la respuesta antes de terminarla".to_string()

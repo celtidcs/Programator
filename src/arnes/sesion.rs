@@ -44,6 +44,8 @@ mod pruebas_motores;
 #[cfg(test)]
 mod pruebas_registro;
 #[cfg(test)]
+mod pruebas_registro_tecnico;
+#[cfg(test)]
 mod pruebas_respuesta;
 mod publicacion;
 mod reparto;
@@ -126,14 +128,23 @@ pub struct Ajustes<'a> {
     /// Va aparte del preámbulo porque **el sitio importa**: medido el 22/09/2026, las mismas normas
     /// de código en el mensaje de sistema no cambian lo que escribe, y pegadas al encargo sí.
     pub recordatorio: Option<&'a Path>,
-    /// Tamaño del contexto en tokens configurado para el motor. Se usa para estimar si la
-    /// conversación va justa de espacio.
-    pub contexto: u32,
+    /// La ventana de una conversación, en tokens: `[motor] contexto` entre `[motor] paralelo`,
+    /// porque llama-server reparte el contexto entre sus conversaciones en paralelo
+    /// (`config::ventana::ventana_por_conversacion`). Con ella se decide si lo que se envía
+    /// cabe, cuándo se avisa de que va justo y el tope de las novedades. Con un servidor ajeno se
+    /// supone la que dice la configuración.
+    pub ventana: u32,
     /// A partir de qué porcentaje de la ventana se avisa de que la conversación va justa.
     pub umbral_aviso_contexto: u32,
     /// Cuántos bytes se cuentan por token al estimar la ocupación. Es una aproximación que
     /// depende del modelo y del idioma.
     pub bytes_por_token: u32,
+    /// Qué parte de la ventana, en porcentaje, pueden ocupar las novedades del canal
+    /// (`[motor] tope_novedades_porcentaje`).
+    pub tope_novedades_porcentaje: u32,
+    /// Cuántos tokens de la ventana se dejan para la respuesta: lo que no cabe con ellos libres no
+    /// se envía (`[motor] reserva_para_la_respuesta`).
+    pub reserva_para_la_respuesta: u32,
     /// Tope de bytes que se entregan al modelo en una lectura de fichero.
     pub tope_lectura_bytes: usize,
     /// Nombre del fichero donde se escribe el estado del arnés en cada sondeo.
@@ -160,7 +171,17 @@ pub struct Ajustes<'a> {
     /// Por dónde se cuenta en la terminal lo que pasa en la pasada. La pone `main`, que es quien
     /// decide qué se imprime; las pruebas pasan una de mentira para ver lo que se avisa.
     pub terminal: &'a dyn Terminal,
+    /// Si ya se avisó de que el motor no pudo contar los tokens. Los ajustes se rehacen en cada
+    /// pasada, y el aviso sale una vez por sesión: el de los constructores vive lo que el proceso.
+    pub estimacion_avisada: &'a std::sync::atomic::AtomicBool,
+    /// El registro técnico de la sesión (`sesion.log`). Los constructores ponen el nulo; el ciclo
+    /// del agente pone el suyo.
+    pub registro: &'a std::sync::Arc<dyn crate::registro_tecnico::RegistroTecnico>,
 }
+
+/// El aviso de la estimación de toda la sesión: uno por proceso.
+static ESTIMACION_AVISADA_EN_ESTA_SESION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 impl<'a> Ajustes<'a> {
     /// Los ajustes mínimos: los límites del ciclo, sin verificación y con las normas completas.
@@ -174,9 +195,13 @@ impl<'a> Ajustes<'a> {
             verificacion,
             preambulo: None,
             recordatorio: None,
-            contexto: crate::config::CONTEXTO_POR_DEFECTO,
+            ventana: crate::config::CONTEXTO_POR_DEFECTO / crate::config::PARALELO_POR_DEFECTO,
             umbral_aviso_contexto: crate::config::UMBRAL_AVISO_CONTEXTO_POR_DEFECTO_PORCENTAJE,
             bytes_por_token: crate::config::BYTES_POR_TOKEN_POR_DEFECTO,
+            tope_novedades_porcentaje:
+                crate::config::ventana::TOPE_NOVEDADES_POR_DEFECTO_PORCENTAJE,
+            reserva_para_la_respuesta:
+                crate::config::ventana::RESERVA_PARA_LA_RESPUESTA_POR_DEFECTO,
             tope_lectura_bytes: crate::config::tope_lectura_por_defecto(),
             fichero_latido: crate::config::FICHERO_LATIDO_POR_DEFECTO,
             intervalo_segundos: crate::config::intervalo_por_defecto(),
@@ -190,6 +215,8 @@ impl<'a> Ajustes<'a> {
             // mismo antes de la pasada, y nadie más lo toca a la vez.
             buzon_estable_tras: std::time::Duration::ZERO,
             terminal,
+            estimacion_avisada: &ESTIMACION_AVISADA_EN_ESTA_SESION,
+            registro: crate::registro_tecnico::nulo(),
         }
     }
 
@@ -208,9 +235,11 @@ impl<'a> Ajustes<'a> {
             verificacion,
             preambulo: Some(preambulo),
             recordatorio: Some(recordatorio),
-            contexto: config.motor.contexto,
+            ventana: crate::config::ventana::ventana_por_conversacion(&config.motor),
             umbral_aviso_contexto: config.motor.umbral_aviso_contexto,
             bytes_por_token: config.motor.bytes_por_token,
+            tope_novedades_porcentaje: config.motor.tope_novedades_porcentaje,
+            reserva_para_la_respuesta: config.motor.reserva_para_la_respuesta,
             tope_lectura_bytes: config.ciclo.tope_lectura_bytes,
             fichero_latido: &config.ciclo.fichero_latido,
             intervalo_segundos: config.ciclo.intervalo_segundos,
@@ -224,6 +253,8 @@ impl<'a> Ajustes<'a> {
                 config.ciclo.buzon_estable_tras_ms,
             ),
             terminal,
+            estimacion_avisada: &ESTIMACION_AVISADA_EN_ESTA_SESION,
+            registro: crate::registro_tecnico::nulo(),
         }
     }
 }

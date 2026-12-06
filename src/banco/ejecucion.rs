@@ -105,6 +105,14 @@ impl Motor for MotorMedido {
     fn ultimo_consumo(&self) -> Option<Consumo> {
         self.interno.ultimo_consumo()
     }
+
+    fn ultimo_rechazo(&self) -> Option<crate::motor::Rechazo> {
+        self.interno.ultimo_rechazo()
+    }
+
+    fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
+        self.interno.contar_tokens(conversacion)
+    }
 }
 
 /// Lo que deja un encargo, listo para comprobar y puntuar.
@@ -198,8 +206,8 @@ pub fn pasar_encargo(
     )?;
 
     let inicio = reloj.transcurrido();
-    // El tiempo máximo corta también el ciclo, no solo la cuenta del final: en la tanda del
-    // 11/11/2026 hubo pasadas de 1327 s con un tope de 900 s. El plazo va con el reloj inyectado,
+    // El tiempo máximo corta también el ciclo, no solo la cuenta del final: si no, una pasada
+    // podría seguir llamando al motor mucho después del tope. El plazo va con el reloj inyectado,
     // que en uso real es el de verdad, el que gasta el motor; sin hora representable no hay plazo
     // y solo se cuenta al final.
     let limites = Limites {
@@ -315,6 +323,10 @@ mod pruebas {
         fn responder(&mut self, conversacion: &[Mensaje]) -> Resultado<Respuesta> {
             self.reloj.adelantar(self.cada_respuesta);
             self.interno.responder(conversacion)
+        }
+
+        fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
+            self.interno.contar_tokens(conversacion)
         }
     }
 
@@ -626,7 +638,7 @@ mod pruebas {
         assert!(error.to_string().contains("ya existe"));
     }
 
-    /// El banco recoge las entregas de la carpeta del agente que se configuró (`c12c248`), no de
+    /// El banco recoge las entregas de la carpeta del agente que se configuró, no de
     /// la de fábrica: con otro nombre, lo de `.gestor/candidatos/programator` no es suyo.
     #[test]
     fn recoge_las_entregas_del_agente_con_su_nombre_y_no_las_de_fabrica() {
@@ -649,5 +661,58 @@ mod pruebas {
 
         assert!(recogida.entrega("suya.rs").is_some());
         assert!(recogida.entrega("ajena.rs").is_none());
+    }
+
+    /// Lo que cuenta el motor de prueba: una cifra que la estimación por bytes de una
+    /// conversación corta no da nunca.
+    const TOKENS_CONTADOS: u32 = 4_321;
+
+    /// El motor que mide el consumo del banco tiene que reenviar la cuenta de tokens al motor que
+    /// envuelve: si no, el banco estimaría por bytes aunque el motor supiera contar.
+    #[test]
+    fn el_motor_medido_devuelve_la_cuenta_del_motor_que_envuelve() {
+        let mut medido = MotorMedido {
+            interno: Box::new(MotorDoble::con_guion(vec![]).con_cuenta(TOKENS_CONTADOS)),
+            acumulado: Rc::new(RefCell::new(ConsumoAcumulado::default())),
+        };
+
+        assert_eq!(medido.contar_tokens(&[]).unwrap(), Some(TOKENS_CONTADOS));
+    }
+
+    /// Una pasada del banco con un motor que sabe contar anota la ocupación contada por el
+    /// motor, no la estimada.
+    #[test]
+    fn una_pasada_del_banco_con_un_motor_que_cuenta_usa_su_cuenta() {
+        let carpeta_temporal = tempfile::tempdir().unwrap();
+        let encargo = encargo_en(carpeta_temporal.path(), "E01", &[]);
+        let motor = MotorDoble::con_guion(vec![Respuesta::Texto("Hecho.".into())])
+            .con_cuenta(TOKENS_CONTADOS);
+        let carpeta = carpeta_del_encargo(&carpeta_temporal.path().join("tanda"), "E01", 42);
+        preparar_carpeta(&carpeta, &encargo, &preparacion()).unwrap();
+        let mentira = std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let registro: std::sync::Arc<dyn crate::registro_tecnico::RegistroTecnico> =
+            mentira.clone();
+        let limites = Limites::default();
+        let verificacion = Verificacion::default();
+        let ajustes = Ajustes {
+            registro: &registro,
+            ..Ajustes::con_limites(&limites, &verificacion, &crate::terminal::TerminalReal)
+        };
+
+        pasar_encargo(
+            &carpeta,
+            &encargo,
+            &preparacion(),
+            &ajustes,
+            &mut motor_una_vez(motor),
+            &mut reloj(),
+        )
+        .unwrap();
+
+        let lineas = mentira.lineas().join("\n");
+        assert!(
+            lineas.contains(&format!("tokens={TOKENS_CONTADOS} (contados)")),
+            "{lineas}"
+        );
     }
 }

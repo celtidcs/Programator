@@ -14,7 +14,7 @@ pub mod migracion;
 
 use crate::arnes::prioridad::Prioridad;
 use crate::calendario::FechaHora;
-use crate::protocolo::encargo::{Encargo, Forma};
+use crate::protocolo::encargo::{es_el_mismo_cortado_antes, Encargo, Forma};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +30,9 @@ pub enum EstadoDelEncargo {
     Atendido,
     /// Quien lo encargó lo canceló.
     Cancelado,
-    /// Agotó los intentos que se admiten (`[ciclo] intentos_por_encargo`) y se cerró con aviso.
+    /// Se cerró sin respuesta del modelo: agotó los intentos que se admiten
+    /// (`[ciclo] intentos_por_encargo`) y se cerró con aviso, o se publicó abortado por el arnés
+    /// (un tope, el motor, o lo que no cabía en la ventana) o fuera de plazo (desde la 1.5.0).
     Cerrado,
     /// Ya estaba en el canal al tomar la instantánea inicial: se da por leído sin atenderlo.
     Visto,
@@ -176,6 +178,35 @@ impl RegistroDeEncargos {
     /// Si el encargo ya tiene ficha, esté como esté.
     pub fn tiene(&self, encargo: &Encargo) -> bool {
         self.posicion(&encargo.id()).is_some()
+    }
+
+    /// Pasa al identificador de `encargo`, un encargo de encabezado sin ficha, la ficha que le dio
+    /// una versión anterior a la 1.5.0, que lo cortaba solo en el encabezado siguiente y se llevaba
+    /// el latido o el `---` de después: mismo buzón y latido, y el texto de entonces es el de ahora
+    /// con eso detrás. La ficha conserva su estado, su orden y sus fechas; cambian su identificador
+    /// y su texto, y queda entre las cambiadas. Devuelve el identificador anterior, cuyo fichero
+    /// hay que borrar. `None` si no hay tal ficha.
+    ///
+    /// Sin esto, al pasar a la 1.5.0 esos encargos cambiarían de identificador y se volverían a
+    /// atender en cuanto su buzón cambiara; y reconocerlos sin migrar
+    /// la ficha no basta, porque la poda la olvida al no ver su identificador en el buzón.
+    pub fn migrar_del_corte_anterior(&mut self, encargo: &Encargo) -> Option<String> {
+        if encargo.forma != Forma::Encabezado || self.tiene(encargo) {
+            return None;
+        }
+        let posicion = self.fichas.iter().position(|ficha| {
+            ficha.forma == Forma::Encabezado
+                && ficha.de == encargo.de
+                && ficha.latido == encargo.latido
+                && es_el_mismo_cortado_antes(&ficha.texto, &encargo.texto)
+        })?;
+        let ficha = &mut self.fichas[posicion];
+        let id_anterior = std::mem::replace(&mut ficha.id, encargo.id());
+        ficha.texto = encargo.texto.clone();
+        let id_nuevo = ficha.id.clone();
+        self.cambiadas.remove(&id_anterior);
+        self.cambiadas.insert(id_nuevo);
+        Some(id_anterior)
     }
 
     /// Anota un encargo que no tenía ficha, al final, en `estado`. Devuelve si era nuevo; si ya
@@ -397,7 +428,7 @@ mod pruebas {
         assert_eq!(registro.fichas().len(), 1);
     }
 
-    /// B7: lo que el agente poda de su buzón sale del registro; lo abierto y lo de buzones que no
+    /// Lo que el agente poda de su buzón sale del registro; lo abierto y lo de buzones que no
     /// se miraron se queda, y lo de un buzón que desapareció también sale.
     #[test]
     fn la_poda_quita_lo_cerrado_que_ya_no_esta_en_su_buzon() {
@@ -483,6 +514,56 @@ mod pruebas {
         assert!(registro.cambiadas().is_empty());
         registro.terminar(&otro("a"), EstadoDelEncargo::Atendido, "g");
         assert_eq!(registro.cambiadas().len(), 1);
+    }
+
+    /// Solo se migra la ficha del corte anterior de la misma intervención: mismo buzón, mismo
+    /// latido y las dos de encabezado. La migrada conserva estado y fechas, deja de estar entre
+    /// las cambiadas con el identificador viejo y pasa a estarlo con el nuevo.
+    #[test]
+    fn solo_se_migra_la_ficha_del_corte_anterior_de_la_misma_intervencion() {
+        let actual = Encargo {
+            forma: Forma::Encabezado,
+            texto: "U1\n\nHaz esto.".into(),
+            ..encargo()
+        };
+        let anterior = Encargo {
+            texto: "U1\n\nHaz esto.\n\nLATIDO: 2026-11-25 11:00:00\n\nOtra cosa.".into(),
+            ..actual.clone()
+        };
+        let con = |cambiar: fn(&mut Encargo)| {
+            let mut ficha = anterior.clone();
+            cambiar(&mut ficha);
+            let mut registro = RegistroDeEncargos::default();
+            registro.anotar(&ficha, "f", EstadoDelEncargo::Atendido);
+            registro.migrar_del_corte_anterior(&actual)
+        };
+        assert_eq!(con(|e| e.de = "otro.md".into()), None, "otro buzón");
+        assert_eq!(con(|e| e.latido = None), None, "otro latido");
+        assert_eq!(con(|e| e.forma = Forma::Linea), None, "otra forma");
+        let linea = Encargo {
+            forma: Forma::Linea,
+            ..actual.clone()
+        };
+        let mut registro = RegistroDeEncargos::default();
+        registro.anotar(&anterior, "f", EstadoDelEncargo::Atendido);
+        assert_eq!(registro.migrar_del_corte_anterior(&linea), None);
+
+        let migrada = registro.migrar_del_corte_anterior(&actual);
+        assert_eq!(migrada, Some(anterior.id()));
+        assert!(registro.tiene(&actual) && !registro.tiene(&anterior));
+        let ficha = &registro.fichas()[0];
+        assert_eq!(
+            (ficha.estado, ficha.llego_el.as_str()),
+            (EstadoDelEncargo::Atendido, "f")
+        );
+        assert_eq!(ficha.texto, actual.texto);
+        let cambiadas: Vec<_> = registro.cambiadas().iter().map(|f| f.id.clone()).collect();
+        assert_eq!(cambiadas, [actual.id()]);
+        assert_eq!(
+            registro.migrar_del_corte_anterior(&actual),
+            None,
+            "ya migrada"
+        );
     }
 
     fn encargo() -> Encargo {

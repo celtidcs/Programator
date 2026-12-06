@@ -25,7 +25,7 @@ pub const NOMBRE_RUBRICA: &str = "rubrica.md";
 /// Los ficheros que se copian a la carpeta de trabajo antes de publicar el encargo.
 pub const CARPETA_PARTIDA: &str = "partida";
 
-/// Las tres familias de encargos de la especificación.
+/// Las tres familias de encargos del banco de modelos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Familia {

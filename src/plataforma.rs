@@ -62,6 +62,21 @@ pub fn sin_prefijo_extendido(ruta: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+/// La señal que terminó un proceso. Solo existe en Linux (`ExitStatusExt::signal`); en Windows un
+/// proceso termina siempre con un código.
+pub fn senal_de_salida(estado: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        estado.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = estado;
+        None
+    }
+}
+
 /// Órdenes de consola equivalentes en cada sistema, para las pruebas que necesitan un
 /// comprobador de mentira.
 ///

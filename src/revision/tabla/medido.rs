@@ -1,4 +1,4 @@
-//! Lo que el banco midió en esta tarjeta de cada fila de la tabla (apartados 4.4 y 4.7, T7).
+//! Lo que el banco midió en esta tarjeta de cada fila de la tabla.
 //!
 //! Puro: recibe el registro ya leído y no toca disco ni GPU. El modelo que se marca lo decide
 //! `propuesta::el_que_quedaria_por_defecto`, la regla de la revisión.

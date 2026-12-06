@@ -1091,7 +1091,7 @@ mod pruebas {
         assert!(texto.contains("«b-Q4_K_M.gguf», de a/b"), "{texto}");
         assert!(texto.contains("modelos.md»"), "{texto}");
         assert!(!texto.contains("incompleta"), "{texto}");
-        // Q4: en plural, «enteros» concuerda con los ficheros.
+        // En plural, «enteros» concuerda con los ficheros.
         hecha.resumen.enteros = 2;
         assert!(
             tabla_hecha(&hecha).contains("; 2 caben enteros en la tarjeta y 3 con"),
@@ -1131,7 +1131,7 @@ mod pruebas {
         );
     }
 
-    /// P5: el canal pone en minúscula todo «Para» suelto de lo que publica Programator
+    /// El canal pone en minúscula todo «Para» suelto de lo que publica Programator
     /// (`protocolo::respuesta::neutralizar_para`), y una frase que empieza por «para» queda rara.
     /// Lo que la revisión publica no lleva ninguno.
     #[test]

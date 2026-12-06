@@ -414,7 +414,7 @@ fn los_nombres_declarados_salen_de_la_ficha_y_no_de_una_lista_paralela() {
 }
 
 #[test]
-fn el_repertorio_es_exactamente_el_que_fija_la_especificacion() {
+fn el_repertorio_es_exactamente_el_del_protocolo() {
     let esperado = [
         "leer_fichero",
         "listar",
@@ -1194,7 +1194,7 @@ fn la_carpeta_del_archivo_esta_reservada() {
         .exists());
 }
 
-/// E1: escrita una propuesta, el registro de entregas la tiene con su encargo, su modelo, su
+/// Escrita una propuesta, el registro de entregas la tiene con su encargo, su modelo, su
 /// veredicto y la huella de lo que quedó en disco.
 #[test]
 fn la_propuesta_escrita_se_anota_en_el_registro_de_entregas() {

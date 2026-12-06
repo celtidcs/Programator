@@ -11,6 +11,7 @@ mod modelos_que_faltan;
 mod ninguno_cabe;
 mod preparacion;
 mod recordatorio_de_la_tabla;
+mod registro_de_la_sesion;
 mod version_nueva;
 mod vigilancia;
 
@@ -56,8 +57,18 @@ pub(crate) fn ejecutar(orden: Orden) -> Resultado<()> {
     }
 
     let carpeta = carpeta_de_trabajo::resolver_la_carpeta(&orden, &config)?;
+    // Desde aquí hay dónde escribir `sesion.log`: lo que falle antes (la configuración, la
+    // carpeta) lo cuenta solo la terminal.
+    let registro_tecnico = registro_de_la_sesion::abrir(
+        &carpeta,
+        &config,
+        &encaje,
+        &programator::terminal::TerminalReal,
+    );
+    // Fuera del bucle no se sabe de ningún encargo ni del motor: solo la ventana.
+    let estado_al_cerrar = registro_de_la_sesion::estado_fuera_de_un_encargo(&config, None);
     historial_de_encaje::registrar_el_encaje(&carpeta, &config, &encaje);
-    let (carpeta_del_canal, instantanea) = preparacion::preparar_la_carpeta(
+    let resultado = preparacion::preparar_la_carpeta(
         &carpeta,
         &config,
         &guia_del_equipo::LoMedido {
@@ -65,12 +76,17 @@ pub(crate) fn ejecutar(orden: Orden) -> Resultado<()> {
             disponibles: disponibles.as_ref(),
             tarjeta: encaje.nombre_de_la_tarjeta(),
         },
-    )?;
-    vigilancia::vigilar_el_canal(
-        ruta_config,
-        config,
-        &carpeta,
-        &carpeta_del_canal,
-        instantanea,
     )
+    .and_then(|(carpeta_del_canal, instantanea)| {
+        vigilancia::vigilar_el_canal(
+            ruta_config,
+            config,
+            &carpeta,
+            &carpeta_del_canal,
+            instantanea,
+            &registro_tecnico,
+        )
+    });
+    registro_de_la_sesion::cerrar(&*registro_tecnico, &resultado, estado_al_cerrar);
+    resultado
 }

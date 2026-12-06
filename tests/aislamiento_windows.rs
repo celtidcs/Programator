@@ -126,7 +126,7 @@ fn se_marca_una_carpeta_donde_el_usuario_solo_puede_modificar() {
     assert!(el_ayudante_puede_escribir(&marcada.join("dentro.txt")));
 }
 
-/// F6 de la 1.2.0: las órdenes aisladas de `preparar:` corren con integridad baja. Escriben en la
+/// Desde la 1.2.0, las órdenes aisladas de `preparar:` corren con integridad baja. Escriben en la
 /// copia, que va marcada, y no fuera; las previas, sin aislar, sí escriben fuera.
 #[test]
 #[ignore = "crea procesos de integridad baja: se ejecuta a mano en una máquina Windows de pruebas, nunca en el equipo de uso diario"]

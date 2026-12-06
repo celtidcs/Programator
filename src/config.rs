@@ -17,6 +17,7 @@ pub mod modelo_por_defecto;
 pub mod preparacion;
 pub mod reparto;
 pub mod soltar_modelo;
+pub mod ventana;
 
 pub use atencion_rapida::AtencionRapida;
 pub use clave_del_motor::ClaveConfigurada;
@@ -336,10 +337,20 @@ pub struct MotorConfig {
     /// defecto: 70.
     #[serde(default = "umbral_contexto_por_defecto")]
     pub umbral_aviso_contexto: u32,
-    /// Cuántos bytes se cuentan por token al estimar la ocupación. Por defecto: 4, que es lo
-    /// habitual en texto latino con este tokenizador. Es una aproximación y el arnés lo dice.
+    /// Cuántos bytes se cuentan por token al estimar la ocupación cuando el motor no da la cuenta
+    /// exacta. Por defecto, [`BYTES_POR_TOKEN_POR_DEFECTO`]. Es una aproximación y el arnés lo dice.
     #[serde(default = "bytes_por_token_por_defecto")]
     pub bytes_por_token: u32,
+    /// Porcentaje de la ventana que pueden ocupar las novedades del canal en cada encargo. Por
+    /// defecto, [`ventana::TOPE_NOVEDADES_POR_DEFECTO_PORCENTAJE`]; de 1 a 100.
+    #[serde(default = "ventana::tope_novedades_por_defecto")]
+    pub tope_novedades_porcentaje: u32,
+    /// Tokens de la ventana que se guardan para la respuesta del modelo: una petición que no deja
+    /// este sitio no se envía. Por defecto, [`ventana::RESERVA_PARA_LA_RESPUESTA_POR_DEFECTO`];
+    /// menor que la ventana de una conversación, `contexto` entre `paralelo`
+    /// ([`ventana::ventana_por_conversacion`]).
+    #[serde(default = "ventana::reserva_para_la_respuesta_por_defecto")]
+    pub reserva_para_la_respuesta: u32,
     /// Tiempo máximo en segundos esperando los primeros bytes de respuesta del motor.
     /// Por defecto: 600 segundos (10 minutos), holgado para no cortar respuestas legítimas.
     #[serde(default = "tiempo_lectura_motor_segundos_por_defecto")]
@@ -457,8 +468,12 @@ pub const UMBRAL_AVISO_CONTEXTO_POR_DEFECTO_PORCENTAJE: u32 = 70;
 fn umbral_contexto_por_defecto() -> u32 {
     UMBRAL_AVISO_CONTEXTO_POR_DEFECTO_PORCENTAJE
 }
-/// Bytes que se cuentan por token al estimar la ocupación: lo habitual en texto latino (25/09/2026).
-pub const BYTES_POR_TOKEN_POR_DEFECTO: u32 = 4;
+/// Bytes que se cuentan por token al estimar la ocupación. Fue 4 desde el 25/09/2026; el 04/12/2026
+/// una petición de unos 257.000 bytes ocupó 91.725 tokens en el Devstral (2,8 bytes por token, en
+/// español y con código), y el 4 estimó un tercio menos de lo real. Se queda en 2, por debajo de lo
+/// medido, para que la estimación se pase y no se quede corta. Se usa para estimar si el motor no
+/// da la cuenta exacta, y siempre para pasar a bytes el tope de las novedades del canal.
+pub const BYTES_POR_TOKEN_POR_DEFECTO: u32 = 2;
 
 fn bytes_por_token_por_defecto() -> u32 {
     BYTES_POR_TOKEN_POR_DEFECTO
@@ -473,7 +488,7 @@ pub(crate) const fn tiempo_lectura_motor_segundos_por_defecto() -> u64 {
 pub const TIEMPO_ESCRITURA_MOTOR_POR_DEFECTO_SEGUNDOS: u64 = 60;
 
 /// Cuatro GiB: un criterio, no una medida. Es lo que suele necesitar un escritorio con el
-/// navegador y el editor abiertos para no tirar del disco (especificación de la 1.3.0, 2.3).
+/// navegador y el editor abiertos para no tirar del disco.
 pub const RESERVA_RAM_POR_DEFECTO_MIB: u64 = 4096;
 
 pub(crate) const fn reserva_ram_por_defecto() -> u64 {
@@ -546,7 +561,7 @@ pub struct Ciclo {
 }
 
 /// Medio segundo: una espera así no se nota al cancelar, y mirar es releer un buzón, que cuesta
-/// poco (especificación de la 1.3.0, apartado 4).
+/// poco.
 pub const MIRAR_CANCELACION_POR_DEFECTO_MS: u64 = 500;
 
 pub(crate) const fn mirar_cancelacion_por_defecto() -> u64 {
@@ -902,6 +917,8 @@ impl Config {
             config.motor.paralelo = 1;
         }
 
+        avisos.extend(ventana::sanear(&mut config.motor));
+
         // Un envoltorio vacío lanzaría las órdenes aisladas sin aislar: se vuelve al de fábrica.
         if config
             .preparacion
@@ -1201,6 +1218,8 @@ modelo = "modelos/devstral.gguf"
             motor.empezar_en_frio,
             motor.umbral_aviso_contexto,
             motor.bytes_por_token,
+            motor.tope_novedades_porcentaje,
+            motor.reserva_para_la_respuesta,
             motor.tiempo_lectura_segundos,
             motor.tiempo_escritura_segundos,
             motor.tiempo_total_respuesta_segundos,
@@ -1258,7 +1277,7 @@ modelo = "modelos/devstral.gguf"
                 fabrica.motor.tiempo_lectura_segundos,
                 fabrica.motor.tiempo_escritura_segundos,
             ),
-            (8080, 16384, 70, 4, 600, 60)
+            (8080, 16384, 70, 2, 600, 60)
         );
         assert_eq!(
             (
@@ -1289,7 +1308,6 @@ modelo = "modelos/devstral.gguf"
 
     #[test]
     fn la_cache_se_lee_con_cache_kv_con_cache_k_y_cache_v_o_mezcladas() {
-        // G3.
         let motor = |texto: &str| -> MotorConfig {
             toml::from_str::<Config>(&format!("[motor]\nmodelo = \"m.gguf\"\n{texto}"))
                 .unwrap()

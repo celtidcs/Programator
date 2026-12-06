@@ -656,6 +656,10 @@ impl crate::motor::Motor for MotorQueMiraElLatido {
     fn ultimo_consumo(&self) -> Option<crate::motor::Consumo> {
         self.doble.ultimo_consumo()
     }
+
+    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion)
+    }
 }
 
 #[test]
@@ -841,6 +845,10 @@ impl crate::motor::Motor for MotorQueDestapa {
     fn ultimo_consumo(&self) -> Option<crate::motor::Consumo> {
         self.doble.ultimo_consumo()
     }
+
+    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion)
+    }
 }
 
 /// El veredicto que el primer encargo no pudo publicar no puede salir en la respuesta del segundo.
@@ -910,11 +918,14 @@ fn el_aviso_de_ocupacion_de_un_encargo_no_pasa_al_siguiente() {
     ejecutar_pasada(
         &carpeta,
         "Programator",
-        &Ajustes::con_limites(
-            &Limites::default(),
-            &Verificacion::default(),
-            &crate::terminal::TerminalReal,
-        ),
+        &Ajustes {
+            reserva_para_la_respuesta: 0,
+            ..Ajustes::con_limites(
+                &Limites::default(),
+                &Verificacion::default(),
+                &crate::terminal::TerminalReal,
+            )
+        },
         &mut asegurar_motor,
     )
     .unwrap();
@@ -933,10 +944,14 @@ fn el_aviso_de_ocupacion_de_un_encargo_no_pasa_al_siguiente() {
     );
 }
 
-/// Bytes del encargo largo de la prueba de ocupación: con los valores por defecto (16 384 tokens,
-/// 4 bytes por token, aviso al 70 %) el umbral está en unos 45 900 bytes. El largo entra dos veces
-/// en su conversación (novedad y encargo) y una en la del corto: 30 000 queda a cada lado.
-const LARGO_DEL_ENCARGO_QUE_OCUPA: usize = 30_000;
+/// Bytes del encargo largo de la prueba de ocupación. Con los valores por defecto (16 384 tokens,
+/// 2 bytes por token, aviso al 70 %) el umbral está en unos 11 470 tokens. El encargo es una sola
+/// línea más larga que el tope de las novedades (el 25 % de la ventana), y el recorte solo corta en
+/// un principio de línea: en las novedades se omite entero y queda solo su línea de lo omitido. Así
+/// pasa del umbral la conversación del largo, por su encargo (12 000 tokens), y no la del corto. La
+/// prueba pone la reserva para la respuesta a cero porque comprueba el aviso, no la reserva: con
+/// ella, la conversación del largo no se enviaría.
+const LARGO_DEL_ENCARGO_QUE_OCUPA: usize = 24_000;
 
 #[test]
 fn multiples_propuestas_se_publican_al_entregar_y_cierre_no_duplica() {
@@ -1714,6 +1729,10 @@ impl crate::motor::Motor for MotorQueGuardaLaConversacion {
     fn ultimo_consumo(&self) -> Option<crate::motor::Consumo> {
         self.doble.ultimo_consumo()
     }
+
+    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion)
+    }
 }
 
 /// El nombre de `[agente] nombre` tiene que llegar al modelo: con «Programator» fijo en la
@@ -1997,7 +2016,6 @@ fn revision_con_el_motor_cargando(revision: &str) -> (usize, ResumenPasada, usiz
     )
 }
 
-/// C1.
 #[test]
 fn una_revision_que_no_toca_el_motor_no_espera_a_que_cargue_el_modelo() {
     let (en_la_primera, segunda, en_total, buzon) =
@@ -2016,7 +2034,6 @@ fn una_revision_que_no_toca_el_motor_no_espera_a_que_cargue_el_modelo() {
     );
 }
 
-/// C2.
 #[test]
 fn una_revision_que_suelta_el_motor_espera_a_que_cargue_el_modelo() {
     let (en_la_primera, segunda, en_total, buzon) =
@@ -2030,7 +2047,7 @@ fn una_revision_que_suelta_el_motor_espera_a_que_cargue_el_modelo() {
     assert!(del_modelo < de_la_revision, "{buzon}");
 }
 
-/// D2, en la entrega: la prioridad que no se entiende se avisa en la respuesta del encargo.
+/// En la entrega: la prioridad que no se entiende se avisa en la respuesta del encargo.
 #[test]
 fn la_entrega_avisa_de_una_prioridad_desconocida() {
     let (_dir, carpeta) = carpeta_de_prueba();
@@ -2061,7 +2078,7 @@ fn la_entrega_avisa_de_una_prioridad_desconocida() {
     assert!(buzon.contains("`Prioridad: urgente`"), "{buzon}");
 }
 
-/// D3: un encargo que esperaba a que cargara el modelo se cancela, y la pasada siguiente lo da
+/// Un encargo que esperaba a que cargara el modelo se cancela, y la pasada siguiente lo da
 /// por cancelado sin llamar al motor.
 #[test]
 fn cancelar_un_encargo_pendiente_no_llama_al_motor() {
@@ -2199,9 +2216,13 @@ impl crate::motor::Motor for MotorQueCancelaAlResponder {
     fn ultimo_consumo(&self) -> Option<crate::motor::Consumo> {
         self.doble.ultimo_consumo()
     }
+
+    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion)
+    }
 }
 
-/// D4: cancelado entre dos llamadas al modelo, el encargo se corta antes de la siguiente, el
+/// Cancelado entre dos llamadas al modelo, el encargo se corta antes de la siguiente, el
 /// latido no queda en error, la respuesta lo dice con las propuestas, y la cancelación no se
 /// vuelve a contestar.
 #[test]
@@ -2285,7 +2306,7 @@ fn cancelar_el_encargo_en_curso_lo_corta_antes_de_la_siguiente_llamada() {
     );
 }
 
-/// E1, de punta a punta: la pasada anota en el registro de entregas lo que el modelo propone, con
+/// De punta a punta: la pasada anota en el registro de entregas lo que el modelo propone, con
 /// el identificador del encargo.
 #[test]
 fn la_pasada_anota_las_propuestas_en_el_registro_de_entregas() {
@@ -2329,7 +2350,7 @@ fn la_pasada_anota_las_propuestas_en_el_registro_de_entregas() {
     assert_eq!(entregas[0].encargo.len(), 16);
 }
 
-/// E2 en la pasada: lo propuesto y copiado tal cual al proyecto queda aceptado en una pasada
+/// En la pasada: lo propuesto y copiado tal cual al proyecto queda aceptado en una pasada
 /// posterior, aunque no traiga encargos.
 #[test]
 fn la_pasada_deduce_que_una_propuesta_copiada_se_acepto() {
@@ -2371,7 +2392,7 @@ fn la_pasada_deduce_que_una_propuesta_copiada_se_acepto() {
     assert_eq!(entregas[0].destino.as_deref(), Some("cola.lua"));
 }
 
-/// E7 y E4 en la pasada: la entrega dice cómo confirmar, el que encargó rechaza con su motivo y
+/// En la pasada: la entrega dice cómo confirmar, el que encargó rechaza con su motivo y
 /// queda anotado; el rechazo desde otro buzón no cambia nada.
 #[test]
 fn el_que_encargo_rechaza_la_propuesta_y_queda_anotado() {
@@ -2435,7 +2456,7 @@ fn el_que_encargo_rechaza_la_propuesta_y_queda_anotado() {
     assert_eq!(entregas[0].motivo.as_deref(), Some("no compila"));
 }
 
-/// E6 en la pasada: lo que ya se entregó llega al modelo, citado; con
+/// En la pasada: lo que ya se entregó llega al modelo, citado; con
 /// `entregas_en_contexto = 0`, no.
 #[test]
 fn el_modelo_ve_lo_que_ya_entrego_salvo_con_limite_cero() {

@@ -23,6 +23,7 @@ pub mod plataforma;
 pub mod protocolo;
 pub mod red;
 pub mod registro;
+pub mod registro_tecnico;
 pub mod reloj;
 pub mod revision;
 pub mod terminal;

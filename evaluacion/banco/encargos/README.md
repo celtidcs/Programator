@@ -74,7 +74,7 @@ Las clases de la familia uso son las filas de desempeño (FilaDeDesempeno en src
 
 De dónde sale cada encargo
 
-E01 a E09 son los de la evaluación del 22/09/2026, recuperados del commit anterior a d14fc16. Los enunciados se han precisado donde el original dejaba abierto algo que las pruebas necesitan saber, por ejemplo la forma exacta del tipo Resultado en E04 o el constructor en E06. Por eso las notas de este banco no se comparan con las de aquel día.
+E01 a E09 son los de la evaluación del 22/09/2026, recuperados del historial del repositorio. Los enunciados se han precisado donde el original dejaba abierto algo que las pruebas necesitan saber, por ejemplo la forma exacta del tipo Resultado en E04 o el constructor en E06. Por eso las notas de este banco no se comparan con las de aquel día.
 
 Las pruebas ocultas de aquel día se escribieron a medida de lo que entregó Devstral: usaban los nombres de variantes que eligió él y llamaban a sus propias pruebas. Aquí se han reescrito para que exijan solo lo que dice el enunciado.
 

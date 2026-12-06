@@ -1,13 +1,19 @@
-//! Quién es destinatario de una línea del canal, con las mismas reglas que Gestor Agentes.
+//! Quién es destinatario de una línea del canal, con las mismas reglas que Gestor Agentes salvo una.
 //!
-//! Es una copia fiel de `crates/canal/src/encargos.rs` de Gestor Agentes (3.6.0 y 3.7.0), que es
-//! quien despierta a los agentes: si Programator leyera los destinatarios de otra forma, un mismo
-//! texto sería encargo para uno y no para el otro. Si Gestor cambia una regla, se cambia aquí a
-//! la vez.
+//! Es una copia de `crates/canal/src/encargos.rs` de Gestor Agentes (3.6.0 y 3.7.0), que es quien
+//! despierta a los agentes: si Programator leyera los destinatarios de otra forma, un mismo texto
+//! sería encargo para uno y no para el otro. Si Gestor cambia una regla, se cambia aquí a la vez.
+//!
+//! **La excepción, desde la 1.5.0:** un «Para» entre comillas o en código en línea
+//! ([`super::citas`]) no nombra a nadie. Un informe que cita encargos antiguos haría que
+//! Programator los atendiera otra vez, y por eso Programator se aparta de Gestor en este punto:
+//! quien cita un encargo cuenta lo que otro pidió, no se lo pide a nadie. La excepción vale solo
+//! para leer destinatarios: [`apariciones_del_para`] sigue encontrando también los citados, porque `respuesta::neutralizar_para` tiene que neutralizarlos
+//! todos para que Gestor, que sí los lee, no despierte a nadie con lo que escribe Programator.
 //!
 //! Reglas:
 //! - «Para» va con mayúscula y no forma parte de otra palabra. Puede ir a mitad de línea, detrás de
-//!   la fecha, de un título de markdown o de la marca de cita `>`.
+//!   la fecha, de un título de markdown o de la marca de cita `>`, pero no dentro de una cita.
 //! - Los destinatarios van detrás, separados por comas, «y» o «e». La lista acaba en el primer
 //!   «:», «;», «.» o «—». Lo que va entre paréntesis no cuenta.
 //! - Un destinatario vale con su número («Programator 1») y, si es la instancia 1, también sin él
@@ -117,10 +123,10 @@ pub(crate) fn apariciones_del_para(texto: &str) -> impl Iterator<Item = (usize, 
         })
 }
 
-/// Lo que sigue a cada «Para» suelto de la línea, en orden.
+/// Lo que sigue a cada «Para» suelto y sin citar de la línea, en orden.
 fn tras_cada_para(linea: &str) -> impl Iterator<Item = &str> {
     apariciones_del_para(linea)
-        .filter(|(_, suelto)| *suelto)
+        .filter(move |(posicion, suelto)| *suelto && !super::citas::esta_citada(linea, *posicion))
         .map(move |(posicion, _)| &linea[posicion + PALABRA_DEL_ENCARGO.len()..])
 }
 
@@ -322,6 +328,35 @@ mod pruebas {
         assert!(programator().es_destinatario_de("2026-11-22 13:00 — Para Programator: x"));
         assert!(programator().es_destinatario_de("## Para Programator: x"));
         assert!(programator().es_destinatario_de("> Para Programator: x"));
+    }
+
+    /// Lo citado no nombra a nadie.
+    #[test]
+    fn un_para_citado_no_nombra_a_nadie() {
+        for citada in [
+            "«Para Programator: x»",
+            "\"Para Programator: x\"",
+            "“Para Programator: x”",
+            "`Para Programator: x`",
+            "«uno «Para Programator: x» dos»",
+        ] {
+            assert!(!programator().es_destinatario_de(citada), "{citada}");
+            assert!(destinatarios(citada).is_empty(), "{citada}");
+            assert_eq!(
+                tras_los_dos_puntos_del_primer_para(citada),
+                None,
+                "{citada}"
+            );
+        }
+        assert!(programator().es_destinatario_de("Dijo «hola». Para Programator: x"));
+    }
+
+    /// La excepción es solo para leer destinatarios: el «Para» citado se sigue encontrando, para
+    /// que `neutralizar_para` lo neutralice y Gestor Agentes no despierte con él.
+    #[test]
+    fn el_para_citado_se_sigue_encontrando_para_neutralizarlo() {
+        let apariciones: Vec<(usize, bool)> = apariciones_del_para("«Para A: x»").collect();
+        assert_eq!(apariciones, vec![("«".len(), true)]);
     }
 
     #[test]

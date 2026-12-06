@@ -566,7 +566,7 @@ mod pruebas {
         );
     }
 
-    /// D2, D3 y D5, con el envoltorio de serie de verdad: un programa que intenta conectarse fuera
+    /// Con el envoltorio de serie de verdad: un programa que intenta conectarse fuera
     /// (y trata el error) se corta en cuanto se ve, mucho antes del tope, y el intento queda
     /// anotado; uno que no se conecta pasa. Necesita `unshare` sin privilegios y `python3`, así
     /// que se lanza a mano en la máquina Linux de pruebas:

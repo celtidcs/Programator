@@ -20,6 +20,7 @@ use super::escucha::{self, Corte, Plazos};
 use super::flujo::{Forma, Reconstruccion};
 use super::{Mensaje, Motor, Papel, Respuesta, SolicitudHerramienta, Vigilancia};
 use crate::error::{Error, Resultado};
+use crate::registro_tecnico::eventos::TipoDeRechazo;
 
 /// Tiempo máximo por defecto esperando los primeros bytes de la respuesta. Sin streaming, `llama-server` no
 /// manda ni un byte hasta terminar de generar, así que este plazo es en la práctica el de la
@@ -60,6 +61,8 @@ pub struct MotorLlama {
     tiempos: Tiempos,
     agente: ureq::Agent,
     ultimo_consumo: Option<super::Consumo>,
+    /// El rechazo HTTP de la última petición, para el registro técnico (`Motor::ultimo_rechazo`).
+    ultimo_rechazo: Option<super::Rechazo>,
     continuidad: Continuidad,
     clave: Option<super::clave::ClaveDelMotor>,
 }
@@ -133,6 +136,7 @@ impl MotorLlama {
             tiempos,
             agente: agente_con_tiempos(tiempos.lectura, tiempos.escritura),
             ultimo_consumo: None,
+            ultimo_rechazo: None,
             continuidad: Continuidad::nueva(Inicio::segun(
                 crate::config::empezar_en_frio_por_defecto(),
             )),
@@ -148,6 +152,37 @@ impl MotorLlama {
     fn con_tiempo_lectura(url_base: &str, modelo: &str, tiempo_lectura: Duration) -> Self {
         Self::nuevo(url_base, modelo)
             .con_tiempos_espera(tiempo_lectura, TIEMPO_ESCRITURA_POR_DEFECTO)
+    }
+
+    /// Una petición JSON corta al servidor, con la clave si la hay, que devuelve el cuerpo JSON
+    /// de la respuesta. Un código de error es un fallo con el motivo del rechazo, y queda como
+    /// último rechazo.
+    fn pedir_json(
+        &mut self,
+        ruta: &str,
+        cuerpo: &serde_json::Value,
+    ) -> Resultado<serde_json::Value> {
+        let mut peticion = self.agente.post(&format!("{}{ruta}", self.url_base));
+        if let Some(clave) = &self.clave {
+            peticion = peticion.header(super::proceso::CABECERA_DE_LA_CLAVE, &clave.cabecera());
+        }
+        let mut respuesta = peticion
+            .send_json(cuerpo)
+            .map_err(|fallo| Error::MotorSinRespuesta(fallo.to_string()))?;
+        let estado = respuesta.status();
+        let texto = respuesta
+            .body_mut()
+            .read_to_string()
+            .map_err(|fallo| Error::MotorSinRespuesta(fallo.to_string()))?;
+        if estado.is_client_error() || estado.is_server_error() {
+            self.ultimo_rechazo = Some(rechazo_de(estado.as_u16(), &texto));
+            return Err(Error::MotorSinRespuesta(motivo_del_rechazo(
+                estado.as_u16(),
+                &texto,
+            )));
+        }
+        serde_json::from_str(&texto)
+            .map_err(|causa| Error::MotorSinRespuesta(super::mensajes::respuesta_ilegible(&causa)))
     }
 
     /// Cierra la conexión en curso y deja un agente nuevo para la petición siguiente: el viejo,
@@ -172,7 +207,7 @@ fn agente_con_tiempos(tiempo_lectura: Duration, tiempo_escritura: Duration) -> u
 
 /// Una herramienta en el formato `tools` de la API: propiedades con tipo y explicación, y la lista
 /// de las obligatorias.
-fn herramienta_de_la_api(declaracion: &Declaracion) -> serde_json::Value {
+pub(super) fn herramienta_de_la_api(declaracion: &Declaracion) -> serde_json::Value {
     let propiedad =
         |p: &Parametro| serde_json::json!({ "type": p.tipo, "description": p.para_que });
     let mut propiedades = serde_json::Map::new();
@@ -248,9 +283,9 @@ pub fn cuerpo_peticion(
 /// Las llamadas a herramienta van **como llamadas**, no como texto: el turno del modelo lleva
 /// `tool_calls` con sus argumentos y el resultado va en un mensaje `tool` enlazado por
 /// `tool_call_id`. La plantilla de chat del modelo es la que sabe representarlas; un texto
-/// inventado por el arnés el modelo acaba imitándolo (visto en uso real) y, sin los argumentos, no sabe lo
-/// que acaba de hacer (el bucle de reescrituras del 11/11/2026).
-fn mensaje_de_la_api(m: &Mensaje) -> serde_json::Value {
+/// inventado por el arnés el modelo acaba imitándolo y, sin los argumentos, no sabe lo que acaba
+/// de hacer y lo repite.
+pub(super) fn mensaje_de_la_api(m: &Mensaje) -> serde_json::Value {
     match (m.papel, &m.llamada) {
         (Papel::Modelo, Some(llamada)) => serde_json::json!({
             "role": "assistant",
@@ -353,16 +388,115 @@ const TOPE_ARGUMENTOS_EN_EL_ERROR: usize = 200;
 
 /// Traduce el rechazo del motor a algo que se pueda leer sin abrir el registro.
 ///
-/// El 23/09/2026 un desbordamiento de ventana se manifestó como `status code 400` repetido en
-/// bucle. El código no decía nada y costó una tarde. El cuerpo sí lo decía.
+/// Un desbordamiento de ventana llega como un `400` más: el código de estado no distingue un
+/// rechazo por contexto de cualquier otra petición mal formada, y lo que lo distingue va en el
+/// cuerpo. Por eso se lee el cuerpo y no solo el código.
 fn motivo_del_rechazo(estado: u16, cuerpo: &str) -> String {
-    let minusculas = cuerpo.to_lowercase();
-    if estado == HTTP_PETICION_INCORRECTA
-        && SENALES_DE_CONTEXTO.iter().any(|s| minusculas.contains(s))
-    {
+    if es_rechazo_por_contexto(estado, cuerpo) {
         return super::mensajes::rechazo_por_contexto(estado, cuerpo);
     }
     super::mensajes::rechazo_del_motor(estado, cuerpo)
+}
+
+/// Si un rechazo del motor es por la ventana, reconocido por sus palabras: el respaldo para un
+/// cuerpo que no trae el `type` de [`TIPO_DEL_DESBORDAMIENTO`].
+fn es_rechazo_por_contexto(estado: u16, cuerpo: &str) -> bool {
+    let minusculas = cuerpo.to_lowercase();
+    estado == HTTP_PETICION_INCORRECTA && SENALES_DE_CONTEXTO.iter().any(|s| minusculas.contains(s))
+}
+
+/// El `type` con que `llama-server` b10993 marca el rechazo por ventana, junto con
+/// `n_prompt_tokens` y `n_ctx` (`format_error_response` en `tools/server/server-common.cpp` y
+/// `send_error` en `tools/server/server-context.cpp`, etiqueta `b10993` de ggml-org/llama.cpp).
+const TIPO_DEL_DESBORDAMIENTO: &str = "exceed_context_size_error";
+
+/// Los tokens pedidos y la ventana de un rechazo por ventana, si el motor los dio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CifrasDelDesbordamiento {
+    pedidos: Option<u32>,
+    ventana: Option<u32>,
+}
+
+/// Lo que se lee del objeto `error` del JSON de un rechazo: su `type` y, si trae, las cifras de
+/// un desbordamiento. Un cuerpo que no es JSON lo deja todo en `None`. Es la única lectura del
+/// cuerpo: la usan el error que se devuelve y lo que se anota en el registro técnico.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct CuerpoDelRechazo {
+    tipo: Option<String>,
+    n_prompt_tokens: Option<u32>,
+    n_ctx: Option<u32>,
+}
+
+impl CuerpoDelRechazo {
+    fn leer(cuerpo: &str) -> Self {
+        let json: Option<serde_json::Value> = serde_json::from_str(cuerpo).ok();
+        let error = json.as_ref().and_then(|j| j.get("error"));
+        let cifra = |campo: &str| {
+            error
+                .and_then(|e| e.get(campo))
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+        };
+        Self {
+            tipo: error
+                .and_then(|e| e.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            n_prompt_tokens: cifra("n_prompt_tokens"),
+            n_ctx: cifra("n_ctx"),
+        }
+    }
+}
+
+/// Las cifras de un rechazo por ventana; `None` si el rechazo es por otra cosa. Mira primero el
+/// `type` del JSON ya leído y, si no lo hay, las palabras del cuerpo, que no traen cifras.
+fn desbordamiento(
+    estado: u16,
+    cuerpo: &str,
+    leido: &CuerpoDelRechazo,
+) -> Option<CifrasDelDesbordamiento> {
+    if leido.tipo.as_deref() == Some(TIPO_DEL_DESBORDAMIENTO) {
+        return Some(CifrasDelDesbordamiento {
+            pedidos: leido.n_prompt_tokens,
+            ventana: leido.n_ctx,
+        });
+    }
+    es_rechazo_por_contexto(estado, cuerpo).then_some(CifrasDelDesbordamiento {
+        pedidos: None,
+        ventana: None,
+    })
+}
+
+/// El error de un rechazo del motor: [`Error::VentanaDesbordada`] si no cabía, con sus cifras, y
+/// [`Error::MotorSinRespuesta`] si es otra cosa. El texto es el mismo en los dos casos.
+fn error_del_rechazo(estado: u16, cuerpo: &str) -> Error {
+    let motivo = motivo_del_rechazo(estado, cuerpo);
+    match desbordamiento(estado, cuerpo, &CuerpoDelRechazo::leer(cuerpo)) {
+        Some(cifras) => Error::VentanaDesbordada {
+            pedidos: cifras.pedidos,
+            ventana: cifras.ventana,
+            motivo,
+        },
+        None => Error::MotorSinRespuesta(motivo),
+    }
+}
+
+/// Lo técnico de un rechazo del motor: el código, el `type` del JSON contrastado con la lista fija
+/// y, si no cabía, sus cifras. Un cuerpo que no es JSON o no trae `type` da el tipo «otro», salvo
+/// que sus palabras digan que no cabía.
+fn rechazo_de(estado: u16, cuerpo: &str) -> super::Rechazo {
+    let leido = CuerpoDelRechazo::leer(cuerpo);
+    let cifras = desbordamiento(estado, cuerpo, &leido);
+    let tipo = match (TipoDeRechazo::del_tipo(leido.tipo.as_deref()), cifras) {
+        (TipoDeRechazo::Otro, Some(_)) => TipoDeRechazo::VentanaDesbordada,
+        (tipo, _) => tipo,
+    };
+    super::Rechazo {
+        estado_http: estado,
+        tipo,
+        pedidos: cifras.and_then(|c| c.pedidos),
+        ventana: cifras.and_then(|c| c.ventana),
+    }
 }
 
 /// El código con que se explica un error del flujo que no trae el suyo.
@@ -425,15 +559,13 @@ impl MotorLlama {
 
         // El rechazo por ventana llega como un 400 más, y su código no dice nada: lo que lo
         // distingue está en el cuerpo. Traducirlo aquí es lo que evita que un desbordamiento se
-        // vea desde fuera como «el arnés ha dejado de atender», que es lo que costó una tarde el
-        // 23/09/2026.
+        // vea desde fuera como «el arnés ha dejado de atender»: sin el cuerpo, solo quedaría un
+        // código que se repite en cada reintento sin decir por qué.
         let estado = respuesta.status();
         if estado.is_client_error() || estado.is_server_error() {
             let cuerpo_error = respuesta.body_mut().read_to_string().unwrap_or_default();
-            return Err(Error::MotorSinRespuesta(motivo_del_rechazo(
-                estado.as_u16(),
-                &cuerpo_error,
-            )));
+            self.ultimo_rechazo = Some(rechazo_de(estado.as_u16(), &cuerpo_error));
+            return Err(error_del_rechazo(estado.as_u16(), &cuerpo_error));
         }
 
         let forma = Forma::segun_el_tipo(
@@ -477,8 +609,10 @@ impl Motor for MotorLlama {
         conversacion: &[Mensaje],
         vigilancia: &Vigilancia,
     ) -> Resultado<Respuesta> {
-        // Si esta petición falla, no debe quedar el consumo de la anterior como si fuera suyo.
+        // Si esta petición falla, no debe quedar el consumo de la anterior como si fuera suyo; ni
+        // el rechazo de la anterior si esta no se rechaza.
         self.ultimo_consumo = None;
+        self.ultimo_rechazo = None;
         let cache = self.continuidad.cache_para(conversacion);
         let resultado = self.pedir(conversacion, cache, vigilancia);
         match &resultado {
@@ -492,8 +626,38 @@ impl Motor for MotorLlama {
         self.ultimo_consumo
     }
 
+    fn ultimo_rechazo(&self) -> Option<super::Rechazo> {
+        self.ultimo_rechazo
+    }
+
     fn comprobar_salud(&mut self) -> super::proceso::EstadoServidor {
         super::proceso::hay_servidor_url(&self.url_base, self.clave.as_ref())
+    }
+
+    /// La cuenta exacta, en dos peticiones: la plantilla del modelo aplicada a la conversación y
+    /// sus herramientas, y los tokens de ese texto (`motor::cuenta`).
+    fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
+        self.ultimo_rechazo = None;
+        let plantilla = self.pedir_json(
+            super::cuenta::RUTA_DE_LA_PLANTILLA,
+            &super::cuenta::cuerpo_de_la_plantilla(conversacion, &self.herramientas),
+        )?;
+        let prompt = super::cuenta::prompt_de(&plantilla).ok_or_else(|| {
+            Error::MotorSinRespuesta(super::mensajes::respuesta_sin_campo(
+                super::cuenta::RUTA_DE_LA_PLANTILLA,
+                "prompt",
+            ))
+        })?;
+        let tokens = self.pedir_json(
+            super::cuenta::RUTA_DE_LA_TOKENIZACION,
+            &super::cuenta::cuerpo_de_la_tokenizacion(prompt),
+        )?;
+        super::cuenta::cuenta_de(&tokens).map(Some).ok_or_else(|| {
+            Error::MotorSinRespuesta(super::mensajes::respuesta_sin_campo(
+                super::cuenta::RUTA_DE_LA_TOKENIZACION,
+                "tokens",
+            ))
+        })
     }
 }
 
@@ -705,7 +869,7 @@ mod pruebas {
     #[test]
     fn una_respuesta_cortada_por_el_motor_no_se_confunde_con_texto() {
         // Así contesta llama-server cuando el modelo llena el contexto razonando: sin texto y con
-        // «length» (tanda del banco del 13/11/2026).
+        // «length».
         let json = serde_json::json!({
             "choices": [{ "finish_reason": "length", "message": { "content": "" } }]
         });
@@ -1026,6 +1190,51 @@ mod pruebas {
         assert!(motivo.contains("leer_fichero"), "dice qué hacer: {motivo}");
     }
 
+    /// El cuerpo real del 04/12/2026 da la variante con sus cifras.
+    #[test]
+    fn el_rechazo_real_por_ventana_lleva_los_tokens_pedidos_y_la_ventana() {
+        let cuerpo = r#"{"error":{"code":400,"message":"request (91725 tokens) exceeds the available context size (32768 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":91725,"n_ctx":32768}}"#;
+        match error_del_rechazo(400, cuerpo) {
+            Error::VentanaDesbordada {
+                pedidos,
+                ventana,
+                motivo,
+            } => {
+                assert_eq!((pedidos, ventana), (Some(91_725), Some(32_768)));
+                assert!(motivo.contains("VENTANA DE CONTEXTO"), "{motivo}");
+            }
+            otro => panic!("se esperaba VentanaDesbordada y llegó {otro:?}"),
+        }
+    }
+
+    /// Un cuerpo sin `type` se sigue reconociendo por sus palabras, como antes, sin cifras.
+    #[test]
+    fn un_rechazo_por_ventana_sin_tipo_se_reconoce_por_las_palabras() {
+        let fallo = error_del_rechazo(400, "the request exceeds the available context size");
+        assert!(
+            matches!(
+                fallo,
+                Error::VentanaDesbordada {
+                    pedidos: None,
+                    ventana: None,
+                    ..
+                }
+            ),
+            "{fallo:?}"
+        );
+    }
+
+    #[test]
+    fn otro_rechazo_sigue_siendo_motor_sin_respuesta() {
+        for (estado, cuerpo) in [
+            (400, "invalid json"),
+            (500, r#"{"error":{"code":500,"type":"server_error"}}"#),
+        ] {
+            let fallo = error_del_rechazo(estado, cuerpo);
+            assert!(matches!(fallo, Error::MotorSinRespuesta(_)), "{fallo:?}");
+        }
+    }
+
     #[test]
     fn un_400_que_no_es_de_contexto_no_se_disfraza_de_uno() {
         let motivo = motivo_del_rechazo(400, "invalid json");
@@ -1073,9 +1282,10 @@ mod pruebas {
         };
 
         hilo.join().unwrap();
+        // Desde la 1.5.0 el rechazo por ventana tiene su variante, con el mismo texto de antes.
         let mensaje = match fallo {
-            crate::error::Error::MotorSinRespuesta(detalle) => detalle,
-            otro => panic!("se esperaba MotorSinRespuesta y llegó {otro:?}"),
+            crate::error::Error::VentanaDesbordada { motivo, .. } => motivo,
+            otro => panic!("se esperaba VentanaDesbordada y llegó {otro:?}"),
         };
 
         assert!(
@@ -1086,6 +1296,132 @@ mod pruebas {
             mensaje.contains("leer_fichero"),
             "el error debe sugerir qué hacer: {mensaje}"
         );
+    }
+
+    /// La cuenta aplica la plantilla con los mensajes y las herramientas, tokeniza ese texto y
+    /// devuelve cuántos tokens salieron.
+    #[test]
+    fn la_cuenta_aplica_la_plantilla_y_tokeniza_su_texto() {
+        let (url, hilo) = servidor_que_anota(vec![
+            (200, r#"{"prompt":"<s>[INST]hola[/INST]"}"#),
+            (200, r#"{"tokens":[1,2,3,4,5]}"#),
+        ]);
+        let cuenta = {
+            let mut motor =
+                MotorLlama::nuevo(&url, "devstral").con_herramientas(declaradas(&["leer_fichero"]));
+            motor
+                .contar_tokens(&[Mensaje {
+                    papel: Papel::Usuario,
+                    contenido: "hola".into(),
+                    llamada: None,
+                }])
+                .unwrap()
+        };
+        let recibidos = hilo.join().unwrap();
+
+        assert_eq!(cuenta, Some(5));
+        assert_eq!(recibidos[0]["messages"][0]["content"], "hola");
+        assert_eq!(recibidos[0]["tools"][0]["function"]["name"], "leer_fichero");
+        assert_eq!(recibidos[1]["content"], "<s>[INST]hola[/INST]");
+        assert_eq!(recibidos[1]["add_special"], true);
+    }
+
+    /// Un servidor sin las rutas de la cuenta (un 404) es un fallo, y el arnés estima.
+    #[test]
+    fn una_cuenta_rechazada_es_un_fallo() {
+        let (url, hilo) = servidor_que_anota(vec![(404, r#"{"error":"not found"}"#)]);
+        let fallo = MotorLlama::nuevo(&url, "devstral")
+            .contar_tokens(&[])
+            .unwrap_err();
+        hilo.join().unwrap();
+        assert!(matches!(fallo, Error::MotorSinRespuesta(_)), "{fallo:?}");
+    }
+
+    /// Un 500 y un 503 de llama-server dejan su código real y su tipo de la lista fija; un tipo
+    /// que no está en ella, «otro».
+    #[test]
+    fn un_rechazo_deja_su_codigo_real_y_su_tipo() {
+        let rechazo = rechazo_de(500, r#"{"error":{"code":500,"type":"server_error"}}"#);
+        assert_eq!(
+            (rechazo.estado_http, rechazo.tipo),
+            (500, TipoDeRechazo::Servidor)
+        );
+        let rechazo = rechazo_de(
+            503,
+            r#"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#,
+        );
+        assert_eq!(
+            (rechazo.estado_http, rechazo.tipo),
+            (503, TipoDeRechazo::NoDisponible)
+        );
+        let rechazo = rechazo_de(502, "CENTINELA-MODELO");
+        assert_eq!(
+            (rechazo.estado_http, rechazo.tipo),
+            (502, TipoDeRechazo::Otro)
+        );
+        let cuerpo = r#"{"error":{"code":400,"type":"exceed_context_size_error","n_prompt_tokens":91725,"n_ctx":32768}}"#;
+        let rechazo = rechazo_de(400, cuerpo);
+        assert_eq!(rechazo.tipo, TipoDeRechazo::VentanaDesbordada);
+        assert_eq!(
+            (rechazo.pedidos, rechazo.ventana),
+            (Some(91_725), Some(32_768))
+        );
+    }
+
+    /// Un 400 sin `type` cuyas palabras dicen que no cabía se anota como desbordamiento, sin
+    /// cifras, y no como «otro».
+    #[test]
+    fn un_desbordamiento_reconocido_por_sus_palabras_no_es_otro() {
+        let rechazo = rechazo_de(400, "the request exceeds the available context size");
+        assert_eq!(
+            (rechazo.estado_http, rechazo.tipo),
+            (400, TipoDeRechazo::VentanaDesbordada)
+        );
+        assert_eq!((rechazo.pedidos, rechazo.ventana), (None, None));
+    }
+
+    /// Una conversación rechazada con un 503 deja el rechazo para el registro; la siguiente
+    /// petición, si no se rechaza, lo borra.
+    #[test]
+    fn la_conversacion_rechazada_deja_su_rechazo() {
+        let (url, hilo) = servidor_que_anota(vec![(
+            503,
+            r#"{"error":{"code":503,"type":"unavailable_error"}}"#,
+        )]);
+        let mut motor = MotorLlama::nuevo(&url, "devstral");
+        let fallo = motor.responder(&[Mensaje::nuevo(Papel::Usuario, "hola")]);
+        hilo.join().unwrap();
+
+        assert!(fallo.is_err());
+        assert_eq!(
+            motor.ultimo_rechazo().map(|r| (r.estado_http, r.tipo)),
+            Some((503, TipoDeRechazo::NoDisponible))
+        );
+    }
+
+    /// Una cuenta rechazada también deja su rechazo, con el código real.
+    #[test]
+    fn una_cuenta_rechazada_deja_su_codigo() {
+        let (url, hilo) = servidor_que_anota(vec![(500, r#"{"error":{"type":"server_error"}}"#)]);
+        let mut motor = MotorLlama::nuevo(&url, "devstral");
+        assert!(motor.contar_tokens(&[]).is_err());
+        hilo.join().unwrap();
+        assert_eq!(
+            motor.ultimo_rechazo().map(|r| (r.estado_http, r.tipo)),
+            Some((500, TipoDeRechazo::Servidor))
+        );
+    }
+
+    /// Una respuesta sin `tokens` tampoco es una cuenta.
+    #[test]
+    fn una_tokenizacion_sin_tokens_es_un_fallo() {
+        let (url, hilo) =
+            servidor_que_anota(vec![(200, r#"{"prompt":"x"}"#), (200, r#"{"otra":1}"#)]);
+        let fallo = MotorLlama::nuevo(&url, "devstral")
+            .contar_tokens(&[])
+            .unwrap_err();
+        hilo.join().unwrap();
+        assert!(fallo.to_string().contains("tokens"), "{fallo}");
     }
 
     /// Un servidor local que contesta a cada petición, por orden, con el estado y el cuerpo dados,

@@ -261,7 +261,7 @@ mod pruebas {
         assert!(texto.contains("    - a\n    + b"), "{texto}");
     }
 
-    /// F3 y la respuesta: cada orden con su desenlace, y la salida solo de las que fallan.
+    /// La respuesta: cada orden con su desenlace, y la salida solo de las que fallan.
     #[test]
     fn el_informe_cuenta_cada_orden_y_lo_que_cambiaria() {
         let texto = informe(&base());

@@ -117,7 +117,7 @@ pub(crate) fn que_hay_en(destino: &Path, huella: &str) -> Resultado<EnElDestino>
 }
 
 /// El fichero pedido, de la lista de la búsqueda más reciente o, si no está, de la tabla de
-/// modelos (apartado 5 de la especificación de la 1.4.0). Si no está en ninguna, el motivo de la
+/// modelos. Si no está en ninguna, el motivo de la
 /// lista del mes y dónde está la tabla.
 fn de_las_listas(
     carpeta_de_revisiones: &Path,

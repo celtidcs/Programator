@@ -504,7 +504,7 @@ mod pruebas {
         texto.lines().find(|l| l.starts_with(&titulo)).unwrap()
     }
 
-    /// P2: medida con un banco anterior a la 1.4.0, la nota de fichero limpio «no cuenta» (no
+    /// Medida con un banco anterior a la 1.4.0, la nota de fichero limpio «no cuenta» (no
     /// «sin medir»), y debajo se dice por qué y que los inventados sí valen.
     #[test]
     fn el_desempeno_de_un_banco_anterior_dice_que_la_nota_no_cuenta() {
@@ -526,7 +526,7 @@ mod pruebas {
         assert!(otra.contains("| 5 |"), "{otra}");
     }
 
-    /// Q2: la frase de qué es «sin medir» solo sale si alguna fila lo dice.
+    /// La frase de qué es «sin medir» solo sale si alguna fila lo dice.
     #[test]
     fn el_aviso_de_sin_medir_sale_solo_si_alguna_fila_lo_dice() {
         let aviso = "no se pudo medir: no la des por buena";
@@ -560,7 +560,7 @@ mod pruebas {
         assert!(!texto.contains(POR_QUE_NO_CUENTA), "{texto}");
     }
 
-    /// P1: la tabla por clase dice debajo qué modelos tienen notas de un banco anterior y por qué
+    /// La tabla por clase dice debajo qué modelos tienen notas de un banco anterior y por qué
     /// no salen en `fichero-limpio`; solo los de la tabla, y nada si no hay ninguno.
     #[test]
     fn la_tabla_por_clase_dice_que_modelos_no_cuentan_en_fichero_limpio() {
@@ -597,7 +597,7 @@ mod pruebas {
         assert!(!tabla.contains(POR_QUE_NO_CUENTA), "{tabla}");
     }
 
-    /// G1: la columna lista todos los modelos medidos, también los que sacan un 0, así que no puede
+    /// La columna lista todos los modelos medidos, también los que sacan un 0, así que no puede
     /// llamarlos «aprobados».
     #[test]
     fn la_cabecera_dice_modelos_medidos_y_no_aprobados() {

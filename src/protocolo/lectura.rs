@@ -17,7 +17,7 @@ pub(crate) fn fichero_corrupto(ruta: &Path, causa: &serde_json::Error) -> Error 
 }
 
 /// Lo que hay de nuevo en un buzón desde la última vez.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delta {
     /// Nada ha cambiado.
     Nada,

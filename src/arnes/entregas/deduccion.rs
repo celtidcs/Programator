@@ -171,7 +171,7 @@ mod pruebas {
         assert_eq!(fichero_buscado("sub/x-002.py"), "x.py");
     }
 
-    /// E2: copiada tal cual al proyecto, en cualquier carpeta, está aceptada; con CRLF también.
+    /// Copiada tal cual al proyecto, en cualquier carpeta, está aceptada; con CRLF también.
     #[test]
     fn una_propuesta_copiada_al_proyecto_esta_aceptada() {
         let mut con_lf = registro(vec![entrada("x-002.py", "claude.md", "a\nb\n")]);
@@ -229,7 +229,6 @@ mod pruebas {
         assert_eq!(estados(&registro), [EstadoDeLaPropuesta::Propuesta]);
     }
 
-    /// E3.
     #[test]
     fn una_posterior_del_mismo_nombre_y_buzon_sustituye_a_la_anterior() {
         let mut registro = registro(vec![

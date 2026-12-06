@@ -5,7 +5,11 @@
 
 use super::herramientas::{Decision, Repertorio};
 use crate::error::Error;
+use crate::motor::proceso::EstadoServidor;
 use crate::motor::{Llamada, Mensaje, Motor, Papel, Respuesta, SolicitudHerramienta, Vigilancia};
+use crate::registro_tecnico::eventos::MotivoDelCorte;
+use crate::registro_tecnico::fallo::{BloqueDeFallo, EstadoDelFallo};
+use crate::registro_tecnico::EventoTecnico;
 use crate::reloj::{Reloj, RelojReal};
 
 mod cancelacion_en_curso;
@@ -29,7 +33,7 @@ pub enum Desenlace {
     SinEntrega(String),
     /// El modelo escribió propuestas en este encargo y cerró con texto sin llamar a `publicar`.
     /// No es lo mismo que `SinEntrega`: decir que «no invocó herramientas de entrega» cuando hay
-    /// propuestas en disco es el arnés contando mal lo que hizo (tanda del banco del 11/11/2026).
+    /// propuestas en disco es el arnés contando mal lo que hizo.
     SinPublicar {
         texto: String,
         propuestas: Vec<String>,
@@ -73,7 +77,23 @@ pub struct Limites {
     /// Cada cuánto se mira la cancelación mientras el motor responde
     /// (`[ciclo] mirar_cancelacion_cada_ms`).
     pub mirar_cancelacion_cada: std::time::Duration,
+    /// El registro técnico de la sesión: reintentos, rechazos, herramientas y el bloque de un
+    /// fallo. Lo pone la sesión; los demás llevan el nulo.
+    pub registro: std::sync::Arc<dyn crate::registro_tecnico::RegistroTecnico>,
+    /// Lo que se sabe del encargo en curso para el bloque de un fallo y para anotar un corte: su
+    /// huella, lo que ocupaba la conversación al enviarla y la ventana de una conversación. Lo pone
+    /// la sesión para cada encargo; el banco y las pruebas lo dejan vacío.
+    pub estado_del_encargo: EstadoDelFallo,
 }
+
+/// El nombre de una herramienta tal como lo declara el repertorio, que es fijo; el que escribe el
+/// modelo puede ser cualquier cosa y no se anota.
+fn nombre_del_repertorio(pedido: &str) -> &'static str {
+    crate::arnes::ficha::buscar(pedido).map_or(HERRAMIENTA_DESCONOCIDA, |ficha| ficha.nombre)
+}
+
+/// Lo que se anota en vez del nombre de una herramienta que no está en el repertorio.
+const HERRAMIENTA_DESCONOCIDA: &str = "desconocida";
 
 /// Solo para las pruebas: los límites de fábrica, pero sin esperar entre reintentos al motor, para
 /// que las pruebas no duerman. En uso real los límites salen siempre de [`Limites::de_la_config`].
@@ -91,6 +111,8 @@ impl Default for Limites {
             mirar_cancelacion_cada: std::time::Duration::from_millis(
                 crate::config::MIRAR_CANCELACION_POR_DEFECTO_MS,
             ),
+            registro: std::sync::Arc::clone(crate::registro_tecnico::nulo()),
+            estado_del_encargo: EstadoDelFallo::default(),
         }
     }
 }
@@ -111,6 +133,8 @@ impl Limites {
             mirar_cancelacion_cada: std::time::Duration::from_millis(
                 ciclo.mirar_cancelacion_cada_ms,
             ),
+            registro: std::sync::Arc::clone(crate::registro_tecnico::nulo()),
+            estado_del_encargo: EstadoDelFallo::default(),
         }
     }
 }
@@ -270,6 +294,14 @@ impl<'a, 't> EnCurso<'a, 't> {
         }
     }
 
+    /// Anota en el registro técnico que el arnés cortó el encargo, y por qué.
+    fn anotar_el_corte(&self, motivo: MotivoDelCorte) {
+        self.limites.registro.anotar(EventoTecnico::EncargoCortado {
+            encargo: self.limites.estado_del_encargo.encargo.clone(),
+            motivo,
+        });
+    }
+
     /// Lo que este encargo dejó en disco, para el motivo de un aborto.
     fn detalle_de_entrega(&self) -> String {
         detalle_de_entrega(self.repertorio, self.propuestas_al_empezar)
@@ -318,6 +350,7 @@ impl<'a, 't> EnCurso<'a, 't> {
                 return Err(self.cancelado(a_peticion_de, false));
             }
             if self.limites.plazo.as_ref().is_some_and(Plazo::vencido) {
+                self.anotar_el_corte(MotivoDelCorte::FueraDePlazo);
                 return Err(Desenlace::FueraDePlazo(mensajes::fuera_de_plazo(
                     &self.detalle_de_entrega(),
                 )));
@@ -342,6 +375,9 @@ impl<'a, 't> EnCurso<'a, 't> {
                     fallo
                 }
             };
+            if let Some(rechazo) = motor.ultimo_rechazo() {
+                self.limites.registro.anotar(rechazo.evento());
+            }
             let salud = motor.comprobar_salud();
             match evaluar_reintento(
                 reintentos_motor,
@@ -354,12 +390,29 @@ impl<'a, 't> EnCurso<'a, 't> {
                     intento_siguiente,
                     espera,
                 } => {
+                    self.limites.registro.anotar(EventoTecnico::Reintento {
+                        intento: intento_siguiente,
+                        de: self.limites.max_reintentos_motor,
+                    });
                     reintentos_motor = intento_siguiente;
                     if !espera.is_zero() {
                         self.reloj.esperar(espera);
                     }
                 }
                 DecisionReintento::Abortar(motivo) => {
+                    let estado = EstadoDelFallo {
+                        intento: Some((
+                            reintentos_motor + 1,
+                            self.limites.max_reintentos_motor + 1,
+                        )),
+                        motor_vivo: Some(!matches!(salud, EstadoServidor::NoDisponible)),
+                        ..self.limites.estado_del_encargo.clone()
+                    }
+                    .con_las_cifras_de(&fallo);
+                    let bloque = BloqueDeFallo::de(&fallo, estado);
+                    let registro = &self.limites.registro;
+                    registro.anotar(EventoTecnico::Fallo(Box::new(bloque)));
+                    self.anotar_el_corte(motivo_del_corte_por_el_motor(&fallo));
                     return Err(Desenlace::Abortado(mensajes::abortado_por_el_motor(
                         &motivo,
                         &self.detalle_de_entrega(),
@@ -383,6 +436,7 @@ impl<'a, 't> EnCurso<'a, 't> {
         // abandonar el encargo.
         if texto.trim_start().starts_with(PREFIJO_ETIQUETA_SOLICITUD) {
             if self.cuentas.etiqueta_como_texto() >= self.limites.max_denegaciones_seguidas {
+                self.anotar_el_corte(MotivoDelCorte::EtiquetaComoTexto);
                 return Some(Desenlace::Abortado(
                     mensajes::abortado_por_etiqueta_como_texto(&self.detalle_de_entrega()),
                 ));
@@ -433,13 +487,22 @@ impl<'a, 't> EnCurso<'a, 't> {
         }
 
         if self.cuentas.gastar_cupo() > self.limites.max_herramientas {
+            self.anotar_el_corte(MotivoDelCorte::TopeDeHerramientas);
             return Some(Desenlace::Abortado(mensajes::abortado_por_el_tope(
                 self.limites.max_herramientas,
                 &self.detalle_de_entrega(),
             )));
         }
 
-        let devuelto = match self.repertorio.atender(&solicitud) {
+        let decision = self.repertorio.atender(&solicitud);
+        self.limites.registro.anotar(EventoTecnico::Herramienta {
+            nombre: nombre_del_repertorio(&nombre),
+            denegada: match &decision {
+                Decision::Concedida(_) => None,
+                Decision::Denegada(denegacion) => Some(denegacion.categoria()),
+            },
+        });
+        let devuelto = match decision {
             Decision::Concedida(salida) => {
                 self.cuentas.llamada_buena();
                 let devuelto = mensajes::resultado_concedido(&nombre, &salida);
@@ -448,6 +511,7 @@ impl<'a, 't> EnCurso<'a, 't> {
             }
             Decision::Denegada(motivo) => {
                 if self.cuentas.denegada(&nombre) >= self.limites.max_denegaciones_seguidas {
+                    self.anotar_el_corte(MotivoDelCorte::DenegacionesSeguidas);
                     return Some(Desenlace::Abortado(mensajes::abortado_por_insistir(
                         &nombre,
                         &motivo,
@@ -469,6 +533,14 @@ impl<'a, 't> EnCurso<'a, 't> {
         // el modelo volviera a publicar lo mismo hasta cuatro veces (investigación del
         // 12/11/2026).
         self.publicado()
+    }
+}
+
+/// Por qué se corta un encargo cuando el motor falla y no se reintenta más.
+fn motivo_del_corte_por_el_motor(fallo: &Error) -> MotivoDelCorte {
+    match fallo {
+        Error::VentanaDesbordada { .. } => MotivoDelCorte::VentanaDesbordada,
+        _ => MotivoDelCorte::MotorSinRespuesta,
     }
 }
 
@@ -703,8 +775,8 @@ mod pruebas {
 
     #[test]
     fn una_respuesta_cortada_por_el_motor_no_es_sin_entrega() {
-        // Tanda del banco del 13/11/2026: el modelo llenó el contexto razonando y el arnés
-        // publicaba que «no invocó herramientas», como si hubiera cerrado por su cuenta.
+        // El modelo llena el contexto razonando: el arnés no puede publicar que «no invocó
+        // herramientas», como si hubiera cerrado por su cuenta.
         let (_dir, mut r) = repertorio();
         let mut motor = MotorDoble::con_guion(vec![Respuesta::Cortada(String::new())]);
 
@@ -743,8 +815,8 @@ mod pruebas {
 
     #[test]
     fn cerrar_con_texto_tras_escribir_una_propuesta_no_es_sin_entrega() {
-        // E03 y E05 de la tanda del 11/11: propuesta escrita, cierre con texto y un aviso que
-        // decía que no se había invocado ninguna herramienta de entrega.
+        // Propuesta escrita y cierre con texto: el aviso no puede decir que no se invocó ninguna
+        // herramienta de entrega.
         let (_dir, mut r) = repertorio();
         let mut motor = MotorDoble::con_guion(vec![
             pedir(
@@ -834,7 +906,7 @@ mod pruebas {
         assert_eq!(motor.ultima_conversacion().len(), 2);
     }
 
-    /// D4, en el ciclo: la cancelación llega entre la segunda y la tercera llamada.
+    /// En el ciclo: la cancelación llega entre la segunda y la tercera llamada.
     #[test]
     fn cancelado_entre_dos_llamadas_no_hay_tercera_y_lleva_las_propuestas() {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -927,11 +999,15 @@ mod pruebas {
                 None => Ok(Respuesta::Texto("sigo".into())),
             }
         }
+
+        fn contar_tokens(&mut self, _: &[Mensaje]) -> crate::error::Resultado<Option<u32>> {
+            Ok(None)
+        }
     }
 
-    /// C1, en el ciclo: la cancelación llega a mitad de la primera llamada; el motor la ve por la
-    /// vigilancia que le pasa el ciclo, y el encargo acaba cancelado. No «sin empezar»: el motor
-    /// ya estaba trabajando (en las pruebas manuales; hasta entonces esta prueba pedía lo contrario).
+    /// La cancelación llega a mitad de la primera llamada; el motor la ve por la vigilancia que le
+    /// pasa el ciclo, y el encargo acaba cancelado. No «sin empezar»: el motor ya estaba
+    /// trabajando y gastó la tarjeta, así que quien encargó tiene que saber que se canceló.
     #[test]
     fn cancelado_a_mitad_de_una_llamada_acaba_cancelado_sin_esperar_a_la_siguiente() {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -1480,6 +1556,221 @@ mod pruebas {
             }
             otro => panic!("se esperaba Abortado: {otro:?}"),
         }
+    }
+
+    /// Lo que se sabe del encargo en curso, como lo pone la sesión.
+    fn estado_del_encargo() -> EstadoDelFallo {
+        EstadoDelFallo {
+            encargo: crate::registro_tecnico::eventos::Huella::de("0123456789abcdef"),
+            tokens: Some(30_000),
+            ventana: Some(16_384),
+            ..EstadoDelFallo::default()
+        }
+    }
+
+    /// Una herramienta denegada queda en el registro con la
+    /// categoría de su motivo, y nunca con la ruta que pidió el modelo.
+    #[test]
+    fn una_herramienta_denegada_se_anota_con_la_categoria_y_sin_la_ruta() {
+        let (_dir, mut r) = repertorio();
+        let registro = std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let mut motor = MotorDoble::con_guion(vec![
+            pedir(
+                "leer_fichero",
+                serde_json::json!({"ruta": "CENTINELA-FICHERO.py"}),
+            ),
+            pedir(
+                "leer_fichero",
+                serde_json::json!({"ruta": "../CENTINELA-RUTA"}),
+            ),
+            pedir("leer_fichero", serde_json::json!({})),
+            pedir("leer_fichero", serde_json::json!({"ruta": "nota.txt"})),
+            Respuesta::Texto("Terminado.".to_string()),
+        ]);
+        // Tres denegaciones seguidas de la misma herramienta no cortan el encargo.
+        const DENEGACIONES_QUE_NO_CORTAN: u32 = 10;
+        let limites = Limites {
+            registro: registro.clone(),
+            max_denegaciones_seguidas: DENEGACIONES_QUE_NO_CORTAN,
+            ..Limites::default()
+        };
+
+        atender_encargo(&mut motor, &mut r, vec![], &limites);
+
+        let lineas: Vec<String> = registro
+            .lineas()
+            .into_iter()
+            .filter(|l| l.contains("herramienta leer_fichero"))
+            .collect();
+        assert_eq!(
+            lineas,
+            [
+                "- programator I herramienta leer_fichero: denegada motivo=no_encontrado",
+                "- programator I herramienta leer_fichero: denegada motivo=fuera_de_la_carpeta",
+                "- programator I herramienta leer_fichero: denegada motivo=argumento_no_valido",
+                "- programator I herramienta leer_fichero: concedida",
+            ]
+        );
+    }
+
+    /// Un rechazo HTTP del motor queda en el registro con su código real y su tipo, aunque no sea
+    /// por la ventana.
+    #[test]
+    fn un_rechazo_del_motor_se_anota_con_su_codigo_real() {
+        let (_dir, mut r) = repertorio();
+        let registro = std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let rechazo = crate::motor::Rechazo {
+            estado_http: 503,
+            tipo: crate::registro_tecnico::eventos::TipoDeRechazo::NoDisponible,
+            pedidos: None,
+            ventana: None,
+        };
+        let mut motor = MotorDoble::con_fallos(vec![Err(Error::MotorSinRespuesta("x".into()))])
+            .con_salud_fija(EstadoServidor::NoDisponible)
+            .con_rechazo(rechazo);
+        let limites = Limites {
+            registro: registro.clone(),
+            ..Limites::default()
+        };
+
+        atender_encargo(&mut motor, &mut r, vec![], &limites);
+
+        let lineas = registro.lineas().join("\n");
+        assert!(
+            lineas.contains("rechazo del motor: http=503 tipo=unavailable_error"),
+            "{lineas}"
+        );
+        assert!(lineas.contains("motivo=motor_sin_respuesta"), "{lineas}");
+    }
+
+    /// El bloque de un desbordamiento lleva la huella del encargo y las cifras que dio el motor,
+    /// y el corte su motivo.
+    #[test]
+    fn el_bloque_de_un_desbordamiento_lleva_encargo_tokens_y_ventana() {
+        let (_dir, mut r) = repertorio();
+        let registro = std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let mut motor = MotorDoble::con_fallos(vec![Err(Error::VentanaDesbordada {
+            pedidos: Some(91_725),
+            ventana: Some(32_768),
+            motivo: "no cabe".into(),
+        })]);
+        let limites = Limites {
+            registro: registro.clone(),
+            estado_del_encargo: estado_del_encargo(),
+            ..Limites::default()
+        };
+
+        atender_encargo(&mut motor, &mut r, vec![], &limites);
+
+        let lineas = registro.lineas().join("\n");
+        assert!(
+            lineas.contains("estado: encargo=0123456789abcdef intento=1 de"),
+            "{lineas}"
+        );
+        assert!(lineas.contains("tokens=91725 ventana=32768"), "{lineas}");
+        assert!(
+            lineas.contains(
+                "encargo cortado por el arnés: 0123456789abcdef motivo=ventana_desbordada"
+            ),
+            "{lineas}"
+        );
+    }
+
+    /// Sin cifras del motor, el bloque lleva la ocupación medida antes de enviar y la ventana
+    /// configurada.
+    #[test]
+    fn sin_cifras_del_motor_el_bloque_lleva_las_medidas() {
+        let (_dir, mut r) = repertorio();
+        let registro = std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let mut motor = MotorDoble::con_fallos(vec![Err(Error::MotorSinRespuesta("x".into()))])
+            .con_salud_fija(EstadoServidor::NoDisponible);
+        let limites = Limites {
+            registro: registro.clone(),
+            estado_del_encargo: estado_del_encargo(),
+            ..Limites::default()
+        };
+
+        atender_encargo(&mut motor, &mut r, vec![], &limites);
+
+        let lineas = registro.lineas().join("\n");
+        assert!(lineas.contains("tokens=30000 ventana=16384"), "{lineas}");
+    }
+
+    /// Cada corte del arnés deja su motivo como enumeración y la huella del encargo.
+    #[test]
+    fn los_cortes_del_arnes_anotan_su_motivo() {
+        let casos: [(Vec<Respuesta>, u32, &str); 3] = [
+            (
+                vec![
+                    pedir("leer_fichero", serde_json::json!({"ruta": "nota_0.txt"})),
+                    pedir("leer_fichero", serde_json::json!({"ruta": "nota_1.txt"})),
+                ],
+                1,
+                "motivo=tope_de_herramientas",
+            ),
+            (
+                vec![
+                    pedir("leer_fichero", serde_json::json!({"ruta": "../fuera.txt"})),
+                    pedir("leer_fichero", serde_json::json!({"ruta": "../otra.txt"})),
+                ],
+                12,
+                "motivo=denegaciones_seguidas",
+            ),
+            (
+                vec![
+                    Respuesta::Texto("[solicito leer_fichero]".to_string()),
+                    Respuesta::Texto("[solicito leer_fichero]".to_string()),
+                ],
+                12,
+                "motivo=etiqueta_como_texto",
+            ),
+        ];
+        for (guion, max_herramientas, esperado) in casos {
+            let (_dir, mut r) = repertorio();
+            let registro =
+                std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+            let mut motor = MotorDoble::con_guion(guion);
+            let limites = Limites {
+                max_herramientas,
+                max_denegaciones_seguidas: 2,
+                registro: registro.clone(),
+                estado_del_encargo: estado_del_encargo(),
+                ..Limites::default()
+            };
+
+            let desenlace = atender_encargo(&mut motor, &mut r, vec![], &limites);
+
+            assert!(matches!(desenlace, Desenlace::Abortado(_)), "{desenlace:?}");
+            let lineas = registro.lineas().join("\n");
+            assert!(
+                lineas.contains(&format!(
+                    "encargo cortado por el arnés: 0123456789abcdef {esperado}"
+                )),
+                "{lineas}"
+            );
+        }
+    }
+
+    /// Fuera de plazo también deja su motivo.
+    #[test]
+    fn fuera_de_plazo_anota_su_motivo() {
+        let (_dir, mut r) = repertorio();
+        let registro = std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let mut motor = MotorDoble::con_guion(vec![Respuesta::Texto("nunca".into())]);
+        let limites = Limites {
+            plazo: Some(Plazo::con_reloj(|| true)),
+            registro: registro.clone(),
+            ..Limites::default()
+        };
+
+        let desenlace = atender_encargo(&mut motor, &mut r, vec![], &limites);
+
+        assert!(
+            matches!(desenlace, Desenlace::FueraDePlazo(_)),
+            "{desenlace:?}"
+        );
+        let lineas = registro.lineas().join("\n");
+        assert!(lineas.contains("motivo=fuera_de_plazo"), "{lineas}");
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub mod cabida;
 pub mod clave;
 pub mod consumo;
 pub mod continuidad;
+pub mod cuenta;
 pub mod declaracion;
 pub mod doble;
 pub mod encaje;
@@ -56,10 +57,9 @@ pub enum Papel {
 
 /// Una llamada a herramienta ya hecha, tal como queda en el historial.
 ///
-/// **Por qué el historial guarda la llamada entera.** Hasta el 12/11/2026 el turno del modelo se
-/// guardaba como el texto `[solicito escribir_propuesta]`, sin argumentos. El modelo no veía lo que
-/// acababa de escribir y lo volvía a generar: trece de dieciocho encargos de código de la primera
-/// tanda del banco acabaron en doce reescrituras del mismo fichero.
+/// **Por qué el historial guarda la llamada entera.** Si el turno del modelo se guardara solo como
+/// un texto como `[solicito escribir_propuesta]`, sin argumentos, el modelo no vería lo que acaba
+/// de escribir y lo volvería a generar, una y otra vez, con el mismo fichero.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Llamada {
     pub id: String,
@@ -121,9 +121,9 @@ pub enum Respuesta {
     Texto(String),
     Herramienta(SolicitudHerramienta),
     /// El motor cortó la respuesta antes de que el modelo terminara, porque se acabó el contexto
-    /// o el tope de tokens. Lleva lo que llegó a escribir, que suele ser nada: en la tanda del
-    /// banco del 13/11/2026, un modelo que razonaba sin parar llenó así el contexto en 20 de 51
-    /// pasadas, y el arnés lo contaba como «no invocó herramientas».
+    /// o el tope de tokens. Lleva lo que llegó a escribir, que suele ser nada: un modelo que razona
+    /// sin parar llena así el contexto, y sin esta variante el arnés lo contaría como «no invocó
+    /// herramientas».
     Cortada(String),
 }
 
@@ -150,6 +150,29 @@ impl Vigilancia<'static> {
             mirar_cada: std::time::Duration::from_millis(
                 crate::config::MIRAR_CANCELACION_POR_DEFECTO_MS,
             ),
+        }
+    }
+}
+
+/// Una respuesta HTTP de error del motor, reducida a lo técnico: su código, su tipo contrastado
+/// con la lista fija de llama-server y, si no cabía, los tokens pedidos y la ventana. Nada de su
+/// texto, que puede citar la conversación.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rechazo {
+    pub estado_http: u16,
+    pub tipo: crate::registro_tecnico::eventos::TipoDeRechazo,
+    pub pedidos: Option<u32>,
+    pub ventana: Option<u32>,
+}
+
+impl Rechazo {
+    /// El evento con que se anota en el registro técnico.
+    pub fn evento(self) -> crate::registro_tecnico::EventoTecnico {
+        crate::registro_tecnico::EventoTecnico::Rechazo {
+            estado_http: self.estado_http,
+            tipo: self.tipo,
+            pedidos: self.pedidos,
+            ventana: self.ventana,
         }
     }
 }
@@ -183,6 +206,23 @@ pub trait Motor {
     fn ultimo_consumo(&self) -> Option<Consumo> {
         None
     }
+
+    /// El rechazo HTTP de la última petición, si el motor contestó con un código de error. Lo
+    /// borra cada petición nueva (`responder_vigilando` y `contar_tokens`). Por defecto, `None`:
+    /// un motor que no habla HTTP no rechaza así.
+    fn ultimo_rechazo(&self) -> Option<Rechazo> {
+        None
+    }
+
+    /// Cuántos tokens ocupa la conversación, contados por el propio motor con la plantilla del
+    /// modelo y las herramientas. `Ok(None)` es un motor que no sabe contar: el arnés estima por
+    /// bytes. Un `Err` es una cuenta que se intentó y falló; el arnés también estima entonces.
+    ///
+    /// No tiene implementación por defecto a propósito: un motor que envuelve a otro (el que mide
+    /// el consumo del banco, el que registra la conversación) tiene que reenviarla, y si el rasgo
+    /// diera `Ok(None)` por defecto, olvidar el reenvío pasaría a estimar sin ningún aviso. Así el
+    /// compilador obliga a cada motor a decidir qué contesta.
+    fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>>;
 }
 
 pub use consumo::Consumo;

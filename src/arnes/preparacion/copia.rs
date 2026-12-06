@@ -199,7 +199,7 @@ mod pruebas {
         }
     }
 
-    /// F1: tras copiar, el proyecto queda idéntico; la copia tiene lo del proyecto sin lo saltado
+    /// Tras copiar, el proyecto queda idéntico; la copia tiene lo del proyecto sin lo saltado
     /// y la propuesta en su ruta, y se sabe qué había antes.
     #[test]
     fn la_copia_no_toca_el_proyecto_y_lleva_la_propuesta() {
@@ -251,7 +251,7 @@ mod pruebas {
         assert!(destino.join("src/nuevo.rs").exists());
     }
 
-    /// F2: lo que sale del proyecto, o cae en lo que no se copia, se deniega sin copiar.
+    /// Lo que sale del proyecto, o cae en lo que no se copia, se deniega sin copiar.
     #[test]
     fn una_ruta_fuera_del_proyecto_se_deniega() {
         let carpeta = proyecto();
@@ -277,7 +277,7 @@ mod pruebas {
         assert!(!destino.exists());
     }
 
-    /// F4: por encima del tope no se copia nada.
+    /// Por encima del tope no se copia nada.
     #[test]
     fn por_encima_del_tope_no_se_copia_nada() {
         let carpeta_temporal = proyecto();

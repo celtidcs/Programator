@@ -74,3 +74,24 @@ fn imprimir_desenlace(desenlace: &DesenlacePasada, intervalo_segundos: u64) {
         }
     }
 }
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use programator::error::Error;
+
+    /// Un fallo de la pasada se queda en la vuelta: no sale del bucle como `Err`, así que no llega
+    /// a `registro_de_la_sesion::cerrar`, y su bloque solo lo anota la vigilancia, una vez. Lo
+    /// aplazado queda como estaba.
+    #[test]
+    fn un_fallo_de_la_pasada_se_queda_en_la_vuelta() {
+        let mut aplazado = Pendiente::Aplazado;
+
+        let estado = atender_si_toca(Sondeo::Novedades, &mut aplazado, Cola::Vacia, 30, || {
+            Err(Error::MotorSinRespuesta("caído".to_string()))
+        });
+
+        assert!(matches!(estado, EstadoFinVuelta::Error(_)));
+        assert_eq!(aplazado, Pendiente::Aplazado);
+    }
+}

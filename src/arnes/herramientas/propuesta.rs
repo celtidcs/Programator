@@ -5,8 +5,8 @@
 //! comprueba (`comprobacion`), se anota su veredicto y se avisa en el buzón del agente.
 
 use super::candidatos::{escribir_fichero_nuevo, motivo_sin_nombre_libre, siguiente_libre};
-use super::error::{self, motivo_para_el_modelo};
-use super::{argumentos, mensajes, Decision, Repertorio};
+use super::error::{self, denegacion_por_el_fallo};
+use super::{argumentos, mensajes, CategoriaDeLaDenegacion, Decision, Repertorio};
 use crate::arnes::entregas::confirmacion::linea_de_confirmacion;
 use crate::arnes::verificacion::Veredicto;
 use crate::motor::SolicitudHerramienta;
@@ -80,33 +80,38 @@ impl Repertorio<'_> {
     /// ámbito, sale de la carpeta de candidatos o no queda ningún nombre libre.
     pub(super) fn destino_de_la_propuesta(&self, nombre: &str) -> Result<Destino, Decision> {
         if es_del_archivo(nombre) {
-            return Err(Decision::Denegada(mensajes::nombre_reservado(
-                nombre,
-                CARPETA_DEL_ARCHIVO,
-            )));
+            return Err(Decision::denegada(
+                CategoriaDeLaDenegacion::NombreReservado,
+                mensajes::nombre_reservado(nombre, CARPETA_DEL_ARCHIVO),
+            ));
         }
         let carpeta = carpeta_de_candidatos(self.canal.yo());
         let resuelta = self
             .ambito
             .resolver(&format!("{carpeta}/{nombre}"))
-            .map_err(|e| Decision::Denegada(motivo_para_el_modelo(nombre, &e)))?;
+            .map_err(|e| denegacion_por_el_fallo(nombre, &e))?;
 
         // Doble cinturón: además del ámbito, la ruta debe seguir bajo el directorio de candidatos.
         let permitido = self
             .ambito
             .resolver(&carpeta)
-            .map_err(|e| Decision::Denegada(motivo_para_el_modelo(&carpeta, &e)))?;
+            .map_err(|e| denegacion_por_el_fallo(&carpeta, &e))?;
         if !resuelta.starts_with(&permitido) {
-            return Err(Decision::Denegada(mensajes::saldria_de_la_carpeta(
-                nombre, &carpeta,
-            )));
+            return Err(Decision::denegada(
+                CategoriaDeLaDenegacion::FueraDeLaCarpeta,
+                mensajes::saldria_de_la_carpeta(nombre, &carpeta),
+            ));
         }
 
         // **Nunca se borra una entrega anterior.** Si el nombre ya está ocupado se busca el
         // siguiente libre y se le dice al modelo dónde quedó. Sobrescribir costó que en el encargo
         // 006 se revisara una versión distinta de la que estaba en disco.
-        let fichero = siguiente_libre(&resuelta)
-            .ok_or_else(|| Decision::Denegada(motivo_sin_nombre_libre(nombre)))?;
+        let fichero = siguiente_libre(&resuelta).ok_or_else(|| {
+            Decision::denegada(
+                CategoriaDeLaDenegacion::SinNombreLibre,
+                motivo_sin_nombre_libre(nombre),
+            )
+        })?;
         Ok(Destino {
             fichero,
             carpeta: permitido,
@@ -162,11 +167,19 @@ impl Repertorio<'_> {
 /// lo que haya con ese nombre, aunque apareciera entre buscar el nombre libre y escribir.
 fn escribir_en_su_destino(destino: &Destino, contenido: &str) -> Result<(), Decision> {
     if let Some(padre) = destino.fichero.parent() {
-        std::fs::create_dir_all(padre)
-            .map_err(|e| Decision::Denegada(mensajes::carpeta_no_creada(&e)))?;
+        std::fs::create_dir_all(padre).map_err(|e| {
+            Decision::denegada(
+                CategoriaDeLaDenegacion::de_la_entrada_salida(&e),
+                mensajes::carpeta_no_creada(&e),
+            )
+        })?;
     }
-    escribir_fichero_nuevo(&destino.fichero, contenido)
-        .map_err(|e| Decision::Denegada(mensajes::propuesta_no_escrita(&e)))
+    escribir_fichero_nuevo(&destino.fichero, contenido).map_err(|e| {
+        Decision::denegada(
+            CategoriaDeLaDenegacion::de_la_entrada_salida(&e),
+            mensajes::propuesta_no_escrita(&e),
+        )
+    })
 }
 
 impl Repertorio<'_> {

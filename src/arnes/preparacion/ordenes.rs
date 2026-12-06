@@ -308,7 +308,7 @@ mod pruebas {
         }
     }
 
-    /// F3: una que falla se cuenta con su salida y las demás siguen; las previas van sin aislar y
+    /// Una que falla se cuenta con su salida y las demás siguen; las previas van sin aislar y
     /// sin envoltorio, el resto con él.
     #[test]
     fn una_orden_que_falla_se_cuenta_y_las_demas_siguen() {
@@ -354,7 +354,7 @@ mod pruebas {
         );
     }
 
-    /// F3: si falla la de formatear, no se sigue.
+    /// Si falla la de formatear, no se sigue.
     #[test]
     fn si_falla_formatear_no_se_sigue() {
         let mut sin_aislar = DeMentira::default();

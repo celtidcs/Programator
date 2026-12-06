@@ -27,8 +27,8 @@ pub fn identificador(de: &str, latido: Option<&str>, texto: &str) -> String {
 }
 
 /// El texto con los saltos en `\n`, sin espacios al final de cada línea ni líneas vacías en los
-/// extremos.
-fn texto_normalizado(texto: &str) -> String {
+/// extremos. Es el texto que cuenta para el identificador.
+pub(crate) fn texto_normalizado(texto: &str) -> String {
     texto
         .lines()
         .map(str::trim_end)

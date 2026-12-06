@@ -350,6 +350,10 @@ mod pruebas_resolver {
             margen_vram_mib: 0,
             umbral_aviso_contexto: 70,
             bytes_por_token: 4,
+            tope_novedades_porcentaje:
+                crate::config::ventana::TOPE_NOVEDADES_POR_DEFECTO_PORCENTAJE,
+            reserva_para_la_respuesta:
+                crate::config::ventana::RESERVA_PARA_LA_RESPUESTA_POR_DEFECTO,
             tiempo_lectura_segundos: crate::config::tiempo_lectura_motor_segundos_por_defecto(),
             tiempo_escritura_segundos: crate::config::tiempo_escritura_motor_segundos_por_defecto(),
             tiempo_total_respuesta_segundos:
@@ -419,7 +423,7 @@ mod pruebas_resolver {
 
     #[test]
     fn auto_en_expertos_deja_en_la_cpu_las_capas_justas_para_que_quepa_entero() {
-        // G4. Hay que liberar 2 079 040 bytes de los 5 079 040: dos capas de expertos de 1 MiB.
+        // Hay que liberar 2 079 040 bytes de los 5 079 040: dos capas de expertos de 1 MiB.
         let (_dir, ruta) = gguf_con_ffn("ffn_up_exps");
         let config = con_reparto(RepartoDeMemoria {
             expertos_en_cpu: CapasEnCpu::Auto,
@@ -447,7 +451,7 @@ mod pruebas_resolver {
 
     #[test]
     fn auto_en_ffn_hace_lo_mismo_con_un_modelo_denso() {
-        // G4, con un modelo denso: auto en los expertos no encuentra nada que mover.
+        // Con un modelo denso: auto en los expertos no encuentra nada que mover.
         let (_dir, ruta) = gguf_con_ffn("ffn_up");
         let config = con_reparto(RepartoDeMemoria {
             expertos_en_cpu: CapasEnCpu::Auto,
@@ -628,7 +632,7 @@ mod pruebas_resolver {
         );
     }
 
-    /// A6: `vram_maxima_mib = 0` deja todo en la CPU, como en la 1.2.0.
+    /// `vram_maxima_mib = 0` deja todo en la CPU, como en la 1.2.0.
     #[test]
     fn a6_con_tope_de_vram_cero_nada_va_a_la_tarjeta() {
         let (_dir, ruta) = gguf_de_juguete();

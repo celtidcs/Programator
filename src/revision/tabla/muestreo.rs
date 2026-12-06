@@ -1,5 +1,4 @@
-//! El muestreo que recomienda el autor de un modelo, de su `generation_config.json` (apartado
-//! 4.4, T8).
+//! El muestreo que recomienda el autor de un modelo, de su `generation_config.json`.
 //!
 //! Puro: lee un texto ya bajado. Lo que falta o no se entiende no es un error: la tabla dice «no
 //! lo publica».

@@ -4,8 +4,7 @@
 //! Lo que se mide fuera —la tarjeta, la hora, el registro— llega en [`Entorno`], y Hugging Face
 //! llega como un [`CatalogoDeModelos`], para que esto se pruebe sin red, GPU ni reloj. La tabla se
 //! pide como con `--modelos` (`tabla::pedir`): la guardada si es reciente; si no, se pide de
-//! nuevo, y así la lista y los detalles sirven a las dos sin repetirlos (apartado 7 de la
-//! especificación de la 1.4.0). Sin tabla, no se escribe nada en la carpeta del mes.
+//! nuevo, y así la lista y los detalles sirven a las dos sin repetirlos. Sin tabla, no se escribe nada en la carpeta del mes.
 //!
 //! Entre consultar y clasificar se reponen los modelos útiles del registro que faltan en la
 //! carpeta de modelos (`reponer`): así la búsqueda les aporta su origen y lo repuesto ya está en la

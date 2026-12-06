@@ -480,7 +480,7 @@ mod pruebas {
         }
     }
 
-    /// F1 y F3: la propuesta, formateada en la copia, y el proyecto sin tocar; cada clase con su
+    /// La propuesta, formateada en la copia, y el proyecto sin tocar; cada clase con su
     /// lanzador, todo en la copia, y la carpeta preparada para el aislamiento antes de copiar.
     #[test]
     fn se_prepara_en_la_copia_sin_tocar_el_proyecto() {
@@ -543,7 +543,6 @@ mod pruebas {
             preparar("preparar: otra.rs en src/lib.rs"),
             mensajes::propuesta_desconocida("otra.rs")
         );
-        // F2.
         assert_eq!(
             preparar("preparar: lib-002.rs en ../fuera.rs"),
             mensajes::fuera_del_proyecto("../fuera.rs")
@@ -607,7 +606,7 @@ mod pruebas {
         );
     }
 
-    /// F7 en Ubuntu 24.04 y posteriores: si el envoltorio no aísla, no se lanza ninguna orden, ni
+    /// En Ubuntu 24.04 y posteriores: si el envoltorio no aísla, no se lanza ninguna orden, ni
     /// las previas, y se dice; la copia y el cambio sí se cuentan.
     #[test]
     fn si_el_envoltorio_no_aisla_no_se_lanza_nada() {
@@ -676,7 +675,7 @@ mod pruebas {
         );
     }
 
-    /// D4: lo que abre un programa de `programas_del_sistema` no cuenta como intento de red, como
+    /// Lo que abre un programa de `programas_del_sistema` no cuenta como intento de red, como
     /// en el banco; lo que abre otro, sí.
     #[test]
     fn lo_que_abre_un_programa_del_sistema_no_cuenta_al_preparar() {
@@ -757,7 +756,7 @@ mod pruebas {
         assert!(respuesta.contains("sin etiqueta"), "{respuesta}");
     }
 
-    /// F4: por encima del tope no se copia nada, y se dice.
+    /// Por encima del tope no se copia nada, y se dice.
     #[test]
     fn por_encima_del_tope_no_se_copia_nada() {
         let mut proyecto = Proyecto::nuevo();

@@ -214,7 +214,7 @@ pub fn clasificar(detalles: &[DetalleDeRepositorio], criterios: &Criterios) -> C
 }
 
 /// Clasifica los repositorios de la tabla de modelos, cuyos ficheros ya se eligieron por
-/// cuantización al pedirla (apartado 7 de la especificación de la 1.4.0).
+/// cuantización al pedirla.
 pub fn clasificar_la_tabla(modelos: &[ModeloGuardado], criterios: &Criterios) -> Clasificacion {
     let mut clasificacion = Clasificacion::default();
     for modelo in modelos {

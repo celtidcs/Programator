@@ -2,6 +2,7 @@
 //! corrigió al cargar y errores de un fichero que no vale.
 
 use super::claves_retiradas::ClaveRetirada;
+use super::ventana::{PORCENTAJE_MAXIMO, PORCENTAJE_MINIMO};
 use super::{NOMBRE_DEL_FICHERO_DE_CONFIGURACION, TECHO_DE_SEGUNDOS};
 use std::path::Path;
 
@@ -17,6 +18,33 @@ pub(super) fn aviso_de_envoltorio_vacio() -> String {
     "⚠️ «[preparacion] envoltorio = []» dejaría sin aislar las órdenes de preparar: se usa el \
      envoltorio de fábrica."
         .to_string()
+}
+
+/// El aviso de un `[motor] tope_novedades_porcentaje` fuera de su rango, que se cambia por el de
+/// fábrica.
+pub(super) fn aviso_de_tope_de_novedades_fuera_de_rango(pedido: u32, usado: u32) -> String {
+    format!(
+        "⚠️ «[motor] tope_novedades_porcentaje = {pedido}» tiene que ir de {PORCENTAJE_MINIMO} a \
+         {PORCENTAJE_MAXIMO}: se usa {usado}."
+    )
+}
+
+/// El aviso de un `[motor] reserva_para_la_respuesta` que no deja sitio en la ventana para nada
+/// más, y la reserva que se usa en su lugar.
+pub(super) fn aviso_de_reserva_imposible(pedida: u32, ventana: u32, usada: u32) -> String {
+    format!(
+        "⚠️ «[motor] reserva_para_la_respuesta = {pedida}» no cabe en una ventana de {ventana} \
+         tokens: ninguna petición entraría. Se guardan {usada} tokens para la respuesta."
+    )
+}
+
+/// El aviso de un `[motor] bytes_por_token = 0`, que no deja estimar lo que se envía, y el valor
+/// que se usa en su lugar.
+pub(super) fn aviso_de_bytes_por_token_imposible(usado: u32) -> String {
+    format!(
+        "⚠️ «[motor] bytes_por_token = 0» no deja estimar cuánto ocupa lo que se envía al motor \
+         cuando este no lo cuenta: se usa {usado}."
+    )
 }
 
 /// El aviso de una clave retirada que trae el fichero: qué pasa y qué hacer.

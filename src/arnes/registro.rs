@@ -1,9 +1,9 @@
 //! El registro de la conversación: lo que el arnés le dice al modelo y lo que el modelo contesta.
 //!
-//! **Por qué existe.** En la primera tanda del banco (11/11/2026) Devstral reescribió el mismo
-//! fichero doce veces seguidas en trece de dieciocho encargos de código, sin llamar nunca a
-//! `publicar`. En disco solo quedaban las doce versiones y el aborto: lo que el arnés le había
-//! contestado en cada vuelta no lo guardaba nadie, y sin eso la causa no se podía averiguar.
+//! **Por qué existe.** Cuando un modelo se atasca, por ejemplo reescribiendo el mismo fichero una
+//! y otra vez sin llamar nunca a `publicar`, en disco solo quedan sus versiones y el aborto. Lo
+//! que el arnés le contestó en cada vuelta es lo que explica la causa, y sin este registro no lo
+//! guardaría nadie.
 //!
 //! Va desactivado por defecto (`[agente] registro_de_conversacion`): la conversación lleva el
 //! contenido de los ficheros del proyecto anfitrión y no tiene por qué quedarse en disco.
@@ -82,6 +82,14 @@ impl Motor for MotorRegistrado<'_> {
 
     fn ultimo_consumo(&self) -> Option<Consumo> {
         self.interno.ultimo_consumo()
+    }
+
+    fn ultimo_rechazo(&self) -> Option<crate::motor::Rechazo> {
+        self.interno.ultimo_rechazo()
+    }
+
+    fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
+        self.interno.contar_tokens(conversacion)
     }
 }
 
@@ -260,5 +268,29 @@ mod pruebas {
             MotorRegistrado::nuevo(&mut doble, estorbo.join("conversacion.jsonl"), &terminal);
         let respuesta = registrado.responder(&[mensaje(Papel::Usuario, "encargo")]);
         assert!(matches!(respuesta, Ok(Respuesta::Texto(ref t)) if t == "hecho"));
+    }
+
+    /// Lo que cuenta el motor de prueba: una cifra cualquiera distinta de `None`.
+    const TOKENS_CONTADOS: u32 = 4_321;
+
+    /// Registrar la conversación no puede cambiar cómo se cuenta: el motor registrado reenvía la
+    /// cuenta de tokens al motor que envuelve en vez de dejar que el arnés estime.
+    #[test]
+    fn el_motor_registrado_devuelve_la_cuenta_del_motor_que_envuelve() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let mut doble = MotorDoble::con_guion(vec![]).con_cuenta(TOKENS_CONTADOS);
+        let terminal = TerminalDeMentira::default();
+        let mut registrado = MotorRegistrado::nuevo(
+            &mut doble,
+            carpeta.path().join("conversacion.jsonl"),
+            &terminal,
+        );
+
+        assert_eq!(
+            registrado
+                .contar_tokens(&[mensaje(Papel::Usuario, "encargo")])
+                .unwrap(),
+            Some(TOKENS_CONTADOS)
+        );
     }
 }

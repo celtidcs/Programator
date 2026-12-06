@@ -112,6 +112,34 @@ mod pruebas {
         ffn: 5,
     };
 
+    /// Con la verbosidad por defecto de llama-server (3) ninguna línea lleva la conversación;
+    /// la subirían `-lv`/`--verbosity`/`--verbose`, y `--log-prompts-dir` escribiría cada petición
+    /// en ficheros (b10993). El registro técnico solo puede no llevar la conversación si el motor
+    /// no la escribe.
+    #[test]
+    fn la_linea_no_pide_al_motor_que_escriba_la_conversacion() {
+        let linea = linea_de_arranque(
+            &config_de_prueba(),
+            std::path::Path::new("llama-server.exe"),
+            std::path::Path::new("devstral.gguf"),
+            99,
+            EnCpu::default(),
+        );
+        for prohibida in [
+            "-lv",
+            "--verbosity",
+            "--verbose",
+            "-v",
+            "--log-verbosity",
+            "--log-prompts-dir",
+        ] {
+            assert!(
+                !linea.iter().any(|a| a == prohibida),
+                "lleva {prohibida}: {linea:?}"
+            );
+        }
+    }
+
     #[test]
     fn la_atencion_rapida_sale_de_la_configuracion() {
         let mut config = config_de_prueba();
@@ -272,7 +300,7 @@ mod pruebas {
 
     #[test]
     fn con_el_reparto_por_defecto_la_linea_es_la_de_la_version_anterior() {
-        // G1: la línea que componía la 1.1.0 con esta misma configuración, argumento a argumento.
+        // La línea que componía la 1.1.0 con esta misma configuración, argumento a argumento.
         let linea = linea_de_arranque(
             &config_de_prueba(),
             std::path::Path::new("llama.exe"),
@@ -312,7 +340,6 @@ mod pruebas {
 
     #[test]
     fn cada_clave_del_reparto_da_su_opcion() {
-        // G2.
         let linea = linea_de_arranque(
             &config_con_todo_el_reparto(),
             std::path::Path::new("llama.exe"),

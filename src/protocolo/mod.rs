@@ -3,6 +3,7 @@
 
 pub mod canal;
 pub mod carpetas;
+pub mod citas;
 pub mod destinatarios;
 pub mod encargo;
 pub mod estado;
@@ -15,8 +16,8 @@ pub mod respuesta;
 pub mod saneado;
 
 pub use canal::{
-    es_linea_de_latido, marca_de_tiempo_actual, marca_del_latido, tras_la_marca_de_latido, Canal,
-    ResumenLeido,
+    es_linea_de_latido, marca_de_tiempo_actual, marca_del_latido, tiene_intervenciones,
+    tras_la_marca_de_latido, Canal, ResumenLeido,
 };
 pub use encargo::{detectar, Encargo};
 pub use estado::{anotar_reserva, retirar_reserva};

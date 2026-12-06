@@ -41,7 +41,7 @@ impl ArnesDelBanco {
     }
 
     /// El banco guarda siempre la conversación de cada pasada: una nota sin el porqué no sirve
-    /// para corregir nada (el bucle de reescrituras del 11/11/2026 no se pudo explicar sin ella).
+    /// para corregir nada, y un modelo que se atasca solo se explica con lo que vio en cada vuelta.
     ///
     /// Y no espera a que el buzón del encargo se quede quieto: lo escribe el propio banco de una
     /// vez, justo antes de la pasada. Con la espera del ciclo (`[ciclo] buzon_estable_tras_ms`),

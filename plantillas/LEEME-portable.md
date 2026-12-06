@@ -54,7 +54,7 @@ programator.exe --diagnostico
 
 Esta orden analiza el equipo e imprime un resumen con la tarjeta gráfica detectada, la memoria VRAM libre, la disponibilidad de soporte CUDA en el motor, el modelo configurado, el cálculo de capas del modelo que pueden alojarse en la GPU y la carpeta de trabajo. Debajo añade la lista de los modelos que hay en la carpeta modelos/. No abre la ventana de la carpeta ni arranca el motor. La forma es esta; lo que va entre ángulos cambia en cada equipo:
 
-    Programator 1.4.0 — asistente de código local en segundo plano
+    Programator 1.5.0 — asistente de código local en segundo plano
 
     GPU:                <tarjeta> · <memoria libre> libres de <memoria total>
     RAM:                <memoria disponible> disponibles de <memoria total> · sin tope para el modelo
@@ -113,6 +113,21 @@ En los arranques posteriores sobre proyectos ya conocidos, Programator detecta q
 Al publicar la guía de trabajo en .gestor/canal/COMO-ENCARGAR-A-PROGRAMATOR.md, Programator muestra una indicación clara para el usuario, detallando la petición exacta que debe formularle a su modelo de pago habitual (Claude, ChatGPT, etc.) para que este acceda a la guía, conozca las capacidades de Programator y comience a coordinarse con él.
 
 
+Novedades de la versión 1.5.0
+
+Un programator.toml de la 1.4.0 sigue valiendo tal cual.
+
+Una cita no es un encargo. Un Para Programator entre comillas angulares, dobles o tipográficas, o entre acentos graves, dentro de la misma línea, ya no es un encargo; las comillas rectas y los acentos graves solo citan si se cierran después en la misma línea: así un agente puede citar en su buzón lo que otro pidió sin que Programator lo atienda. Hasta ahora, un informe que citaba encargos antiguos hacía que Programator los atendiera todos al arrancar.
+
+Un encargo con forma de encabezado, ## Para Programator, termina también en la siguiente línea LATIDO: o en una línea ---, no solo en el encabezado siguiente, para que no se le sume lo que el agente escribe después. Uno de esta forma que ya se había atendido con una versión anterior no se vuelve a atender por este cambio.
+
+Un canal antiguo no se atiende entero. Si Programator ya había respondido en un canal que viene de antes del registro de encargos, un buzón que no conocía se da por visto, en vez de atenderse desde el principio.
+
+Lo que se envía al modelo cabe. Programator pregunta al motor cuántos tokens ocupa cada conversación, en vez de estimarlos, y solo estima si el motor no sabe contarlos, con motor.bytes_por_token, que pasa a valer 2. Las novedades del canal no pasan de motor.tope_novedades_porcentaje de la ventana, un 25 de fábrica: de cada buzón llega lo más reciente y una línea que dice cuánto se omitió. Siempre queda sitio para la respuesta, motor.reserva_para_la_respuesta, 4096 tokens: lo que no lo deja no se envía, y el encargo se cierra con un aviso que dice cuánto ocupaba y cuánto cabe. Un rechazo del motor por no caber ya no se reintenta, y un encargo que termina sin respuesta del modelo queda cerrado, no como atendido.
+
+El registro técnico de la sesión. Programator deja en .gestor/<agente>/sesion.log lo que hizo en la última sesión, solo con datos técnicos, para saber cómo se produjo un fallo y por dónde investigarlo. Nunca guarda nada de tu trabajo. Lo explica el apartado El registro técnico de la sesión, más abajo. La salida de llama-server sigue viéndose en la terminal como antes.
+
+
 Novedades de la versión 1.4.0
 
 La 1.4.0 trae también lo que se preparó como 1.3.0, que no se publicó por separado. Un programator.toml de la 1.2.0 sigue valiendo tal cual.
@@ -166,7 +181,7 @@ Novedades de la versión 1.0.0
 
 Quien encarga dice quién es. Programator solo sabe la identidad de quien le encarga algo por la primera línea de su buzón, que tiene que ser # Bandeja de seguida de su identidad, por ejemplo # Bandeja de Claude 1, la misma cabecera que pone Gestor Agentes. No la deduce del nombre del fichero. Si falta, la respuesta se publica igual, pero dice qué línea falta y no avisa a nadie; la ventana también lo avisa.
 
-Las respuestas despiertan a quien encargó, y a nadie más. Cada respuesta empieza con una línea Para seguida de la identidad de quien encargó, dos puntos y respuesta a, con el nombre corto del encargo, por ejemplo Para Claude 1: respuesta a escribe sat.py. Si el encargo trae una etiqueta, debajo va RECIBIDO, la hora, dos puntos y la etiqueta. Cualquier otro Para que aparezca en la respuesta se escribe en minúscula para no despertar a nadie. Un encargo es para Programator si una línea lleva Para Programator, con la P mayúscula, en cualquier punto de la línea, con las mismas reglas que Gestor Agentes.
+Las respuestas despiertan a quien encargó, y a nadie más. Cada respuesta empieza con una línea Para seguida de la identidad de quien encargó, dos puntos y respuesta a, con el nombre corto del encargo, por ejemplo Para Claude 1: respuesta a escribe sat.py. Si el encargo trae una etiqueta, debajo va RECIBIDO, la hora, dos puntos y la etiqueta. Cualquier otro Para que aparezca en la respuesta se escribe en minúscula para no despertar a nadie. Un encargo es para Programator si una línea lleva Para Programator, con la P mayúscula, en cualquier punto de la línea, con las mismas reglas que Gestor Agentes. Desde la 1.5.0 hay una excepción: un Para citado dentro de esa misma línea, entre comillas o acentos graves, no es un encargo, como explican las novedades de la 1.5.0.
 
 El vigilante del canal. Al arrancar en un proyecto, si en .gestor/vigilante/ no hay ningún vigilante, Programator copia allí el que trae en su carpeta vigilante/. Nunca reemplaza uno que ya exista. La guía del canal le dice al agente que lo lance tras cada encargo, para enterarse en cuanto Programator responde.
 
@@ -205,6 +220,8 @@ El fichero .gestor/<agente>/encaje-historico.log va acumulando cómo se reparti�
 
 Los ficheros .gestor/<agente>/conversacion-<marca>.jsonl guardan la conversación de cada encargo con el modelo. Solo se escriben si pones agente.registro_de_conversacion = true; de fábrica está apagado.
 
+El fichero .gestor/<agente>/sesion.log es el registro técnico de la última sesión: se vacía en cada arranque y sirve para saber cómo se produjo un fallo y por dónde investigarlo. Se explica en el apartado siguiente.
+
 Las carpetas .gestor/<agente>/verificacion-<marca>/ son donde trabaja el comprobador de cada propuesta, dentro del proyecto y no en la carpeta temporal del sistema. Se borran al terminar cada comprobación.
 
 El fichero .gestor/canal/<agente>.md es su buzón, donde publica sus entregas; lo ya atendido pasa a .gestor/canal/historico-<agente>.md.
@@ -216,6 +233,21 @@ La carpeta .gestor/candidatos/ seguida del nombre del agente en minúsculas, .ge
 La carpeta .gestor/candidatos/poda/ guarda, al cerrar un encargo escrito bajo un encabezado «## Para Programator» (la forma antigua), una propuesta de poda del buzón de quien lo encargó: un fichero con el buzón podado y otro con lo que se archivaría. Es solo una propuesta: el buzón del otro agente no se modifica. Los encargos de una sola línea «Para Programator: …» no la tienen, porque ese buzón mezcla los encargos de todos y cada agente poda su propia bandeja.
 
 La carpeta .gestor/vigilante/ recibe una copia del vigilante del canal si no había ninguno, como se explica en las novedades de la 1.0.0.
+
+
+El registro técnico de la sesión: sesion.log
+
+Qué es. Un fichero de texto en .gestor/<agente>/sesion.log con lo que hizo Programator en su última sesión, contado solo con datos técnicos. Se vacía cada vez que arranca; mientras dura la sesión no tiene tope y crece con ella. Si no se puede escribir, la terminal lo avisa una vez y Programator sigue sin él. Su único fin es depurar: que, si Programator falla, se sepa cómo pasó y por dónde empezar a arreglarlo, aunque la terminal ya esté cerrada.
+
+Cómo es cada línea. Fecha y hora, quién la escribe (programator o llama-server), una letra de gravedad (I información, W aviso, E error) y el suceso. Los sucesos salen de una lista cerrada que define el código, y sus datos son números, duraciones, sí o no, textos escritos en el propio programa, unos pocos nombres acotados que no son de tu trabajo (el de la tarjeta gráfica, el del fichero del modelo y el del hilo de Programator donde se produjo un fallo interno) o la huella de un encargo.
+
+Qué recoge, y para qué. La versión de Programator y el sistema, para reproducir el fallo en las mismas condiciones. Las cifras de la ventana (contexto, conversaciones en paralelo, bytes_por_token, tope_novedades_porcentaje, reserva_para_la_respuesta y umbral_aviso_contexto), porque deciden qué cabe. El nombre y la memoria de la tarjeta y la RAM, porque deciden cuántas capas caben. El arranque del motor con el nombre del fichero del modelo, nunca su carpeta, las capas en la tarjeta y las que tiene el modelo, si se leen de su cabecera; el tiempo desde que se lanzó hasta que Programator lo vio listo; y, si se cae, su código de salida, la señal en Linux y cuánto llevaba vivo. Cada reintento (intento N de M) y cada rechazo del motor, con el código HTTP que devolvió, su tipo de error contrastado con la lista fija de llama-server b10993 y, si fue por no caber, los tokens pedidos y la ventana. Cada encargo que corta el arnés, con el motivo. Lo que ocupa cada conversación, contado o estimado; el aviso si el motor no pudo contarlo; cuántos buzones se recortaron y cuántos bytes, nunca cuáles ni qué decían; y los encargos que no se enviaron por no caber, con su bloque de fallo y qué probar (acortar el encargo, leer lo largo con leer_fichero, subir contexto o bajar tope_novedades_porcentaje). Cada encargo al llegar, al empezar y al terminar, con su estado y solo su identificador, la huella de dieciséis cifras que da nombre a su ficha en .gestor/<agente>/encargos/. La huella sale del resumen SHA-256 de su buzón, su latido y su texto: no deja leer el encargo, pero quien ya conozca su texto exacto puede reconocerlo. Cada herramienta pedida por el modelo, con su nombre fijo del repertorio (o «desconocida»), y si se concedió; si no, por qué, con una palabra de una lista fija (no existe, fuera de la carpeta, argumento que no vale, prohibida, error de entrada y salida con su tipo…), nunca la ruta pedida. Los errores que no paran la sesión, con su bloque de fallo: su clase, el código del sistema y el encargo, nunca su mensaje. De llama-server, solo las líneas de una lista fija de funciones (las de arranque, carga del modelo, reparto de la ventana, tiempos de cada petición, errores enviados y avisos del contexto), reducidas a la marca de tiempo, el nivel, el componente, la función, unas cifras con nombre como n_tokens o n_ctx_slot y el nombre del fichero del modelo; de los tiempos de cada petición, los milisegundos y los tokens de la lectura, de la respuesta y del total, y cuántos grafos de cálculo reutilizó el motor; nunca las de depuración, ni las que citan un texto, ni una informativa que se queda sin cifras, ni una igual a la anterior, y al final cuántas se omitieron. Y cómo terminó la sesión: normal, por un error o por Ctrl+C.
+
+Qué no recoge nunca. Texto de encargos, contenido del canal, nombres de buzones o de agentes, nombres o contenido de ficheros del proyecto, propuestas, respuestas o razonamientos del modelo, conversaciones, rutas de tu carpeta o de tu equipo, tu nombre de usuario, estado.md ni nada de la revisión de modelos que no sea técnico. Tu trabajo no sale de donde lo pones, ni siquiera a un fichero técnico que podrías enseñar a otra persona. Una prueba automática hace una sesión entera con nombres marcados y falla si alguno aparece en el registro.
+
+Ante un fallo. Queda un bloque que empieza por FALLO en, con el componente y la clase de error, y cinco líneas: la cadena de errores hasta el del sistema; el estado de ese momento (encargo, intento, tokens, ventana de una conversación, si el motor seguía vivo y la memoria libre de la tarjeta, cuando se conocen, con un guion lo que no se sabía); la causa probable, con las cifras del momento; qué mirar primero, sea una clave de programator.toml, una parte del programa o una prueba manual; y cómo se llegó, que dice cuántos sucesos anotó antes el registro y desde qué hora (sucesos, no líneas: un bloque de fallo anterior ocupa varias y cuenta como uno). Toda clase de error tiene su pista, y una prueba lo comprueba. Si Programator se rompe por un fallo interno, se anota el fichero y la línea de su código y el hilo, nunca el mensaje.
+
+No es el registro de conversaciones. Ese, apagado de fábrica (agente.registro_de_conversacion), guarda tu trabajo para que lo revises tú. sesion.log no guarda nada de eso.
 
 
 El archivo de estado en tiempo real: latido.json
@@ -239,7 +271,11 @@ Opciones avanzadas de configuración en programator.toml
 
 Además de las opciones básicas de rutas y modelo, el archivo programator.toml permite ajustar el comportamiento del arnés mediante parámetros específicos.
 
-La opción motor.bytes_por_token es el número estimado de bytes por cada token de texto, cuyo valor por defecto es 4. Se utiliza para calcular de forma preventiva el espacio ocupado en la ventana de contexto antes de enviar la conversación al motor.
+Antes de enviar cada encargo, Programator pregunta al motor cuántos tokens ocupa la conversación. La opción motor.bytes_por_token es el número de bytes por token con que se estima esa cifra si el motor no sabe contarla, y con el que siempre se pasa a bytes el tope de las novedades del canal, que se explica en el párrafo siguiente; desde la 1.5.0 vale 2 de fábrica, que se pasa de largo con los encargos reales (unos 2,8 bytes por token) y así no se queda corto. Cuando se estima, la terminal lo dice una vez por sesión.
+
+La opción motor.tope_novedades_porcentaje es la parte de la ventana, en porcentaje, que pueden ocupar las novedades del canal en cada encargo, un 25 de fábrica, de 1 a 100; fuera de ahí vuelve a 25 con un aviso. Se mide en bytes con bytes_por_token, así que en tokens reales queda algo por debajo. Si pasan, al modelo le llega lo más reciente de cada buzón y una línea que dice cuánto se omitió; el encargo nunca se recorta.
+
+La opción motor.reserva_para_la_respuesta son los tokens de la ventana que se guardan para la respuesta del modelo, 4096 de fábrica. Una petición que no deja ese sitio no se envía: el encargo se cierra con un aviso que dice cuánto ocupaba y cuánto cabe. Un rechazo del motor por no caber tampoco se reintenta. La ventana es la de una conversación, el contexto entre motor.paralelo, que es como la reparte llama-server; con un motor que no lanzó Programator se suponen los de la configuración. Una reserva que no deja sitio en esa ventana se queda en un cuarto de ella, y un bytes_por_token igual a cero vuelve a 2, los dos con un aviso al arrancar.
 
 La opción motor.umbral_aviso_contexto es el porcentaje de la ventana de contexto a partir del cual el arnés emite una advertencia preventiva, establecido por defecto en el 70 por ciento. Permite anticipar un posible desbordamiento de memoria antes de que el motor rechace la petición.
 
@@ -289,7 +325,7 @@ Si tu distribución no incluye las dependencias de inferencia, es necesario aña
 
 Primero, el motor de inferencia en la carpeta herramientas/. Requiere una compilación de llama.cpp con soporte CUDA para tu sistema. La versión verificada en este entorno es la compilación b10993, que en Windows va con CUDA 12.4 y en Linux con CUDA 12.8. El directorio debe contener llama-server.exe (llama-server en Linux) junto con sus bibliotecas auxiliares, en particular ggml-cuda.dll (libggml-cuda.so en Linux).
 
-Segundo, el modelo de lenguaje en la carpeta modelos/. El modelo de referencia verificado en la especificación es devstral-small-2-24b-Q4_K_M.gguf.
+Segundo, el modelo de lenguaje en la carpeta modelos/. El modelo de referencia, con el que se verificó Programator, es devstral-small-2-24b-Q4_K_M.gguf.
 
 Programator, el programa, no descarga nada por su cuenta. Las versiones de las herramientas de inferencia cambian casi a diario y cambiar el modelo cambia directamente lo que entrega, así que quién pone qué en la máquina es una decisión de quien la usa, no del arnés.
 

@@ -197,8 +197,7 @@ impl ResultadoDeSemilla {
         }
     }
 
-    /// Pone el estado y la nota juntos: solo una semilla evaluada lleva nota (auditoría de
-    /// `5a68379`, C1). Es el único sitio, con `dejar_pendiente`, que los escribe.
+    /// Pone el estado y la nota juntos: solo una semilla evaluada lleva nota. Es el único sitio, con `dejar_pendiente`, que los escribe.
     pub(crate) fn poner_nota(&mut self, nota: Nota) {
         (self.estado, self.nota) = match nota {
             Nota::Evaluada(valor) => (EstadoDeNota::Evaluada, Some(valor)),

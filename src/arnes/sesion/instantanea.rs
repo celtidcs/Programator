@@ -37,7 +37,7 @@ pub fn tomar_instantanea_inicial(carpeta: &Path, agente: &str) -> Resultado<Inst
     let propio = std::fs::read_to_string(canal.ruta_buzon(agente)).unwrap_or_default();
     let carpeta_encargos = carpeta_de_los_encargos(carpeta, agente);
     let mut registro = RegistroLectura::default();
-    let instantanea = if ya_respondio(&propio) {
+    let instantanea = if crate::protocolo::tiene_intervenciones(&propio) {
         let mut fichas = RegistroDeEncargos::de_fichas(disco::leer(&carpeta_encargos)?.fichas);
         let fecha = crate::protocolo::marca_de_tiempo_actual();
         for (nombre, contenido) in canal.buzones_ajenos()? {
@@ -56,12 +56,4 @@ pub fn tomar_instantanea_inicial(carpeta: &Path, agente: &str) -> Resultado<Inst
     crate::ficheros::crear_carpeta(&carpeta_encargos)?;
     registro.guardar(&ruta_registro)?;
     Ok(instantanea)
-}
-
-/// Si el buzón propio tiene alguna intervención: toda empieza por su latido, con la marca de hoy
-/// o con la antigua (`**LATIDO:**`, anterior a la 0.12).
-fn ya_respondio(buzon_propio: &str) -> bool {
-    buzon_propio
-        .lines()
-        .any(|linea| crate::protocolo::es_linea_de_latido(linea.trim_start()))
 }

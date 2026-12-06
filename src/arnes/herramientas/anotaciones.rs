@@ -5,7 +5,7 @@
 //! absoluta, y recuerda la línea para quitarla al cerrar el encargo.
 
 use super::auditoria::corregir_lineas_de_auditoria;
-use super::error::motivo_para_el_modelo;
+use super::error::denegacion_por_el_fallo;
 use super::{argumentos, mensajes, Decision, Repertorio};
 use crate::motor::SolicitudHerramienta;
 
@@ -39,7 +39,7 @@ impl Repertorio<'_> {
         // devuelve el resolutor — `estado.md` es un fichero compartido y una ruta absoluta de este
         // disco ahí sería ruido y filtraría la estructura de la máquina al canal.
         if let Err(e) = self.ambito.resolver(ruta) {
-            return Decision::Denegada(motivo_para_el_modelo(ruta, &e));
+            return denegacion_por_el_fallo(ruta, &e);
         }
 
         let cuando = crate::protocolo::marca_de_tiempo_actual();
@@ -58,7 +58,7 @@ impl Repertorio<'_> {
             }
             // Por la misma razón que arriba: el error lleva la ruta absoluta de `estado.md` y esa
             // ruta no puede acabar en el canal si el modelo cita la denegación.
-            Err(e) => Decision::Denegada(motivo_para_el_modelo(ruta, &e)),
+            Err(e) => denegacion_por_el_fallo(ruta, &e),
         }
     }
 }

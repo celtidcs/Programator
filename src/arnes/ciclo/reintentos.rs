@@ -41,6 +41,11 @@ pub fn evaluar_reintento(
     error: &crate::error::Error,
     espera: Duration,
 ) -> DecisionReintento {
+    // El desbordamiento de la ventana da lo mismo en cada intento: la misma conversación vuelve a
+    // no caber, así que reintentar solo gasta tiempo y llamadas al motor.
+    if matches!(error, crate::error::Error::VentanaDesbordada { .. }) {
+        return DecisionReintento::Abortar(mensajes::peticion_que_no_cabe(error));
+    }
     match salud {
         EstadoServidor::NoDisponible | EstadoServidor::RechazaLaClave => {
             DecisionReintento::Abortar(mensajes::motor_no_disponible(
@@ -70,6 +75,25 @@ pub fn evaluar_reintento(
 mod pruebas {
     use super::*;
     use crate::error::Error;
+
+    /// El desbordamiento se aborta al primer fallo, con el servidor listo y reintentos de sobra.
+    #[test]
+    fn el_desbordamiento_de_la_ventana_no_se_reintenta() {
+        let error = Error::VentanaDesbordada {
+            pedidos: Some(91_725),
+            ventana: Some(32_768),
+            motivo: "no cabe".into(),
+        };
+        let decision =
+            evaluar_reintento(0, 2, EstadoServidor::Listo, &error, Duration::from_secs(5));
+        match decision {
+            DecisionReintento::Abortar(motivo) => {
+                assert!(motivo.contains("daría lo mismo"), "{motivo}");
+                assert!(motivo.contains("no cabe"), "{motivo}");
+            }
+            otra => panic!("se esperaba Abortar y llegó {otra:?}"),
+        }
+    }
 
     /// Sin reintentos en bucle: otra llamada con la misma clave daría el mismo 401.
     #[test]

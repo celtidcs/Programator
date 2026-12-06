@@ -266,7 +266,7 @@ mod pruebas {
         assert_eq!(referencia(""), None);
     }
 
-    /// D3, en el registro: lo pendiente pasa a cancelado.
+    /// En el registro: lo pendiente pasa a cancelado.
     #[test]
     fn cancela_por_etiqueta_nombre_o_identificador() {
         let objetivo = encargo("claude.md", "1", "Para Programator: PG-12 contar líneas");
@@ -306,7 +306,6 @@ mod pruebas {
         }
     }
 
-    /// D5.
     #[test]
     fn el_encargo_de_otro_buzon_no_se_cancela() {
         let ajeno = encargo("codex.md", "1", "Para Programator: PG-12 contar líneas");
@@ -322,7 +321,6 @@ mod pruebas {
         assert_eq!(respuestas[0].1, mensaje_de_otro("PG-12"));
     }
 
-    /// D6.
     #[test]
     fn lo_que_no_existe_o_ya_se_atendio_se_contesta_sin_cancelar_nada() {
         let atendido = encargo("claude.md", "1", "Para Programator: PG-12 contar líneas");

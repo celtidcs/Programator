@@ -1,8 +1,8 @@
 //! La fase 1 del banco, en disco: lo que se midió al pasar cada encargo.
 //!
-//! **Por qué existe.** La primera tanda real (11/11/2026) pasó 51 encargos en casi cinco horas de
-//! GPU y se perdió entera porque falló la preparación de la máquina de pruebas: la duración, el
-//! consumo y si cada pasada llegó a tiempo solo vivían en memoria. Ahora se escriben en
+//! **Por qué existe.** Una tanda entera puede ocupar la GPU durante horas, y si la duración, el
+//! consumo y si cada pasada llegó a tiempo solo vivieran en memoria, un fallo en la fase de
+//! comprobar los perdería todos. Ahora se escriben en
 //! `pasadas.toml` en cuanto termina cada pasada, y `--banco-comprobar` hace la fase 2 a partir de
 //! ahí, sin volver a cargar el modelo.
 //!

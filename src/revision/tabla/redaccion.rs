@@ -1,4 +1,4 @@
-//! `modelos.md`: la tabla para leerla (apartado 4.4). Cada texto, en una función de aquí.
+//! `modelos.md`: la tabla para leerla. Cada texto, en una función de aquí.
 
 use super::filas::DondeCabe;
 use super::filtros::{ClaseDeLicencia, NotaDeTarea};
@@ -409,7 +409,7 @@ mod pruebas {
         assert_eq!(muestreo(todos), "temperature 1,00, top_k 20, top_p 0,95");
     }
 
-    /// P5: sin elegido, la tabla dice cómo pedir que pruebe uno sin ningún «Para» suelto, que el
+    /// Sin elegido, la tabla dice cómo pedir que pruebe uno sin ningún «Para» suelto, que el
     /// canal pondría en minúscula.
     #[test]
     fn sin_elegido_no_lleva_un_para_que_el_canal_cambie() {

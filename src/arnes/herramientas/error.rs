@@ -4,6 +4,7 @@
 //! las rutas relativas que él solicitó, impidiendo la filtración de rutas absolutas
 //! del anfitrión hacia el canal compartido.
 
+use super::{CategoriaDeLaDenegacion, Decision};
 use crate::error::Error;
 
 /// Traduce un fallo de ruta en el motivo que se le devuelve al modelo, nombrando **la ruta que él
@@ -27,6 +28,15 @@ pub(super) fn motivo_para_el_modelo(solicitada: &str, fallo: &Error) -> String {
         }
         otro => format!("«{solicitada}» no se pudo usar: {otro}"),
     }
+}
+
+/// La denegación de un fallo de ruta: el motivo de [`motivo_para_el_modelo`] y la categoría del
+/// error, sin la ruta.
+pub(super) fn denegacion_por_el_fallo(solicitada: &str, fallo: &Error) -> Decision {
+    Decision::denegada(
+        CategoriaDeLaDenegacion::del_error(fallo),
+        motivo_para_el_modelo(solicitada, fallo),
+    )
 }
 
 /// No se pudo mirar si el proyecto ya tenía la propuesta tal cual.

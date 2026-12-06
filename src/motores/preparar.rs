@@ -40,6 +40,8 @@ pub fn asegurar_motor_local(
         muestreo: &config.muestreo,
         medida: &|nombre, tarjeta| medida_registrada(config, nombre, tarjeta, terminal),
         terminal,
+        // `sesion.log` es de la sesión del agente: el banco y la revisión no lo escriben.
+        registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
     };
     Ok(asegurar_motor_para(config, &pedido, servidor_local)?.estado)
 }
@@ -58,6 +60,8 @@ pub fn asegurar_motor_con_muestreo(
         muestreo,
         medida: &|_, _| None,
         terminal,
+        // `sesion.log` es de la sesión del agente: el banco y la revisión no lo escriben.
+        registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
     };
     Ok(asegurar_motor_para(config, &pedido, servidor_local)?.estado)
 }
@@ -70,6 +74,8 @@ pub struct PedidoDeMotor<'a> {
     pub medida: &'a dyn Fn(&str, &str) -> Option<encaje::MedidaDelBanco>,
     /// Por dónde se avisa al arrancar el motor.
     pub terminal: &'a dyn Terminal,
+    /// A dónde va lo que deja pasar el filtro de la salida del motor (`registro_tecnico`).
+    pub registro: std::sync::Arc<dyn crate::registro_tecnico::RegistroTecnico>,
 }
 
 /// Quién arrancó el servidor que responde. Con nombre, y no un `bool` llamado `ajeno`.
@@ -161,6 +167,11 @@ pub fn asegurar_motor_para(
     pedido: &PedidoDeMotor,
     servidor_local: &mut Option<proceso::ServidorLocal>,
 ) -> Resultado<MotorPreparado> {
+    // El motor propio pudo lanzarlo otro con otro registro (la revisión de modelos, con el nulo):
+    // desde ahora, lo que se anote de él va al de quien lo pide.
+    if let Some(propio) = servidor_local.as_ref() {
+        propio.fijar_registro(std::sync::Arc::clone(&pedido.registro));
+    }
     let ruta_pedida = pedido.modelo.map(|m| config.resolver(m));
     let lanzado = servidor_local
         .as_ref()
@@ -193,6 +204,7 @@ pub fn asegurar_motor_para(
         AccionDelMotor::Usar => {
             if let Some(propio) = servidor_local.as_mut() {
                 anotar_si_falta_la_vram_ocupada(propio);
+                propio.anotar_que_esta_listo();
             }
             Ok(listo(Procedencia::Propio))
         }
@@ -315,7 +327,7 @@ fn arrancar(
         resolucion.en_cpu,
     );
     // Lo que va a la RAM se decide con el tope de RAM antes de lanzar nada: con el tope pasado,
-    // no se carga (especificación de la 1.3.0, 2.5).
+    // no se carga.
     match topes::veredicto_de_ram(en_ram, topes::tope_de_ram(&config.motor, ram), ram) {
         topes::VeredictoDeRam::NoCabe(motivo) => {
             return Err(Error::ConfiguracionDelMotor(motivo));
@@ -336,11 +348,25 @@ fn arrancar(
         &config.motor,
         &ruta_binario,
         ruta_modelo,
-        resolucion.capas,
-        resolucion.en_cpu,
-        gpu.map(|g| g.vram_libre),
+        reparto_del_arranque(ruta_modelo, resolucion, gpu.as_ref()),
         &clave,
+        std::sync::Arc::clone(&pedido.registro),
     )
+}
+
+/// Cómo se reparte entre la tarjeta y la CPU el modelo de `ruta_modelo` al arrancarlo con
+/// `resolucion`, con la VRAM libre que tenía `gpu` antes y las capas que dice su cabecera GGUF.
+fn reparto_del_arranque(
+    ruta_modelo: &Path,
+    resolucion: encaje::Resolucion,
+    gpu: Option<&hardware::Gpu>,
+) -> proceso::Reparto {
+    proceso::Reparto {
+        capas_gpu: resolucion.capas,
+        en_cpu: resolucion.en_cpu,
+        vram_libre_antes: gpu.map(|g| g.vram_libre),
+        capas_del_modelo: super::capas_del_modelo(ruta_modelo),
+    }
 }
 
 /// La medida que el banco guardó en el registro para ese modelo y esa tarjeta. Un registro que no
@@ -508,7 +534,7 @@ mod pruebas {
         puerto
     }
 
-    /// A6, primera mitad, de punta a punta: con `clave = "auto"` y la clave del arranque anterior
+    /// De punta a punta: con `clave = "auto"` y la clave del arranque anterior
     /// guardada junto a la configuración, el motor que sigue en el puerto se reutiliza.
     #[test]
     fn con_la_clave_guardada_se_reutiliza_el_motor_del_puerto() {
@@ -533,12 +559,67 @@ mod pruebas {
             muestreo: &muestreo,
             medida: &|_, _| None,
             terminal: &terminal,
+            registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
         };
 
         let preparado = asegurar_motor_para(&config, &pedido, &mut None).unwrap();
 
         assert!(matches!(preparado.estado, EstadoMotor::Disponible(_)));
         assert_eq!(preparado.procedencia, Procedencia::Ajeno);
+    }
+
+    /// El motor propio que lanzó otro con el registro nulo (la revisión de modelos) pasa a anotar
+    /// en el registro de quien lo pide: si se encuentra muerto, su código de salida llega a él.
+    #[test]
+    fn el_motor_propio_anota_en_el_registro_de_quien_lo_pide() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let puerto = {
+            let libre = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            libre.local_addr().unwrap().port()
+        };
+        let ruta_config = carpeta.path().join("programator.toml");
+        std::fs::write(
+            &ruta_config,
+            format!("[motor]\nmodelo = \"m.gguf\"\npuerto = {puerto}\n"),
+        )
+        .unwrap();
+        let config = Config::cargar(&ruta_config).unwrap();
+        let orden = crate::plataforma::ordenes_de_prueba::eco_y_codigo("caido", 3);
+        let mut hijo = std::process::Command::new(&orden[0])
+            .args(&orden[1..])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let limite = std::time::Instant::now() + Duration::from_secs(10);
+        while hijo.try_wait().unwrap().is_none() && std::time::Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut servidor_local = Some(proceso::ServidorLocal::de_prueba(
+            hijo,
+            &config.resolver("m.gguf"),
+        ));
+        let registro = std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let muestreo = Muestreo::default();
+        let terminal = TerminalDeMentira::default();
+        let pedido = PedidoDeMotor {
+            modelo: None,
+            muestreo: &muestreo,
+            medida: &|_, _| None,
+            terminal: &terminal,
+            registro: registro.clone(),
+        };
+
+        let fallo = asegurar_motor_para(&config, &pedido, &mut servidor_local);
+
+        assert!(fallo.is_err());
+        assert!(servidor_local.is_none());
+        let lineas = registro.lineas();
+        assert!(
+            lineas
+                .iter()
+                .any(|l| l.contains("motor terminado: codigo=3")),
+            "{lineas:?}"
+        );
     }
 
     /// Un motor que no acepta la clave no se usa ni se tapa con otro, sea o no el propio; el propio
@@ -798,6 +879,41 @@ mod pruebas {
         })
         .unwrap();
         assert_eq!(agotado, None);
+    }
+
+    /// El reparto con que se arranca el motor lleva las
+    /// capas que dice la cabecera GGUF del modelo (cuatro en el de juguete), junto a las que van
+    /// a la tarjeta y la VRAM libre de antes; de un fichero que no es GGUF, no se saben.
+    #[test]
+    fn el_reparto_del_arranque_lleva_las_capas_de_la_cabecera_del_modelo() {
+        let (_dir, ruta) = crate::motor::gguf::pruebas_apoyo::gguf_de_juguete();
+        let resolucion = encaje::Resolucion {
+            capas: 3,
+            aviso: String::new(),
+            en_cpu: encaje::EnCpu::default(),
+        };
+        let gpu = hardware::Gpu {
+            nombre: "tarjeta de prueba".into(),
+            vram_total: 8,
+            vram_libre: 5,
+        };
+
+        let reparto = reparto_del_arranque(&ruta, resolucion.clone(), Some(&gpu));
+
+        assert_eq!(
+            (
+                reparto.capas_gpu,
+                reparto.vram_libre_antes,
+                reparto.capas_del_modelo
+            ),
+            (3, Some(5), Some(4))
+        );
+        let otro = ruta.with_extension("txt");
+        std::fs::write(&otro, b"no es un gguf").unwrap();
+        assert_eq!(
+            reparto_del_arranque(&otro, resolucion, None).capas_del_modelo,
+            None
+        );
     }
 
     #[test]

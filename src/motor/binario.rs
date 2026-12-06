@@ -92,7 +92,7 @@ mod pruebas {
         false
     }
 
-    /// B1: sin extensión, en Windows se busca con `.exe`.
+    /// Sin extensión, en Windows se busca con `.exe`.
     #[test]
     fn sin_extension_en_windows_se_busca_con_exe() {
         let ruta = resolver(
@@ -116,7 +116,7 @@ mod pruebas {
         assert_eq!(ruta.aviso, None);
     }
 
-    /// B2: en Linux, con `.exe` en el TOML y el motor sin él, se usa el de sin `.exe` y se avisa.
+    /// En Linux, con `.exe` en el TOML y el motor sin él, se usa el de sin `.exe` y se avisa.
     #[test]
     fn en_linux_con_exe_inexistente_se_usa_el_de_sin_exe_y_se_avisa() {
         let existe = |ruta: &Path| ruta == Path::new("herramientas/llama-server");
@@ -169,7 +169,7 @@ mod pruebas {
         assert_eq!(ruta.aviso, None);
     }
 
-    /// B3: una ruta con otra extensión no se toca, en ningún sistema.
+    /// Una ruta con otra extensión no se toca, en ningún sistema.
     #[test]
     fn una_ruta_con_otra_extension_no_se_toca() {
         for extension in [EN_WINDOWS, EN_LINUX] {
@@ -179,7 +179,7 @@ mod pruebas {
         }
     }
 
-    /// B4: el TOML de Windows de la 1.2.0 da en Windows la misma ruta que entonces.
+    /// El TOML de Windows de la 1.2.0 da en Windows la misma ruta que entonces.
     #[test]
     fn el_toml_de_windows_de_la_1_2_0_sigue_igual() {
         let existe = |ruta: &Path| ruta == Path::new("herramientas/llama-server.exe");

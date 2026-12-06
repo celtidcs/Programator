@@ -340,7 +340,6 @@ mod pruebas {
 
     #[test]
     fn el_informe_trae_el_margen_medido_y_la_recomendacion() {
-        // G5.
         let mut resultados = tanda_de_ejemplo();
         resultados.tanda.vram_ocupada_mib = Some(13_763);
         resultados.tanda.vram_calculada_mib = Some(13_300);
@@ -468,7 +467,7 @@ mod pruebas {
 
     #[test]
     fn el_informe_dice_por_que_no_se_evaluo_una_semilla() {
-        // Tanda del 12/11/2026: todo el código salió «no evaluado» y el informe no decía por qué.
+        // Un «no evaluado» sin motivo no deja saber qué arreglar: el informe tiene que decir por qué.
         let informe = componer_informe(&tanda_de_ejemplo());
 
         assert!(

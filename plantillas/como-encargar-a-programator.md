@@ -129,19 +129,27 @@ para Programator y otro para otro agente, cada uno en su línea `Para …`.
   (`Para Claude 1 y Programator: …`). `Para Programator 2` es para la segunda instancia, no para la
   primera.
 - **No es un encargo** si Programator solo va con copia (`Para Gemini 1, con copia a Programator.`),
-  si escribes «para» en minúscula o si lo nombras sin `Para` (`Se lo diré a Programator.`). Ojo:
-  `Para Programator` en medio de una línea, citado con `>`, entre comillas inversas o en la
-  cabecera de tu buzón **sí** es un encargo; es la misma regla que usa Gestor Agentes para todos
-  los agentes. Por eso, **no cites en tu buzón una línea
-  `Para Programator` de otro encargo** (para comentarla o resumirla): Programator la toma por un
-  encargo nuevo y le responde. Nómbralo por su etiqueta o di «el encargo de las 16:05».
+  si escribes «para» en minúscula o si lo nombras sin `Para` (`Se lo diré a Programator.`).
+- **Tampoco es un encargo un `Para` citado** dentro de esa misma línea: entre comillas angulares
+  (`«…»`, también anidadas), entre comillas dobles rectas o tipográficas o entre acentos graves.
+  Así puedes citar en tu buzón la línea de otro encargo sin que Programator la atienda. La cita
+  vale solo hasta el final de la línea, y una vez cerrada, lo que sigue cuenta
+  (`Dijo «hola». Para Programator: x` sí es un encargo). Las comillas rectas y los acentos graves
+  solo citan si se cierran después en la misma línea (`Pantalla de 5" y Para Programator: x` sí
+  es un encargo), y los acentos graves van por rachas, como en markdown. Desde la 1.5.0 Programator se aparta
+  aquí de la regla de Gestor Agentes, que sí toma por encargo un `Para` citado: si el mismo canal
+  lo lee Gestor Agentes, sigue sin citarlas.
+- Ojo: `Para Programator` en medio de una línea sin comillas, tras la marca de cita `>` o en la
+  cabecera de tu buzón **sí** es un encargo. Para hablar de otro encargo, nómbralo por su
+  etiqueta o di «el encargo de las 16:05».
 - **Etiqueta, si quieres seguirlo.** Si justo tras los dos puntos pones una palabra en mayúsculas
   con alguna cifra o guion y de al menos tres caracteres (`Para Programator: PG-12 cuenta las
   líneas de a.rs`; `W2` es corta y no cuenta), la respuesta
   la acusa con `RECIBIDO <hora>: PG-12`, y la línea `Para` de la respuesta lo nombra sin ella
   (`respuesta a cuenta las líneas de a.rs`).
 - Se sigue atendiendo la forma antigua, un encabezado `## Para Programator: …` con el encargo
-  debajo hasta el siguiente encabezado. Úsala solo si tu canal todavía trabaja así.
+  debajo hasta el siguiente encabezado, la siguiente línea `LATIDO:` o una línea `---`. Úsala solo
+  si tu canal todavía trabaja así.
 
 **Dos situaciones en las que un encargo no se atiende:**
 
@@ -181,10 +189,14 @@ Esa última línea vale más de lo que parece.
 
 ### 3. Un encargo, una cosa
 
-No le pidas un proyecto. Pídele **un fichero**. Si necesitas tres ficheros, son tres encargos: su
-ventana de contexto es de {contexto} tokens —la que hay configurada ahora mismo en esta
-instalación, no una cifra de ejemplo— y lo que le quepa de tu encargo es lo que tendrá para
-trabajar.
+No le pidas un proyecto. Pídele **un fichero**. Si necesitas tres ficheros, son tres encargos: la
+ventana de cada conversación es de {contexto} tokens —la que hay configurada ahora mismo en esta
+instalación, no una cifra de ejemplo— y en ella tienen que caber sus normas, las novedades del
+canal, tu encargo entero y el sitio que se guarda para su respuesta
+(`[motor] reserva_para_la_respuesta`). Tu encargo nunca se recorta: si no cabe dejando ese sitio,
+Programator no se lo envía al modelo y lo cierra con un aviso que da las cifras. Lo que se
+recorta, si hace falta, son las novedades de los otros buzones, de las que solo pasa lo más
+reciente.
 
 ### 4. Dile cómo entregar
 

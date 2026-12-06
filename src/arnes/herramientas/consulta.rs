@@ -4,9 +4,9 @@
 //! (`pedido_de_lectura`); después se resuelve la ruta en el ámbito y se lee o se lista. Ninguno de
 //! los dos verbos escribe nada.
 
-use super::error::motivo_para_el_modelo;
+use super::error::denegacion_por_el_fallo;
 use super::lectura::{preparar_lectura, Numeracion};
-use super::{argumentos, mensajes, Decision, Repertorio};
+use super::{argumentos, mensajes, CategoriaDeLaDenegacion, Decision, Repertorio};
 use crate::motor::SolicitudHerramienta;
 
 /// Lo que pide una lectura, ya validado: la ruta tal como la escribió el modelo, el rango de
@@ -30,11 +30,10 @@ fn pedido_de_lectura(s: &SolicitudHerramienta) -> Result<PedidoDeLectura<'_>, De
 
     if let (Some(d), Some(h)) = (desde_linea, hasta_linea) {
         if d > h {
-            return Err(Decision::Denegada(mensajes::rango_al_reves(
-                d,
-                h,
-                &argumentos::recordatorio_de_firma(&s.nombre),
-            )));
+            return Err(Decision::denegada(
+                CategoriaDeLaDenegacion::ArgumentoNoValido,
+                mensajes::rango_al_reves(d, h, &argumentos::recordatorio_de_firma(&s.nombre)),
+            ));
         }
     }
 
@@ -55,7 +54,7 @@ impl Repertorio<'_> {
         let ruta = pedido.ruta;
 
         match self.ambito.resolver(ruta) {
-            Err(e) => Decision::Denegada(motivo_para_el_modelo(ruta, &e)),
+            Err(e) => denegacion_por_el_fallo(ruta, &e),
             Ok(resuelta) => match std::fs::read_to_string(&resuelta) {
                 Ok(contenido) => Decision::Concedida(preparar_lectura(
                     ruta,
@@ -65,7 +64,10 @@ impl Repertorio<'_> {
                     pedido.hasta_linea,
                     pedido.numeracion,
                 )),
-                Err(e) => Decision::Denegada(mensajes::lectura_fallida(ruta, &e)),
+                Err(e) => Decision::denegada(
+                    CategoriaDeLaDenegacion::de_la_entrada_salida(&e),
+                    mensajes::lectura_fallida(ruta, &e),
+                ),
             },
         }
     }
@@ -76,9 +78,12 @@ impl Repertorio<'_> {
             Err(d) => return d,
         };
         match self.ambito.resolver(ruta) {
-            Err(e) => Decision::Denegada(motivo_para_el_modelo(ruta, &e)),
+            Err(e) => denegacion_por_el_fallo(ruta, &e),
             Ok(resuelta) => match std::fs::read_dir(&resuelta) {
-                Err(e) => Decision::Denegada(mensajes::listado_fallido(ruta, &e)),
+                Err(e) => Decision::denegada(
+                    CategoriaDeLaDenegacion::de_la_entrada_salida(&e),
+                    mensajes::listado_fallido(ruta, &e),
+                ),
                 Ok(entradas) => {
                     let nombres: Vec<String> = entradas
                         .filter_map(|e| e.ok())

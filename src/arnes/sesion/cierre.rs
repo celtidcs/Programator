@@ -15,6 +15,9 @@ use crate::protocolo::{
     guardar_propuesta_poda, nombre_del_buzon, proponer_poda_por_cierre, retirar_reserva, Encargo,
     Latido, ResumenLeido,
 };
+use crate::registro_tecnico::eventos::Huella;
+use crate::registro_tecnico::fallo::{BloqueDeFallo, EstadoDelFallo};
+use crate::registro_tecnico::EventoTecnico;
 use crate::terminal::Terminal;
 use std::collections::HashMap;
 use std::path::Path;
@@ -100,7 +103,8 @@ pub(super) fn publicar_el_desenlace(
         leido,
     } = *atendido;
     let terminal = pasada.ajustes.terminal;
-    // Decisión 6: el desenlace sale al canal únicamente por `Canal::publicar`.
+    // El desenlace sale al canal únicamente por `Canal::publicar`, que pone siempre el encabezado,
+    // el `LATIDO:` y el `LEÍDO:` del protocolo, aunque el modelo los haya omitido o inventado.
     match responder(
         pasada.canal,
         cuerpo,
@@ -111,10 +115,14 @@ pub(super) fn publicar_el_desenlace(
     ) {
         Ok(()) => {
             resumen.atendidos += 1;
-            let estado = match desenlace {
-                Desenlace::Cancelado { .. } => EstadoDelEncargo::Cancelado,
-                _ => EstadoDelEncargo::Atendido,
-            };
+            let estado = super::decisiones::estado_tras_publicar(desenlace);
+            pasada
+                .ajustes
+                .registro
+                .anotar(EventoTecnico::EncargoTerminado {
+                    encargo: Huella::de(&encargo.id()),
+                    estado: estado.into(),
+                });
             super::guardado::terminar_y_guardar(pasada, fichas, encargo, estado, &fecha_de_ahora());
             // Publicada la respuesta, ya no se está atendiendo: antes seguía en «atendiendo»
             // hasta el final de la vuelta. Si hay otro encargo, su latido de atención lo
@@ -136,13 +144,15 @@ pub(super) fn publicar_el_desenlace(
             // Un fallo atendiendo un encargo no puede tumbar el proceso: se avisa por stderr
             // y se sigue con el siguiente.
             resumen.fallidos += 1;
+            let evento = evento_del_fallo_al_cerrar(&fallo, encargo, pasada.ajustes.ventana);
+            pasada.ajustes.registro.anotar(evento);
             let propuestas_de_este_encargo = repertorio.propuestas().len() - propuestas_antes;
             if super::decisiones::fallo_de_cierre_pierde_el_encargo(
                 propuestas_de_este_encargo,
                 repertorio.veredictos_no_publicados().len(),
             ) {
-                // Decisión 5: es preferible responder dos veces que perder un encargo, porque
-                // lo primero se ve y lo segundo no. Queda en la cola y se reatiende.
+                // Es preferible responder dos veces que perder un encargo, porque lo primero se
+                // ve y lo segundo no. Queda en la cola y se reatiende.
                 terminal.avisar(&publicacion::mensaje_fallo_publicar_desenlace(
                     &encargo.de,
                     &fallo,
@@ -151,10 +161,10 @@ pub(super) fn publicar_el_desenlace(
                 dejar_pendiente(pasada, fichas, encargo, &motivo, resumen);
             } else {
                 // Las propuestas de este encargo ya habían salido al canal al entregarse
-                // (`Canal::publicar_entrega`, incidencia C2): lo único que no se pudo publicar
-                // es el resumen de cierre. Reatender el encargo solo produciría una segunda
-                // respuesta que contradice a la primera (visto en uso real), así que sale de
-                // la cola igual que si el cierre hubiera salido bien.
+                // (`Canal::publicar_entrega`): lo único que no se pudo publicar es el resumen
+                // de cierre. Reatender el encargo solo produciría una segunda respuesta que
+                // contradice a la primera, así que sale de la cola igual que si el cierre
+                // hubiera salido bien.
                 terminal.avisar(
                     &publicacion::mensaje_fallo_publicar_cierre_con_entrega_ya_registrada(
                         &encargo.de,
@@ -194,6 +204,22 @@ fn liberar_reservas(ruta_estado: &Path, lineas: Vec<String>, terminal: &dyn Term
     }
 }
 
+/// El bloque de un fallo al publicar el desenlace de un encargo, que no para la sesión: qué falló
+/// (la variante y el código del sistema, nunca su texto, que puede llevar rutas o contenido), el
+/// encargo por su huella, la ventana, la causa probable y qué mirar (`registro_tecnico::pistas`).
+fn evento_del_fallo_al_cerrar(
+    fallo: &crate::error::Error,
+    encargo: &Encargo,
+    ventana: u32,
+) -> EventoTecnico {
+    let estado = EstadoDelFallo {
+        encargo: Huella::de(&encargo.id()),
+        ventana: Some(ventana),
+        ..EstadoDelFallo::default()
+    };
+    EventoTecnico::Fallo(Box::new(BloqueDeFallo::de(fallo, estado)))
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
@@ -219,6 +245,32 @@ mod pruebas {
     #[test]
     fn un_encargo_cortado_bajo_encabezado_admite_la_poda() {
         assert!(admite_poda(&encargo(Forma::Encabezado), &cortado()));
+    }
+
+    /// Un fallo al publicar deja su bloque, con el encargo, la ventana, la causa y qué mirar, y
+    /// sin la ruta que lleva el error.
+    #[test]
+    fn un_fallo_al_publicar_deja_su_bloque_con_el_encargo() {
+        let encargo = encargo(Forma::Encabezado);
+        let fallo = crate::error::Error::Escritura {
+            ruta: "CENTINELA-RUTA/claude.md".into(),
+            causa: std::io::Error::from_raw_os_error(32),
+        };
+
+        let evento = evento_del_fallo_al_cerrar(&fallo, &encargo, 16_384);
+
+        let texto = crate::registro_tecnico::mensajes::texto_del_evento(&evento);
+        let del_encargo = format!("encargo={}", encargo.id());
+        for esperado in [
+            "FALLO en canal: Escritura codigo=32",
+            del_encargo.as_str(),
+            "ventana=16384",
+            "causa probable:",
+            "qué mirar primero:",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}»: {texto}");
+        }
+        assert!(!texto.contains("CENTINELA"), "{texto}");
     }
 
     #[test]

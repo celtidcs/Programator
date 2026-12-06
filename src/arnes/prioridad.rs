@@ -130,7 +130,6 @@ mod pruebas {
         assert_eq!(aviso_de_la_prioridad("Prioridad: baja"), None);
     }
 
-    /// D2.
     #[test]
     fn una_prioridad_desconocida_avisa_y_cuenta_como_normal() {
         let pedida = prioridad_pedida("Prioridad: urgente");

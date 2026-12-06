@@ -48,16 +48,39 @@ pub(super) fn encargos_nuevos(
     deltas: &[(String, Delta)],
     registro: &RegistroDeEncargos,
 ) -> Vec<Encargo> {
-    let cambio = |nombre: &str| {
+    buzones_que_cambiaron(buzones, deltas)
+        .flat_map(|(nombre, contenido)| detectar(agente, nombre, contenido))
+        .filter(|encargo| !registro.tiene(encargo))
+        .collect()
+}
+
+/// Los buzones con novedades según `deltas`.
+fn buzones_que_cambiaron<'b>(
+    buzones: &'b [(String, String)],
+    deltas: &'b [(String, Delta)],
+) -> impl Iterator<Item = &'b (String, String)> {
+    buzones.iter().filter(move |(nombre, _)| {
         deltas
             .iter()
             .any(|(de, delta)| de == nombre && !matches!(delta, Delta::Nada))
-    };
-    buzones
-        .iter()
-        .filter(|(nombre, _)| cambio(nombre))
+    })
+}
+
+/// Pone al día lo que dejó una versión anterior a la 1.5.0, que cortaba un encargo de encabezado
+/// solo en el encabezado siguiente, en los buzones que cambiaron: pasa cada ficha de entonces al
+/// identificador nuevo de su encargo ([`RegistroDeEncargos::migrar_del_corte_anterior`]). Lo que
+/// aquel corte le pegaba y ahora sale como encargo aparte no tiene ficha y se atiende como nuevo,
+/// una vez: perder en silencio un encargo nuevo sería peor. Devuelve los identificadores
+/// anteriores, cuyas fichas hay que borrar del disco.
+pub(super) fn migrar_lo_del_corte_anterior(
+    agente: &str,
+    buzones: &[(String, String)],
+    deltas: &[(String, Delta)],
+    registro: &mut RegistroDeEncargos,
+) -> Vec<String> {
+    buzones_que_cambiaron(buzones, deltas)
         .flat_map(|(nombre, contenido)| detectar(agente, nombre, contenido))
-        .filter(|encargo| !registro.tiene(encargo))
+        .filter_map(|encargo| registro.migrar_del_corte_anterior(&encargo))
         .collect()
 }
 
@@ -200,7 +223,6 @@ mod pruebas {
             .collect()
     }
 
-    /// D1.
     #[test]
     fn baja_normal_y_alta_se_atienden_al_reves() {
         let grupos = agrupar(

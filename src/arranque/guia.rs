@@ -17,8 +17,9 @@ const MARCADOR_TOPE_PREPARACION: &str = "{tope_preparacion}";
 
 /// Lo que la guía cuenta que decide la configuración o lo medido, y no la plantilla.
 pub struct DatosDeLaGuia<'a> {
-    /// La ventana de contexto del motor, en tokens.
-    pub contexto: u32,
+    /// La ventana de una conversación, en tokens: el contexto del motor entre las conversaciones
+    /// en paralelo (`config::ventana::ventana_por_conversacion`), que es lo que tiene cada encargo.
+    pub ventana: u32,
     /// La ruta del latido como la lee otro agente desde la raíz del proyecto.
     pub latido: &'a str,
     /// La carpeta de las copias de `preparar:`, relativa a la raíz del proyecto.
@@ -44,7 +45,7 @@ pub fn componer_la_guia(plantilla: &str, datos: &DatosDeLaGuia) -> String {
     // y ninguna decía cuál mandaba. Quien dimensione un encargo lee aquí la que está en vigor.
     // La carpeta y el tope de preparar, igual: los decide `[preparacion]`.
     contenido
-        .replace(MARCADOR_CONTEXTO, &datos.contexto.to_string())
+        .replace(MARCADOR_CONTEXTO, &datos.ventana.to_string())
         // El nombre del agente y el fichero del latido los decide el TOML: escrita a mano, la
         // ruta decía `.gestor/<agente>/latido.json` y un agente tenía que adivinar la carpeta.
         .replace(MARCADOR_LATIDO, datos.latido)

@@ -129,6 +129,8 @@ La carpeta src/banco es el banco de modelos: pasa los encargos fijos por el cicl
 
 Los ficheros src/diagnostico.rs y src/informe.rs miden la máquina al arrancar y cuentan lo que han medido. El fichero src/aviso_de_version.rs avisa de si hay una versión más nueva en GitHub, sin descargar nada nunca; lo hace con la biblioteca aviso-version-github, de la que la carpeta bibliotecas guarda una copia íntegra que no se edita aquí. Los ficheros src/aislamiento_windows.rs y src/ayudante_aislado.rs aíslan en Windows las pruebas ocultas, con integridad baja y un Job Object. El fichero src/orden_acotada.rs ejecuta órdenes con un tiempo máximo y sin pasar por una shell, y src/ficheros.rs lee y escribe ficheros con errores que nombran la ruta.
 
+El fichero src/registro_tecnico.rs y la carpeta src/registro_tecnico escriben el registro técnico de la última sesión, .gestor/<agente>/sesion.log: una lista cerrada de eventos que no pueden llevar nada del trabajo del usuario, el filtro que decide qué líneas de llama-server pasan y reducidas a qué, el bloque que se escribe cuando algo falla y la tabla de pistas, que para cada clase de error dice su causa más probable y qué mirar primero. No hay que confundirlo con src/registro, que guarda lo que el banco midió de cada modelo.
+
 Fuera de src, la carpeta empaquetado tiene la lista única de lo que lleva el paquete portable, contenido.txt; el guion que la aplica, empaquetar.ps1, el mismo en Windows y en Linux; el guion traer-vigilante.ps1, que antes de empaquetar trae del paquete publicado de Gestor Agentes el vigilante del canal con su licencia y su LEEME; y version-del-vigilante.txt, con la versión de Gestor Agentes de la que se saca.
 
 

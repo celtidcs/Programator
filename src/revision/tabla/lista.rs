@@ -1,5 +1,5 @@
 //! `modelos.toml`: lo que se sacó de Hugging Face para la tabla, para reutilizarlo sin preguntar y
-//! para que la descarga compruebe contra él el nombre, la huella y el tamaño (apartado 4.8).
+//! para que la descarga compruebe contra él el nombre, la huella y el tamaño.
 //!
 //! Guarda solo hechos de Hugging Face. Lo que depende de este equipo o de la configuración (dónde
 //! cabe, la clase de la licencia, en qué destaca, lo medido) se calcula al componer la tabla, para

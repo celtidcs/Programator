@@ -48,6 +48,8 @@ pub struct MotoresDelCiclo<'a> {
     historial: PathBuf,
     /// Por dónde se avisa de lo que no impide atender: un registro ilegible, una memoria sin anotar.
     terminal: &'a dyn Terminal,
+    /// El registro técnico de la sesión, para la salida del motor que se arranque.
+    registro_tecnico: std::sync::Arc<dyn crate::registro_tecnico::RegistroTecnico>,
 }
 
 impl<'a> MotoresDelCiclo<'a> {
@@ -74,7 +76,18 @@ impl<'a> MotoresDelCiclo<'a> {
             en_modelos,
             historial: ruta_del_encaje_historico(carpeta, &config.agente.nombre),
             terminal,
+            registro_tecnico: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
         }
+    }
+
+    /// El registro técnico de la sesión, al que va la salida del motor que se arranque. Sin él,
+    /// uno nulo.
+    pub fn con_registro_tecnico(
+        mut self,
+        registro: std::sync::Arc<dyn crate::registro_tecnico::RegistroTecnico>,
+    ) -> Self {
+        self.registro_tecnico = registro;
+        self
     }
 }
 
@@ -153,6 +166,7 @@ impl Motores for MotoresDelCiclo<'_> {
             muestreo: &config.muestreo,
             medida: &|nombre, tarjeta| medida_registrada(config, nombre, tarjeta, self.terminal),
             terminal: self.terminal,
+            registro: std::sync::Arc::clone(&self.registro_tecnico),
         };
         let mut servidor = self.servidor.borrow_mut();
         let preparado = if espera == Espera::HastaElTope {

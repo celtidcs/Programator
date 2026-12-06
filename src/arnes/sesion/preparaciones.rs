@@ -121,7 +121,7 @@ mod pruebas {
     use super::*;
 
     /// En Ubuntu 24.04 y posteriores, `[preparacion] envoltorio` es lo que hace funcionar
-    /// `preparar:` (F7): si se ignorara, las órdenes saldrían con el de fábrica, que allí no aísla.
+    /// `preparar:`: si se ignorara, las órdenes saldrían con el de fábrica, que allí no aísla.
     #[test]
     fn las_ordenes_de_preparar_se_aislan_con_el_envoltorio_de_la_configuracion() {
         let propio = vec!["bwrap".to_string(), "--unshare-net".to_string()];

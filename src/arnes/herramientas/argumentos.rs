@@ -4,8 +4,13 @@
 //! con la firma del verbo sacada de su ficha. No toca disco ni decide si el verbo se concede: solo
 //! traduce lo que escribió el modelo.
 
-use super::{mensajes, Decision};
+use super::{mensajes, CategoriaDeLaDenegacion, Decision};
 use crate::motor::SolicitudHerramienta;
+
+/// La denegación de un argumento que falta o no vale, con su `motivo` para el modelo.
+fn argumento_no_valido(motivo: String) -> Decision {
+    Decision::denegada(CategoriaDeLaDenegacion::ArgumentoNoValido, motivo)
+}
 
 /// Saca un argumento de texto de la solicitud, o deniega diciendo **qué falta y qué hay**.
 ///
@@ -14,12 +19,12 @@ use crate::motor::SolicitudHerramienta;
 /// seguidas y costó un encargo entero.
 pub(super) fn texto<'a>(s: &'a SolicitudHerramienta, clave: &str) -> Result<&'a str, Decision> {
     match s.argumentos.get(clave) {
-        None => Err(Decision::Denegada(mensajes::falta_el_argumento(
+        None => Err(argumento_no_valido(mensajes::falta_el_argumento(
             clave,
             &recordatorio_de_firma(&s.nombre),
         ))),
         Some(valor) => valor.as_str().ok_or_else(|| {
-            Decision::Denegada(mensajes::no_es_cadena(
+            argumento_no_valido(mensajes::no_es_cadena(
                 clave,
                 &recordatorio_de_firma(&s.nombre),
             ))
@@ -75,7 +80,7 @@ pub(super) fn logico(s: &SolicitudHerramienta, clave: &str) -> Result<bool, Deci
 
 /// La denegación de un argumento que no es `true` ni `false`, con la firma del verbo.
 fn no_es_logico(s: &SolicitudHerramienta, clave: &str) -> Decision {
-    Decision::Denegada(mensajes::no_es_logico(
+    argumento_no_valido(mensajes::no_es_logico(
         clave,
         &recordatorio_de_firma(&s.nombre),
     ))
@@ -83,7 +88,7 @@ fn no_es_logico(s: &SolicitudHerramienta, clave: &str) -> Decision {
 
 /// La denegación de un argumento de línea que no es un entero positivo, con la firma del verbo.
 fn no_es_entero_positivo(s: &SolicitudHerramienta, clave: &str) -> Decision {
-    Decision::Denegada(mensajes::no_es_entero_positivo(
+    argumento_no_valido(mensajes::no_es_entero_positivo(
         clave,
         &recordatorio_de_firma(&s.nombre),
     ))

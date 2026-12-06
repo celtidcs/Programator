@@ -204,7 +204,7 @@ mod pruebas {
         assert_eq!(reconocer("Revisa: aceptada: x"), None);
     }
 
-    /// E4: el agente rechaza con motivo y lo suyo manda; de otro buzón no vale.
+    /// El agente rechaza con motivo y lo suyo manda; de otro buzón no vale.
     #[test]
     fn el_rechazo_del_que_encargo_se_anota_con_su_motivo() {
         let mut registro = RegistroDeEntregas {
@@ -258,7 +258,7 @@ mod pruebas {
         assert_eq!(vacia, mensaje_sin_propuesta());
     }
 
-    /// E7: la línea dice las dos formas exactas con el nombre de la propuesta.
+    /// La línea dice las dos formas exactas con el nombre de la propuesta.
     #[test]
     fn la_linea_de_confirmacion_trae_las_dos_formas() {
         let linea = linea_de_confirmacion("sub/x-002.py");

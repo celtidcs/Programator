@@ -51,6 +51,15 @@ pub fn motor_sin_respuesta(
     )
 }
 
+/// El motivo de un encargo que no se reintenta porque la conversación no cabe en la ventana del
+/// motor: otro intento manda la misma conversación y el motor la vuelve a rechazar.
+pub fn peticion_que_no_cabe(error: &Error) -> String {
+    format!(
+        "🔴 Programator no pudo completar el encargo: la conversación no cabe en la ventana del \
+         motor, y reintentarla daría lo mismo, así que no se ha reintentado. {error}"
+    )
+}
+
 /// El motivo de un encargo cortado porque se acabó su tiempo máximo.
 pub fn fuera_de_plazo(detalle_entrega: &str) -> String {
     format!(

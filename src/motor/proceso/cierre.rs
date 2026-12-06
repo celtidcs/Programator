@@ -3,8 +3,40 @@
 //! Guarda en un registro global el servidor propio vivo y, al llegar la señal, lo mata y espera.
 
 use crate::error::{Error, Resultado};
+use crate::registro_tecnico::eventos::FinDeLaSesion;
+use crate::registro_tecnico::{EventoTecnico, RegistroTecnico};
 use std::process::Child;
 use std::sync::{Arc, Mutex, Weak};
+
+/// Dónde anota el cierre por Ctrl+C que la sesión terminó así. El manejador se instala antes de
+/// que exista el registro de la sesión (`sesion.log` necesita la carpeta de trabajo), así que el
+/// registro se le entrega después, con [`anotar_el_cierre_en`]. Sin registro entregado, como en el
+/// banco, no se anota nada.
+type RanuraDelRegistro = Mutex<Option<Arc<dyn RegistroTecnico>>>;
+
+static REGISTRO_DE_LA_SESION: RanuraDelRegistro = Mutex::new(None);
+
+/// Entrega al cierre por Ctrl+C el registro de la sesión, para que anote en él que terminó así.
+pub fn anotar_el_cierre_en(registro: Arc<dyn RegistroTecnico>) {
+    match REGISTRO_DE_LA_SESION.lock() {
+        Ok(mut ranura) => *ranura = Some(registro),
+        Err(envenenado) => *envenenado.into_inner() = Some(registro),
+    }
+}
+
+/// Anota en el registro de `ranura`, si hay uno, que la sesión terminó por Ctrl+C. Recibe la
+/// ranura para poder probarla sin tocar la global.
+fn anotar_el_fin_por_ctrl_c(ranura: &RanuraDelRegistro) {
+    let registro = match ranura.lock() {
+        Ok(guardia) => guardia.clone(),
+        Err(envenenado) => envenenado.into_inner().clone(),
+    };
+    if let Some(registro) = registro {
+        registro.anotar(EventoTecnico::SesionTerminada {
+            fin: FinDeLaSesion::PorCtrlC,
+        });
+    }
+}
 
 /// El hueco donde vive el `Child` mientras dura el servidor: lo comparten `ServidorLocal`, que es
 /// su dueño, y el registro global de cierre ordenado, que solo necesita poder alcanzarlo.
@@ -104,6 +136,7 @@ const CODIGO_DE_SALIDA_POR_CTRL_C: i32 = 130;
 pub fn registrar_cierre_ordenado() -> Resultado<()> {
     ctrlc::set_handler(|| {
         manejar_cierre_ordenado();
+        anotar_el_fin_por_ctrl_c(&REGISTRO_DE_LA_SESION);
         // El manejador de `ctrlc` sustituye al de Windows, que por defecto sí termina el proceso;
         // sin esta llamada, Ctrl+C dejaría de cerrar Programator y solo correría esta limpieza.
         std::process::exit(CODIGO_DE_SALIDA_POR_CTRL_C);
@@ -119,6 +152,23 @@ pub fn registrar_cierre_ordenado() -> Resultado<()> {
 mod pruebas {
     use super::*;
     use crate::motor::proceso::pruebas::MataAlSoltar;
+
+    /// Ctrl+C deja «sesión terminada: por Ctrl+C» en el registro entregado; sin registro, nada.
+    #[test]
+    fn el_cierre_por_ctrl_c_anota_que_termino_la_sesion() {
+        let vacia: RanuraDelRegistro = Mutex::new(None);
+        anotar_el_fin_por_ctrl_c(&vacia);
+
+        let registro = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let entregado: Arc<dyn RegistroTecnico> = registro.clone();
+        let ranura: RanuraDelRegistro = Mutex::new(Some(entregado));
+        anotar_el_fin_por_ctrl_c(&ranura);
+
+        assert_eq!(
+            registro.lineas(),
+            vec!["- programator I sesión terminada: por Ctrl+C"]
+        );
+    }
 
     // Los tres casos de `manejar_cierre_ordenado` viven en una sola prueba, a propósito: la
     // función toca `REGISTRO_CIERRE`, que es un estático compartido por todo el binario de

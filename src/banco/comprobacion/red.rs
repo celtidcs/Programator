@@ -211,7 +211,7 @@ mod pruebas {
     /// tcp6: uno hacia 2001:db8::1 (RFC 3849, documentación), puerto 443, y uno al bucle local.
     const TABLA_TCP6: &str = "  sl  local_address                         remote_address                        st\n   0: 00000000000000000000000000000000:C933 B80D0120000000000000000001000000:01BB 02\n   1: 00000000000000000000000001000000:C934 00000000000000000000000001000000:1F90 01\n";
 
-    /// D1: la tabla TCP de Linux da los destinos exactos; la que escucha y el bucle local no
+    /// La tabla TCP de Linux da los destinos exactos; la que escucha y el bucle local no
     /// cuentan.
     #[cfg(target_endian = "little")]
     #[test]
@@ -229,7 +229,7 @@ mod pruebas {
         assert_eq!(intentos_de_red(&remotas), ["203.0.113.1:80"]);
     }
 
-    /// D6: de UDP cuenta el conectado hacia fuera, no el que no tiene destino.
+    /// De UDP cuenta el conectado hacia fuera, no el que no tiene destino.
     #[cfg(target_endian = "little")]
     #[test]
     fn la_tabla_udp_de_linux_da_los_conectados_hacia_fuera() {

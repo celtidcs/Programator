@@ -1,4 +1,4 @@
-//! Los valores de fábrica de la tabla de modelos (especificación de la 1.4.0, apartados 4 y 5.1).
+//! Los valores de fábrica de la tabla de modelos.
 //!
 //! Las licencias son identificadores de la tabla de Hugging Face
 //! (https://huggingface.co/docs/hub/repositories-licenses, leída el 28/11/2026) o, para

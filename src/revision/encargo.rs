@@ -11,7 +11,7 @@ use crate::protocolo::destinatarios::Identidad;
 /// La palabra con que empieza un pedido de revisión, con y sin tilde: quien escribe el encargo es
 /// otro modelo, y no siempre la pone.
 const PALABRAS_DE_REVISION: [&str; 2] = ["revisión:", "revision:"];
-/// La palabra con que se pide la tabla de modelos (apartado 5 de la especificación de la 1.4.0).
+/// La palabra con que se pide la tabla de modelos.
 const PALABRA_DE_LA_TABLA: &str = "modelos:";
 /// Lo que va tras una de las dos palabras para probar un modelo.
 const PROBAR: &str = "probar";
@@ -327,7 +327,7 @@ a/b c.gguf"
         );
     }
 
-    /// P4: el motivo de una prueba mal pedida remite al fichero que tiene delante quien la pidió:
+    /// El motivo de una prueba mal pedida remite al fichero que tiene delante quien la pidió:
     /// la tabla con `modelos: probar` y la lista de candidatos con `revisión: probar`.
     #[test]
     fn el_motivo_de_una_prueba_mal_pedida_nombra_de_donde_se_copia() {
@@ -366,7 +366,7 @@ a/b c.gguf"
             de_la_lista[1]
         );
 
-        // Q3: `modelos: probar` admite el candidato en la misma línea, y el motivo lo dice;
+        // `modelos: probar` admite el candidato en la misma línea, y el motivo lo dice;
         // `revisión: probar` solo lo admite debajo.
         assert!(
             de_la_tabla[1]

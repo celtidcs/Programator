@@ -4,7 +4,7 @@
 //! se pide —el argumento y la lista blanca— para que la denegación le diga al modelo si su petición
 //! sería válida. No ejecuta nada ni toca disco.
 
-use super::{argumentos, mensajes, Decision};
+use super::{argumentos, mensajes, CategoriaDeLaDenegacion, Decision};
 use crate::motor::SolicitudHerramienta;
 
 /// La lista blanca: las únicas verificaciones que el modelo puede pedir. El arnés compone el
@@ -18,7 +18,10 @@ pub(super) fn atender(s: &SolicitudHerramienta, motivo: &str) -> Decision {
         Err(d) => return d,
     };
     if !VERIFICACIONES.contains(&cual) {
-        return Decision::Denegada(mensajes::fuera_de_la_lista_blanca(cual, VERIFICACIONES));
+        return Decision::denegada(
+            CategoriaDeLaDenegacion::FueraDeLaListaBlanca,
+            mensajes::fuera_de_la_lista_blanca(cual, VERIFICACIONES),
+        );
     }
     // El arnés compone el comando entero: el modelo nunca aporta argumentos sueltos. Pero hoy
     // *nadie ejecuta* la verificación: `ciclo.rs` trata toda concesión igual y no mira el
@@ -26,5 +29,8 @@ pub(super) fn atender(s: &SolicitudHerramienta, motivo: &str) -> Decision {
     // pasó; él lo publicaría como hecho comprobable en un fichero que leen los otros tres
     // agentes, y el protocolo dice que nada se da por bueno porque lo diga quien lo hizo. Mientras
     // no haya quien la ejecute, lo honrado es denegar.
-    Decision::Denegada(mensajes::verificacion_pendiente(cual, motivo))
+    Decision::denegada(
+        CategoriaDeLaDenegacion::Pendiente,
+        mensajes::verificacion_pendiente(cual, motivo),
+    )
 }

@@ -4,15 +4,17 @@
 //! novedades del canal y por último el encargo. Un buzón sin cambios no se menciona: cada línea que
 //! entra aquí es VRAM que se gasta y atención que se diluye.
 
+use crate::arnes::novedades::{linea_de_lo_omitido, Novedad};
 use crate::motor::{Mensaje, Papel};
 use crate::protocolo::{saneado::citar, Delta, Encargo};
 
-/// Construye la conversación que se envía al modelo para atender un encargo.
+/// Construye la conversación que se envía al modelo para atender un encargo. Las novedades llegan
+/// ya con el tope aplicado (`arnes::novedades`).
 pub fn componer_contexto(
     agente: &str,
     normas: &str,
     estado: &str,
-    deltas: &[(String, Delta)],
+    novedades: &[Novedad],
     encargo: &Encargo,
     recordatorio: &str,
     catalogo: &str,
@@ -43,25 +45,9 @@ pub fn componer_contexto(
         });
     }
 
-    let novedades: Vec<String> = deltas
+    let novedades: Vec<String> = novedades
         .iter()
-        .filter_map(|(nombre, delta)| match delta {
-            Delta::Nada => None,
-            Delta::Incremento(texto) => {
-                if texto.trim().is_empty() {
-                    None
-                } else {
-                    Some(buzon_con_novedades(nombre, &citar(texto)))
-                }
-            }
-            Delta::Completo(texto) => {
-                if texto.trim().is_empty() {
-                    None
-                } else {
-                    Some(buzon_releido(nombre, &citar(texto)))
-                }
-            }
-        })
+        .filter_map(apartado_de_la_novedad)
         .collect();
 
     if !novedades.is_empty() {
@@ -105,6 +91,30 @@ fn hechos_vigentes(estado: &str) -> String {
     format!("Hechos comprobables vigentes:\n\n{estado}")
 }
 
+/// El apartado de un buzón en las novedades. Lo omitido por el tope se dice fuera de la cita: lo
+/// escribe el arnés, no el dueño del buzón. Un buzón sin nada que enseñar ni nada omitido no sale.
+fn apartado_de_la_novedad(novedad: &Novedad) -> Option<String> {
+    let (texto, releido) = match &novedad.delta {
+        Delta::Nada => return None,
+        Delta::Incremento(texto) => (texto, false),
+        Delta::Completo(texto) => (texto, true),
+    };
+    if texto.trim().is_empty() && novedad.omitidos == 0 {
+        return None;
+    }
+    let mut cuerpo = String::new();
+    if novedad.omitidos > 0 {
+        cuerpo.push_str(&linea_de_lo_omitido(novedad.omitidos, &novedad.nombre));
+        cuerpo.push_str("\n\n");
+    }
+    cuerpo.push_str(&citar(texto));
+    Some(if releido {
+        buzon_releido(&novedad.nombre, &cuerpo)
+    } else {
+        buzon_con_novedades(&novedad.nombre, &cuerpo)
+    })
+}
+
 /// Lo nuevo de un buzón desde la última lectura, ya citado.
 fn buzon_con_novedades(nombre: &str, citado: &str) -> String {
     format!("### {nombre} (nuevo desde tu última lectura)\n\n{citado}")
@@ -119,7 +129,7 @@ fn buzon_releido(nombre: &str, citado: &str) -> String {
 mod pruebas_del_catalogo {
     use super::*;
 
-    /// E6: el catálogo va tras los hechos y antes del encargo; vacío, no deja rastro.
+    /// El catálogo va tras los hechos y antes del encargo; vacío, no deja rastro.
     #[test]
     fn el_catalogo_va_tras_los_hechos_y_antes_del_encargo() {
         let encargo = Encargo {
@@ -144,7 +154,7 @@ mod pruebas_del_catalogo {
 /// Funde en uno solo los mensajes de usuario consecutivos.
 ///
 /// **No es cosmética: sin esto el modelo no contesta.** La plantilla de chat de Devstral —un
-/// Mistral, que es el modelo que fija la especificación— exige que los papeles alternen
+/// Mistral, el modelo de referencia de Programator— exige que los papeles alternen
 /// `user`/`assistant` después del mensaje de sistema, y lanza una excepción de Jinja si no lo
 /// hacen. Como el servidor se arranca con `--jinja`, manda la plantilla que trae el propio GGUF.
 /// Enviar los hechos, las novedades y el encargo como tres mensajes de usuario seguidos devolvía
@@ -172,10 +182,10 @@ fn fundir_usuarios_seguidos(mensajes: Vec<Mensaje>) -> Vec<Mensaje> {
 
 /// Estima cuántos tokens ocupa una conversación, contando bytes.
 ///
-/// **Es una estimación y se dice que lo es.** Aquí no hay tokenizador: el que cuenta de verdad vive
-/// dentro de `llama-server` y pedírselo costaría una llamada por composición. La razón
-/// bytes-por-token va en el TOML porque depende del modelo y del idioma, y quien usa Programator
-/// puede querer ajustarla midiendo la suya.
+/// **Es una estimación y se dice que lo es.** Desde la 1.5.0 la cifra la cuenta el motor
+/// (`Motor::contar_tokens`), y esto solo se usa si no sabe o no pudo. La razón bytes-por-token va
+/// en el TOML porque depende del modelo y del idioma, y quien usa Programator puede querer
+/// ajustarla midiendo la suya.
 pub fn tokens_estimados(mensajes: &[Mensaje], bytes_por_token: u32) -> u32 {
     if bytes_por_token == 0 {
         return 0;
@@ -199,26 +209,180 @@ fn bytes_de_la_llamada(m: &Mensaje) -> usize {
 
 /// El aviso de que la conversación se está acercando al borde de la ventana, si procede.
 ///
-/// El 23/09/2026 el canal llegó a desbordar la ventana y el servidor empezó a rechazar **todas**
-/// las peticiones en bucle. No falló con un aviso claro: falló por debajo, reintentando, y desde
-/// fuera parecía que había dejado de atender sin más. Costó una tarde diagnosticarlo.
-pub fn aviso_de_ocupacion(estimados: u32, ventana: u32, umbral_porcentaje: u32) -> Option<String> {
+/// Una conversación que desborda la ventana hace que el motor rechace **todas** las peticiones
+/// siguientes: no falla con un aviso claro, sino por debajo, reintentando, y desde fuera parece
+/// que el arnés ha dejado de atender sin más. Avisar antes del borde da tiempo a corregirlo.
+pub fn aviso_de_ocupacion(
+    ocupacion: Ocupacion,
+    ventana: u32,
+    umbral_porcentaje: u32,
+) -> Option<String> {
     let umbral = ventana.saturating_mul(umbral_porcentaje) / crate::unidades::CIEN_POR_CIEN;
-    if estimados < umbral {
+    if ocupacion.tokens() < umbral {
         return None;
     }
+    let cifra = match ocupacion {
+        Ocupacion::Contada(tokens) => format!("{tokens} tokens, contados por el motor,"),
+        Ocupacion::Estimada(tokens) => format!(
+            "unos {tokens} tokens estimados (la estimación cuenta bytes, no tokens, y el margen \
+             real puede ser menor)"
+        ),
+    };
     Some(format!(
-        "AVISO DEL ARNÉS: la conversación ocupa unos {estimados} tokens estimados de los {ventana} \
-         de la ventana ({umbral_porcentaje} % o más). La estimación cuenta bytes, no tokens: el \
-         margen real puede ser menor. Si se desborda, el motor rechaza la petición y el encargo se \
-         pierde sin entrega."
+        "AVISO DEL ARNÉS: la conversación ocupa {cifra} de los {ventana} de la ventana \
+         ({umbral_porcentaje} % o más). Si se desborda, el motor rechaza la petición y el encargo \
+         se pierde sin entrega."
     ))
+}
+
+/// Cuántos tokens ocupa una conversación y de dónde sale la cifra: el aviso lo dice, porque una
+/// estimación que se da por exacta hace creer que cabe lo que no cabe: la razón de bytes por token
+/// cambia con el modelo y el idioma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ocupacion {
+    /// Contada por el motor con la plantilla del modelo.
+    Contada(u32),
+    /// Estimada por bytes, porque el motor no sabe contar o no pudo.
+    Estimada(u32),
+}
+
+impl Ocupacion {
+    /// La cuenta del motor si la hay; si no, la estimación por bytes.
+    pub fn de(cuenta: Option<u32>, mensajes: &[Mensaje], bytes_por_token: u32) -> Self {
+        match cuenta {
+            Some(tokens) => Self::Contada(tokens),
+            None => Self::Estimada(tokens_estimados(mensajes, bytes_por_token)),
+        }
+    }
+
+    /// Los tokens, sin decir de dónde salen.
+    pub fn tokens(self) -> u32 {
+        match self {
+            Self::Contada(tokens) | Self::Estimada(tokens) => tokens,
+        }
+    }
+}
+
+/// Si la conversación no cabe en la ventana dejando sitio a la respuesta, el motivo con que se
+/// cierra el encargo sin enviarlo; `None` si cabe. Enviar una petición que no cabe no sirve: el
+/// motor la rechaza, y el encargo acabaría sin respuesta tras gastar la llamada.
+pub fn motivo_si_no_cabe(ocupacion: Ocupacion, ventana: u32, reserva: u32) -> Option<String> {
+    let cabe = cabe_en_la_ventana(ventana, reserva);
+    (ocupacion.tokens() > cabe).then(|| conversacion_que_no_cabe(ocupacion, cabe, reserva))
+}
+
+/// Cuántos tokens puede ocupar una conversación en una ventana de `ventana` dejando `reserva`
+/// para la respuesta; cero si la reserva no deja sitio. Es la única cuenta de lo que cabe: la usan
+/// la decisión de no enviar y lo que se anota en el registro técnico.
+pub fn cabe_en_la_ventana(ventana: u32, reserva: u32) -> u32 {
+    ventana.saturating_sub(reserva)
+}
+
+/// El motivo de un encargo que no se envía porque no cabe: cuánto ocupa, cuánto cabe y qué hacer.
+fn conversacion_que_no_cabe(ocupacion: Ocupacion, cabe: u32, reserva: u32) -> String {
+    let ocupa = match ocupacion {
+        Ocupacion::Contada(tokens) => format!("{tokens} tokens, contados por el motor"),
+        Ocupacion::Estimada(tokens) => format!("unos {tokens} tokens estimados"),
+    };
+    format!(
+        "🔴 Programator no ha enviado el encargo al modelo: la conversación ocupa {ocupa}, y solo \
+         caben {cabe} dejando {reserva} para la respuesta. Acorta el encargo o pide que lo largo se \
+         lea con leer_fichero en vez de copiarlo en el canal; si hace falta, sube «contexto» o baja \
+         «tope_novedades_porcentaje» en [motor]."
+    )
+}
+
+/// El aviso de que el motor no pudo contar y la ocupación se estima por bytes. Sale una vez por
+/// sesión.
+pub fn aviso_de_la_estimacion(fallo: &crate::error::Error) -> String {
+    format!(
+        "⚠️ El motor no pudo contar los tokens de la conversación ({fallo}), así que la ocupación \
+         se estima por bytes («bytes_por_token» de [motor]) y puede quedarse corta. No se vuelve a \
+         avisar en esta sesión."
+    )
 }
 
 #[cfg(test)]
 mod pruebas {
     use super::*;
     use crate::protocolo::{Delta, Encargo};
+
+    /// Las novedades enteras, sin tope: lo que veía el modelo antes de la 1.5.0.
+    fn sin_tope(deltas: &[(String, Delta)]) -> Vec<Novedad> {
+        crate::arnes::novedades::recortar(deltas, usize::MAX)
+    }
+
+    /// Lo omitido se dice fuera de la cita, con su buzón, y lo que queda va citado.
+    #[test]
+    fn lo_omitido_por_el_tope_se_dice_fuera_de_la_cita() {
+        let novedades = [Novedad {
+            nombre: "probador.md".to_string(),
+            delta: Delta::Incremento("LATIDO: 2026-12-04 10:00:00\nlo último\n".to_string()),
+            omitidos: 204_800,
+        }];
+        let mensajes = componer_contexto("P", "n", "", &novedades, &encargo_de_prueba(), "", "");
+        let texto = &mensajes[1].contenido;
+        assert!(
+            texto.contains("\n(se omiten 204800 bytes anteriores de `.gestor/canal/probador.md`"),
+            "{texto}"
+        );
+        assert!(texto.contains("> lo último"), "{texto}");
+        assert!(
+            texto.contains("Ejecuta las puertas y publica el resultado."),
+            "el encargo va entero: {texto}"
+        );
+    }
+
+    /// Lo que pasa de la ventana menos la reserva no se envía, y el motivo da las cifras.
+    #[test]
+    fn lo_que_no_cabe_con_la_reserva_no_se_envia() {
+        assert_eq!(
+            super::motivo_si_no_cabe(Ocupacion::Contada(28_672), 32_768, 4_096),
+            None
+        );
+        let motivo = super::motivo_si_no_cabe(Ocupacion::Contada(28_673), 32_768, 4_096)
+            .expect("pasa de 32.768 menos 4.096");
+        assert!(
+            motivo.contains("28673 tokens, contados por el motor"),
+            "{motivo}"
+        );
+        assert!(motivo.contains("caben 28672"), "{motivo}");
+        assert!(motivo.contains("4096 para la respuesta"), "{motivo}");
+        assert!(motivo.contains("leer_fichero"), "{motivo}");
+        let estimado =
+            super::motivo_si_no_cabe(Ocupacion::Estimada(91_725), 32_768, 4_096).expect("no cabe");
+        assert!(
+            estimado.contains("unos 91725 tokens estimados"),
+            "{estimado}"
+        );
+    }
+
+    /// Lo que cabe es la ventana menos la reserva, y nada si la reserva no deja sitio.
+    #[test]
+    fn lo_que_cabe_es_la_ventana_menos_la_reserva() {
+        assert_eq!(super::cabe_en_la_ventana(32_768, 4_096), 28_672);
+        assert_eq!(super::cabe_en_la_ventana(16_384, 0), 16_384);
+        assert_eq!(super::cabe_en_la_ventana(4_096, 4_096), 0);
+        assert_eq!(super::cabe_en_la_ventana(1_000, 4_096), 0);
+    }
+
+    /// Un buzón omitido entero sigue diciendo que se omitió.
+    #[test]
+    fn un_buzon_omitido_entero_sigue_avisando() {
+        let novedades = [Novedad {
+            nombre: "a.md".to_string(),
+            delta: Delta::Incremento(String::new()),
+            omitidos: 50,
+        }];
+        let mensajes = componer_contexto("P", "n", "", &novedades, &encargo_de_prueba(), "", "");
+        assert!(
+            mensajes[1]
+                .contenido
+                .contains("se omiten 50 bytes anteriores de `.gestor/canal/a.md`"),
+            "{}",
+            mensajes[1].contenido
+        );
+    }
 
     #[test]
     fn el_modelo_se_presenta_con_el_nombre_configurado() {
@@ -331,7 +495,7 @@ mod pruebas {
             "Programator",
             "normas",
             "# Estado\n- Rama: main",
-            &deltas,
+            &sin_tope(&deltas),
             &encargo_de_prueba(),
             "",
             "",
@@ -363,7 +527,7 @@ mod pruebas {
             "Programator",
             "normas",
             "hecho comprobable vigente",
-            &deltas,
+            &sin_tope(&deltas),
             &encargo_de_prueba(),
             "",
             "",
@@ -407,7 +571,7 @@ mod pruebas {
             "Programator",
             "normas",
             "",
-            &deltas,
+            &sin_tope(&deltas),
             &encargo_de_prueba(),
             "",
             "",
@@ -426,7 +590,7 @@ mod pruebas {
             "Programator",
             "normas",
             "",
-            &deltas,
+            &sin_tope(&deltas),
             &encargo_de_prueba(),
             "",
             "",
@@ -448,7 +612,7 @@ mod pruebas {
             "Programator",
             "normas",
             "",
-            &deltas,
+            &sin_tope(&deltas),
             &encargo_de_prueba(),
             "",
             "",
@@ -494,7 +658,7 @@ mod pruebas {
             "Programator",
             "normas",
             "",
-            &deltas,
+            &sin_tope(&deltas),
             &encargo_de_prueba(),
             "",
             "",
@@ -515,7 +679,7 @@ mod pruebas {
             "Programator",
             "normas",
             "",
-            &deltas,
+            &sin_tope(&deltas),
             &encargo_de_prueba(),
             "",
             "",
@@ -583,7 +747,7 @@ mod pruebas {
             "Programator",
             "normas",
             "",
-            &deltas,
+            &sin_tope(&deltas),
             &encargo_de_prueba(),
             "",
             "",
@@ -598,13 +762,44 @@ mod pruebas {
 
     #[test]
     fn por_debajo_del_umbral_no_hay_aviso() {
-        assert!(super::aviso_de_ocupacion(1_000, 16_384, 70).is_none());
+        assert!(super::aviso_de_ocupacion(Ocupacion::Estimada(1_000), 16_384, 70).is_none());
+        assert!(super::aviso_de_ocupacion(Ocupacion::Contada(1_000), 16_384, 70).is_none());
+    }
+
+    /// Una cifra contada por el motor no se presenta como estimada.
+    #[test]
+    fn por_encima_del_umbral_una_cuenta_del_motor_se_dice_contada() {
+        let aviso = super::aviso_de_ocupacion(Ocupacion::Contada(13_000), 16_384, 70)
+            .expect("13.000 de 16.384 pasa del 70 %");
+        assert!(aviso.contains("13000"), "dice cuánto ocupa: {aviso}");
+        assert!(aviso.contains("contados por el motor"), "{aviso}");
+        assert!(!aviso.contains("estim"), "{aviso}");
+    }
+
+    #[test]
+    fn la_ocupacion_usa_la_cuenta_si_la_hay_y_si_no_estima() {
+        let mensajes = vec![Mensaje {
+            papel: Papel::Usuario,
+            contenido: "a".repeat(400),
+            llamada: None,
+        }];
+        assert_eq!(Ocupacion::de(Some(7), &mensajes, 2), Ocupacion::Contada(7));
+        assert_eq!(Ocupacion::de(None, &mensajes, 2), Ocupacion::Estimada(200));
+    }
+
+    #[test]
+    fn el_aviso_de_la_estimacion_dice_por_que_y_que_no_se_repite() {
+        let aviso =
+            super::aviso_de_la_estimacion(&crate::error::Error::MotorSinRespuesta("404".into()));
+        assert!(aviso.contains("404"), "{aviso}");
+        assert!(aviso.contains("bytes_por_token"), "{aviso}");
+        assert!(aviso.contains("No se vuelve a avisar"), "{aviso}");
     }
 
     #[test]
     fn por_encima_del_umbral_avisa_y_dice_que_la_cifra_es_estimada() {
-        let aviso =
-            super::aviso_de_ocupacion(13_000, 16_384, 70).expect("13.000 de 16.384 pasa del 70 %");
+        let aviso = super::aviso_de_ocupacion(Ocupacion::Estimada(13_000), 16_384, 70)
+            .expect("13.000 de 16.384 pasa del 70 %");
         assert!(aviso.contains("13"), "dice cuánto ocupa: {aviso}");
         assert!(
             aviso.contains("16384") || aviso.contains("16.384"),

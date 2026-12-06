@@ -637,8 +637,7 @@ pub fn mensaje_informe_rehecho(resultados: &Path, pendientes: usize) -> String {
 }
 
 /// Cuando la fase 2 de una tanda no termina. Lo pasado con el modelo está ya en disco, y se dice
-/// con qué orden se termina sin volver a pasarlo (la tanda del 11/11/2026 perdió cinco horas de
-/// GPU por no poder hacerlo).
+/// con qué orden se termina sin volver a pasarlo: repetir la fase 1 costaría horas de GPU.
 pub fn mensaje_tanda_sin_cerrar(fallo: &Error, tanda: &Path) -> String {
     format!(
         "no se pudo terminar la tanda: {fallo}. Lo pasado con el modelo está a salvo en «{}». \

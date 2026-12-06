@@ -490,11 +490,11 @@ fn ficha_con<'a>(fichas: &'a [FichaDeEncargo], trozo: &str) -> &'a FichaDeEncarg
 }
 
 /// Un motor de guion que, al recibir la llamada número `en_la`, hace `efecto`.
-struct MotorConEfecto {
-    doble: MotorDoble,
-    llamadas: usize,
-    en_la: usize,
-    efecto: Option<Box<dyn FnOnce()>>,
+pub(super) struct MotorConEfecto {
+    pub(super) doble: MotorDoble,
+    pub(super) llamadas: usize,
+    pub(super) en_la: usize,
+    pub(super) efecto: Option<Box<dyn FnOnce()>>,
 }
 
 impl crate::motor::Motor for MotorConEfecto {
@@ -506,6 +506,10 @@ impl crate::motor::Motor for MotorConEfecto {
             }
         }
         self.doble.responder(conversacion)
+    }
+
+    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion)
     }
 }
 
@@ -964,6 +968,13 @@ impl crate::motor::Motor for MotorCortadoEnLaPrimeraLlamada {
             None => panic!("la vigilancia no vio la cancelación"),
         }
     }
+
+    fn contar_tokens(
+        &mut self,
+        _: &[crate::motor::Mensaje],
+    ) -> crate::error::Resultado<Option<u32>> {
+        Ok(None)
+    }
 }
 
 /// Visto en las pruebas manuales: cancelado mientras el modelo escribe su primera respuesta, el encargo sí
@@ -1017,4 +1028,150 @@ fn cada_entrega_lleva_lo_que_cuentan_los_motores_de_la_memoria() {
 
     let buzon = buzon_propio(&carpeta);
     assert_eq!(buzon.matches("Memoria: de prueba").count(), 2, "{buzon}");
+}
+
+/// Ejecuta una pasada con `terminal` y una marca del aviso de la estimación propia de la prueba.
+fn pasar_mirando_la_terminal(
+    carpeta: &Path,
+    motores: &mut MotoresDeMentira,
+    terminal: &crate::terminal::TerminalDeMentira,
+) {
+    let limites = Limites::default();
+    let verificacion = Verificacion::default();
+    let avisada = std::sync::atomic::AtomicBool::new(false);
+    let ajustes = Ajustes {
+        estimacion_avisada: &avisada,
+        ..Ajustes::con_limites(&limites, &verificacion, terminal)
+    };
+    ejecutar_pasada_con_motores(carpeta, "Programator", &ajustes, motores, &mut SinRevision)
+        .unwrap();
+}
+
+/// Si el motor no puede contar, se estima y la terminal lo dice una sola vez, aunque haya dos
+/// encargos.
+#[test]
+fn una_cuenta_que_falla_se_avisa_una_vez_y_se_estima() {
+    let (_dir, carpeta) = carpeta_de_prueba();
+    sembrar_registro_no_vacio(&carpeta);
+    encargos(&carpeta, &[("uno", None), ("dos", None)]);
+    let mut motores = MotoresDeMentira {
+        motor_a_medida: Some(Box::new(
+            MotorDoble::con_guion(vec![Respuesta::Texto("Hecho.".to_string()); 2])
+                .con_cuenta_fallida(),
+        )),
+        ..MotoresDeMentira::default()
+    };
+    let terminal = crate::terminal::TerminalDeMentira::default();
+
+    pasar_mirando_la_terminal(&carpeta, &mut motores, &terminal);
+
+    let avisos = terminal.avisos();
+    let de_la_estimacion = avisos
+        .iter()
+        .filter(|a| a.contains("no pudo contar los tokens"))
+        .count();
+    assert_eq!(de_la_estimacion, 1, "{avisos:?}");
+    assert_eq!(buzon_propio(&carpeta).matches("Hecho.").count(), 2);
+}
+
+/// Un motor que cuenta no provoca el aviso de la estimación.
+#[test]
+fn una_cuenta_del_motor_no_avisa_de_estimacion() {
+    let (_dir, carpeta) = carpeta_de_prueba();
+    sembrar_registro_no_vacio(&carpeta);
+    encargos(&carpeta, &[("uno", None)]);
+    let mut motores = MotoresDeMentira {
+        motor_a_medida: Some(Box::new(
+            MotorDoble::con_guion(vec![Respuesta::Texto("Hecho.".to_string())]).con_cuenta(10),
+        )),
+        ..MotoresDeMentira::default()
+    };
+    let terminal = crate::terminal::TerminalDeMentira::default();
+
+    pasar_mirando_la_terminal(&carpeta, &mut motores, &terminal);
+
+    assert!(
+        terminal
+            .avisos()
+            .iter()
+            .all(|a| !a.contains("no pudo contar")),
+        "{:?}",
+        terminal.avisos()
+    );
+}
+
+/// Lo que no se envía por no caber lleva un solo aviso, el
+/// que dice que no se envió, ni en la respuesta ni en la terminal el de la ocupación del 70 %, que
+/// avisaría de un desbordamiento que ya no puede pasar.
+#[test]
+fn lo_que_no_cabe_lleva_solo_el_aviso_de_que_no_se_envio() {
+    let (_dir, carpeta) = carpeta_de_prueba();
+    sembrar_registro_no_vacio(&carpeta);
+    encargos(&carpeta, &[("uno", None)]);
+    let mut motores = MotoresDeMentira {
+        motor_a_medida: Some(Box::new(
+            MotorDoble::con_guion(Vec::new()).con_cuenta(91_725),
+        )),
+        // Lo que cuentan los motores tras un encargo, con
+        // el aviso de las capas, diría que se atendió.
+        memoria: Some("Memoria: de prueba\n\n⚠️ El encargo se ha atendido igual".to_string()),
+        ..MotoresDeMentira::default()
+    };
+    let terminal = crate::terminal::TerminalDeMentira::default();
+
+    pasar_mirando_la_terminal(&carpeta, &mut motores, &terminal);
+
+    let buzon = buzon_propio(&carpeta);
+    assert_eq!(
+        buzon.matches("no ha enviado el encargo al modelo").count(),
+        1,
+        "{buzon}"
+    );
+    assert!(!buzon.contains("AVISO DEL ARNÉS"), "{buzon}");
+    assert!(!buzon.contains("Memoria: de prueba"), "{buzon}");
+    assert!(!buzon.contains("se ha atendido"), "{buzon}");
+    let avisos = terminal.avisos();
+    assert!(
+        avisos.iter().all(|a| !a.contains("AVISO DEL ARNÉS")),
+        "{avisos:?}"
+    );
+}
+
+/// Con una cuenta por encima de la ventana menos la reserva, el modelo no se consulta y el
+/// encargo queda cerrado con el motivo. El guion vacío haría fallar cualquier llamada a `responder`.
+#[test]
+fn lo_que_no_cabe_no_se_envia_y_queda_cerrado() {
+    let (_dir, carpeta) = carpeta_de_prueba();
+    sembrar_registro_no_vacio(&carpeta);
+    encargos(&carpeta, &[("uno", None)]);
+    let mut motores = MotoresDeMentira {
+        motor_a_medida: Some(Box::new(
+            MotorDoble::con_guion(Vec::new()).con_cuenta(91_725),
+        )),
+        ..MotoresDeMentira::default()
+    };
+
+    pasar(&carpeta, &mut motores);
+
+    let buzon = buzon_propio(&carpeta);
+    assert!(
+        buzon.contains("no ha enviado el encargo al modelo"),
+        "{buzon}"
+    );
+    assert!(
+        buzon.contains("91725 tokens, contados por el motor"),
+        "{buzon}"
+    );
+    assert!(
+        !buzon.contains("se agotó"),
+        "no se llamó al modelo: {buzon}"
+    );
+    let fichas = disco::leer(&carpeta_de_los_encargos(&carpeta, "Programator"))
+        .unwrap()
+        .fichas;
+    let ficha = ficha_con(&fichas, "uno");
+    assert_eq!(
+        ficha.estado,
+        crate::arnes::registro_de_encargos::EstadoDelEncargo::Cerrado
+    );
 }

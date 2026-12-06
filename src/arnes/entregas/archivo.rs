@@ -193,7 +193,7 @@ mod pruebas {
         assert_eq!(casi.entregas[0].estado, EstadoDeLaPropuesta::Propuesta);
     }
 
-    /// E5: lo resuelto sale del primer nivel al archivo de su mes, con sus subcarpetas, y lo que
+    /// Lo resuelto sale del primer nivel al archivo de su mes, con sus subcarpetas, y lo que
     /// espera revisión se queda.
     #[test]
     fn lo_resuelto_pasa_al_archivo_de_su_mes() {

@@ -1,6 +1,6 @@
 //! Dónde viven los ficheros propios del agente dentro de la carpeta de trabajo.
 //!
-//! **Por qué un módulo para esto.** Decisión 1: el espacio del agente es `.gestor/<agente>/`, y no
+//! **Por qué un módulo para esto.** El espacio del agente es `.gestor/<agente>/`, y no
 //! `.gestor/canal/`, que es territorio compartido y solo debe contener lo que el protocolo dice.
 //! Ese cálculo lo necesitan ya dos sitios —el registro de lectura y el fichero de instrucciones—,
 //! y escrito dos veces se desincronizaría el día que alguien cambie `[agente] nombre`.
@@ -158,7 +158,7 @@ mod pruebas {
         );
     }
 
-    /// P3: la guía da la misma ruta que usa el latido, con el nombre y el fichero configurados.
+    /// La guía da la misma ruta que usa el latido, con el nombre y el fichero configurados.
     #[test]
     fn la_ruta_del_latido_de_la_guia_es_la_del_latido() {
         let en_la_guia = ruta_del_latido_en_la_guia("Ayudante", "estado.json");

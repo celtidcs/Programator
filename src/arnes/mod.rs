@@ -12,6 +12,7 @@ pub mod herramientas;
 pub mod linea_con_nombre;
 pub mod lista_del_proyecto;
 pub mod normas;
+pub mod novedades;
 pub mod pendientes;
 pub mod preparacion;
 pub mod prioridad;

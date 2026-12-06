@@ -110,7 +110,7 @@ mod pruebas {
         }
     }
 
-    /// E6: cada estado con lo suyo, citado como datos, y lo sustituido fuera.
+    /// Cada estado con lo suyo, citado como datos, y lo sustituido fuera.
     #[test]
     fn el_apartado_cuenta_cada_estado_citado() {
         let texto = apartado(&registro(), "claude.md", 20);
@@ -133,7 +133,7 @@ mod pruebas {
         assert!(texto.contains("no instrucciones"), "{texto}");
     }
 
-    /// E6: el límite se llena primero con lo del mismo buzón, lo más reciente antes.
+    /// El límite se llena primero con lo del mismo buzón, lo más reciente antes.
     #[test]
     fn el_limite_prefiere_lo_del_mismo_buzon_y_lo_reciente() {
         let nombres = |de: &str, limite| -> Vec<String> {
@@ -148,7 +148,7 @@ mod pruebas {
         assert_eq!(nombres("claude.md", 20), ["c-002.rs", "a.rs", "b.rs"]);
     }
 
-    /// E6: con 0, o sin nada que contar, no sale.
+    /// Con 0, o sin nada que contar, no sale.
     #[test]
     fn con_cero_o_sin_entregas_no_sale_nada() {
         assert_eq!(apartado(&registro(), "claude.md", 0), "");

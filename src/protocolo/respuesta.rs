@@ -485,6 +485,9 @@ mod pruebas {
             ("Parámetro y para Codex", "Parámetro y para Codex"),
             ("SepáraPara Codex", "SepáraPara Codex"),
             ("Sin nada", "Sin nada"),
+            // Gestor Agentes sí lee los «Para» citados: se neutralizan igual.
+            ("Dijo «Para Codex: x»", "Dijo «para Codex: x»"),
+            ("`Para Codex: x`", "`para Codex: x`"),
         ];
         for (texto, esperado) in casos {
             let neutro = neutralizar_para(texto);

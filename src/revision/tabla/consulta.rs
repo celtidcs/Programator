@@ -1,5 +1,5 @@
 //! Lo que se pide a Hugging Face para la tabla: la lista de cada procedencia y, de los modelos que
-//! entran, su detalle y el muestreo de su modelo base (apartados 4.8 y 6, T9).
+//! entran, su detalle y el muestreo de su modelo base.
 //!
 //! No escribe nada: devuelve la lista y las respuestas en bruto, y quien la llama decide qué
 //! guardar. Pide en serie y lleva la cuenta de la cuota que dijo la API: si no queda para seguir,

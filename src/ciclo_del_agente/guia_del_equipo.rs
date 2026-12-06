@@ -4,6 +4,7 @@
 
 use programator::arnes::clase_pedida::ClasePedida;
 use programator::arranque::{self, disponibles::Disponibles, publicar_guia, DatosDeLaGuia};
+use programator::config::ventana::ventana_por_conversacion;
 use programator::config::Config;
 use programator::registro::modelo::Registro;
 use programator::registro::{mensajes, modelo, redaccion};
@@ -63,7 +64,9 @@ pub(super) fn publicar_la_guia_del_equipo(
         &plantilla_guia,
         programator::protocolo::carpetas::NOMBRE_DE_LA_GUIA,
         &DatosDeLaGuia {
-            contexto: config.motor.contexto,
+            // La de una conversación y no el contexto entero: con conversaciones en paralelo,
+            // cada encargo tiene solo su parte, y la guía no puede prometer más.
+            ventana: ventana_por_conversacion(&config.motor),
             latido: &latido,
             preparacion: &preparacion,
             tope_preparacion_mib: config.preparacion.tope_mib,
@@ -139,4 +142,40 @@ fn modelos_por_clase(
         |entrada| tarjeta.is_some_and(|t| es_elegible(entrada, t, en_modelos)),
         |fila| elegir_modelo(registro, &ClasePedida::Valida(fila), tarjeta, en_modelos).modelo,
     )
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    /// Con dos conversaciones en paralelo, la guía da la ventana de una, la mitad del contexto, y
+    /// no el contexto entero, que ningún encargo tiene para él solo.
+    #[test]
+    fn con_dos_conversaciones_en_paralelo_la_guia_da_la_mitad_del_contexto() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let plantilla = carpeta.path().join("guia.md");
+        std::fs::write(&plantilla, "ventana de {contexto} tokens").unwrap();
+        let canal = carpeta.path().join("canal");
+        std::fs::create_dir_all(&canal).unwrap();
+        let texto = format!(
+            "[agente]\nguia = '{}'\n[motor]\nmodelo = \"m.gguf\"\ncontexto = 32768\nparalelo = 2\n",
+            plantilla.display()
+        );
+        let config: Config = toml::from_str(&texto).unwrap();
+        let registro = Registro::default();
+
+        publicar_la_guia_del_equipo(
+            &canal,
+            &config,
+            &LoMedido {
+                registro: &registro,
+                disponibles: None,
+                tarjeta: None,
+            },
+        );
+
+        let guia = canal.join(programator::protocolo::carpetas::NOMBRE_DE_LA_GUIA);
+        let publicada = std::fs::read_to_string(guia).unwrap();
+        assert_eq!(publicada, "ventana de 16384 tokens");
+    }
 }

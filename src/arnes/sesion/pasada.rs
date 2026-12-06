@@ -7,7 +7,7 @@ use super::preparaciones::{limpiar_las_copias, preparar_las_propuestas};
 use super::publicacion::{self, construir_resumen_leido};
 use super::reparto::{
     agrupar, buzones_a_medias, deltas_de, encargos_nuevos, encargos_para_el_modelo,
-    separar_los_de_revision, Grupo,
+    migrar_lo_del_corte_anterior, separar_los_de_revision, Grupo,
 };
 use super::revisor::{atender_con_el_revisor, responder_lo_resuelto, Revisor};
 use super::sin_atender::{cerrar_sin_modelo, dejar_pendiente, fecha_de_ahora};
@@ -21,6 +21,8 @@ use crate::arnes::preparacion::pedido::es_preparacion;
 use crate::arnes::registro_de_encargos::{disco, migracion, EstadoDelEncargo, RegistroDeEncargos};
 use crate::error::Resultado;
 use crate::protocolo::{Canal, Delta, Encargo, Latido, RegistroLectura, ResumenLeido};
+use crate::registro_tecnico::eventos::Huella;
+use crate::registro_tecnico::EventoTecnico;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -61,7 +63,7 @@ pub fn ejecutar_pasada_con_motores(
     let canal = Canal::nuevo(carpeta, agente)?;
     let ruta_registro = ruta_del_registro(carpeta, agente);
     let ruta_latido = ruta_del_latido(carpeta, agente, ajustes.fichero_latido);
-    // Decisión 2: si nadie tomó la foto inicial al arrancar, la toma esta pasada; si da por visto
+    // Si nadie tomó la foto inicial al arrancar, la toma esta pasada; si da por visto
     // lo que hay, no atiende nada.
     if tomar_instantanea_inicial(carpeta, agente)? == Instantanea::Tomada {
         return Ok(DesenlacePasada::PrimeraPasada);
@@ -78,6 +80,7 @@ pub fn ejecutar_pasada_con_motores(
             ruta_de_los_pendientes: &ruta_de_los_pendientes(carpeta, agente),
             lectura: &registro,
             buzones: &buzones,
+            ruta_del_buzon_propio: &canal.ruta_del_buzon_propio(),
             agente,
             fecha: &fecha,
         },
@@ -241,7 +244,16 @@ fn registrar_lo_nuevo(
     fecha: &str,
     ajustes: &Ajustes,
 ) -> Resultado<()> {
+    let anteriores =
+        migrar_lo_del_corte_anterior(nuevo.agente, nuevo.buzones, nuevo.deltas, fichas);
+    disco::guardar_las_cambiadas(carpeta_encargos, fichas)?;
+    for id in anteriores {
+        disco::borrar(carpeta_encargos, &id)?;
+    }
     for encargo in encargos_nuevos(nuevo.agente, nuevo.buzones, nuevo.deltas, fichas) {
+        ajustes.registro.anotar(EventoTecnico::EncargoLlegado {
+            encargo: Huella::de(&encargo.id()),
+        });
         fichas.anotar(&encargo, fecha, EstadoDelEncargo::Pendiente);
     }
     disco::guardar_las_cambiadas(carpeta_encargos, fichas)?;

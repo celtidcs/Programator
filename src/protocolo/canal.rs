@@ -64,6 +64,20 @@ fn encabezado(yo: &str) -> String {
     )
 }
 
+/// De los `nombres` de ficheros del canal, el del buzón propio, que en minúsculas es `propio`: el
+/// que se llama exactamente así o, si no hay, el primero en orden alfabético que coincide salvo
+/// mayúsculas. `None` si no hay ninguno.
+fn elegir_el_propio(nombres: impl Iterator<Item = String>, propio: &str) -> Option<String> {
+    let mut parecidos: Vec<String> = nombres
+        .filter(|nombre| nombre.to_lowercase() == propio)
+        .collect();
+    if parecidos.iter().any(|nombre| nombre == propio) {
+        return Some(propio.to_string());
+    }
+    parecidos.sort();
+    parecidos.into_iter().next()
+}
+
 /// El canal de un proyecto, visto desde un agente concreto.
 pub struct Canal {
     directorio: PathBuf,
@@ -92,6 +106,19 @@ impl Canal {
     /// Ruta del buzón de un agente.
     pub fn ruta_buzon(&self, agente: &str) -> PathBuf {
         self.directorio.join(nombre_del_buzon_de(agente))
+    }
+
+    /// Ruta del buzón propio tal como está en el canal: si hay un fichero que se llama como él
+    /// salvo mayúsculas (`Programator.md`), ese; si no, el nombre en minúsculas. En Windows da
+    /// igual, pero en Linux `canal.ruta_buzon(agente)` no encontraría `Programator.md`.
+    pub fn ruta_del_buzon_propio(&self) -> PathBuf {
+        let nombres = std::fs::read_dir(&self.directorio)
+            .into_iter()
+            .flatten()
+            .filter_map(|entrada| entrada.ok()?.file_name().into_string().ok());
+        let nombre = elegir_el_propio(nombres, &self.fichero_propio)
+            .unwrap_or_else(|| self.fichero_propio.clone());
+        self.directorio.join(nombre)
     }
 
     /// Ruta del fichero del canal que se llama `nombre`, tal cual, sin cambiarle mayúsculas: en
@@ -389,6 +416,15 @@ pub fn es_linea_de_latido(linea: &str) -> bool {
     linea.starts_with(MARCA_DE_LATIDO) || linea.starts_with(MARCA_DE_LATIDO_ANTIGUA)
 }
 
+/// Si un buzón tiene alguna intervención: toda empieza por su latido, con la marca de hoy o con la
+/// antigua (`**LATIDO:**`, anterior a la 0.12). Dicho del buzón propio, si su dueño ya respondió
+/// alguna vez en este canal.
+pub fn tiene_intervenciones(buzon: &str) -> bool {
+    buzon
+        .lines()
+        .any(|linea| es_linea_de_latido(linea.trim_start()))
+}
+
 /// Lo que va tras la marca de latido de una línea que lo es.
 pub fn tras_la_marca_de_latido(linea: &str) -> Option<&str> {
     linea
@@ -455,6 +491,48 @@ fn extraer_contenido_rotar<'a>(contenido: &'a str, encabezado: &str) -> &'a str 
 mod pruebas {
     use super::*;
 
+    /// El buzón propio escrito con mayúsculas se encuentra con su nombre real, que es el que
+    /// hace falta en Linux; sin él, el de minúsculas.
+    #[test]
+    fn el_buzon_propio_se_encuentra_con_su_nombre_real() {
+        let nombres = |lista: &[&str]| {
+            lista
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+        assert_eq!(
+            elegir_el_propio(nombres(&["claude.md", "Programator.md"]), "programator.md"),
+            Some("Programator.md".to_string())
+        );
+        assert_eq!(
+            elegir_el_propio(
+                nombres(&["Programator.md", "programator.md"]),
+                "programator.md"
+            ),
+            Some("programator.md".to_string())
+        );
+        assert_eq!(
+            elegir_el_propio(nombres(&["claude.md"]), "programator.md"),
+            None
+        );
+
+        let temporal = tempfile::tempdir().unwrap();
+        let carpeta_del_canal = temporal.path().join(".gestor/canal");
+        std::fs::create_dir_all(&carpeta_del_canal).unwrap();
+        let canal = Canal::nuevo(temporal.path(), "Programator").unwrap();
+        assert_eq!(
+            canal.ruta_del_buzon_propio(),
+            carpeta_del_canal.join("programator.md")
+        );
+        std::fs::write(carpeta_del_canal.join("Programator.md"), "# Programator\n").unwrap();
+        assert_eq!(
+            canal.ruta_del_buzon_propio().file_name().unwrap(),
+            "Programator.md"
+        );
+    }
+
     fn canal_de_prueba() -> (tempfile::TempDir, Canal) {
         let carpeta_temporal = tempfile::tempdir().unwrap();
         let carpeta_del_canal = carpeta_temporal.path().join(".gestor/canal");
@@ -491,7 +569,7 @@ mod pruebas {
         assert_eq!(nombres, ["claude.md", "codex.md"]);
     }
 
-    /// Un buzón que sea un enlace simbólico a un fichero se sigue leyendo (`0683bd5`). Solo en
+    /// Un buzón que sea un enlace simbólico a un fichero se sigue leyendo. Solo en
     /// Unix: en Windows crear un enlace simbólico pide privilegios que las pruebas no tienen.
     #[cfg(unix)]
     #[test]
@@ -692,6 +770,19 @@ mod pruebas {
 
         let nombres: Vec<&str> = buzones.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(nombres, vec!["claude.md"]);
+    }
+
+    #[test]
+    fn un_buzon_tiene_intervenciones_si_alguna_linea_empieza_por_latido() {
+        assert!(tiene_intervenciones(
+            "# Programator\n\nLATIDO: 2026-12-04 10:00:00\nhecho\n"
+        ));
+        assert!(tiene_intervenciones("  **LATIDO:** 2026-09-01 10:00\n"));
+        assert!(!tiene_intervenciones(
+            "# Programator\n\n> Solo escribe Programator.\n"
+        ));
+        assert!(!tiene_intervenciones("Dice LATIDO: a mitad de línea\n"));
+        assert!(!tiene_intervenciones(""));
     }
 
     #[test]

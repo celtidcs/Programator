@@ -13,7 +13,8 @@
 //! (`verificacion_pedida`), la entrega de propuestas (`propuesta`) y su comprobación
 //! (`comprobacion`), lo que el modelo anota en el canal (`anotaciones`), el nombre libre de cada
 //! candidato (`candidatos`), la preparación de lo leído (`lectura`), las citas de auditoría
-//! (`auditoria`), los errores para el modelo (`error`) y los textos (`mensajes`).
+//! (`auditoria`), los errores para el modelo (`error`), la categoría de cada denegación
+//! (`denegacion`) y los textos (`mensajes`).
 
 mod anotaciones;
 mod argumentos;
@@ -21,6 +22,7 @@ pub mod auditoria;
 mod candidatos;
 mod comprobacion;
 mod consulta;
+pub mod denegacion;
 mod error;
 mod lectura;
 mod mensajes;
@@ -28,6 +30,7 @@ mod propuesta;
 mod verificacion_pedida;
 
 pub(crate) use self::candidatos::{con_variante, PRIMERA_VARIANTE};
+pub use self::denegacion::{CategoriaDeLaDenegacion, Denegacion};
 pub use self::propuesta::{carpeta_de_candidatos, CARPETA_DEL_ARCHIVO};
 
 use super::entregas::EncargoDeLaEntrega;
@@ -46,8 +49,15 @@ use std::time::Duration;
 pub enum Decision {
     /// Concedida, con lo que se le devuelve al modelo.
     Concedida(String),
-    /// Denegada, con el motivo que se le explica al modelo.
-    Denegada(String),
+    /// Denegada, con el motivo que se le explica al modelo y su categoría.
+    Denegada(Denegacion),
+}
+
+impl Decision {
+    /// La denegación de categoría `categoria` con el motivo `motivo` para el modelo.
+    pub fn denegada(categoria: CategoriaDeLaDenegacion, motivo: String) -> Self {
+        Self::Denegada(Denegacion::nueva(categoria, motivo))
+    }
 }
 
 /// Todo lo que el repertorio **reconoce**, derivado de la ficha.
@@ -322,14 +332,16 @@ impl<'t> Repertorio<'t> {
     /// Lo que se decide para `solicitud`, sin apuntar nada.
     fn decidir(&mut self, solicitud: &SolicitudHerramienta) -> Decision {
         let Some(ficha) = ficha::buscar(&solicitud.nombre) else {
-            return Decision::Denegada(mensajes::fuera_del_repertorio(
-                &solicitud.nombre,
-                nombres_reconocidos(),
-            ));
+            return Decision::denegada(
+                CategoriaDeLaDenegacion::FueraDelRepertorio,
+                mensajes::fuera_del_repertorio(&solicitud.nombre, nombres_reconocidos()),
+            );
         };
 
         match ficha.estado {
-            Estado::DenegadaSiempre { motivo } => Decision::Denegada(motivo.to_string()),
+            Estado::DenegadaSiempre { motivo } => {
+                Decision::denegada(CategoriaDeLaDenegacion::Prohibida, motivo.to_string())
+            }
             Estado::Pendiente { motivo, .. } => Self::atender_pendiente(solicitud, motivo),
             Estado::Concedible => self.atender_concedible(solicitud),
         }
@@ -340,7 +352,7 @@ impl<'t> Repertorio<'t> {
     fn atender_pendiente(solicitud: &SolicitudHerramienta, motivo: &str) -> Decision {
         match solicitud.nombre.as_str() {
             verbo::VERIFICAR => verificacion_pedida::atender(solicitud, motivo),
-            _ => Decision::Denegada(motivo.to_string()),
+            _ => Decision::denegada(CategoriaDeLaDenegacion::Pendiente, motivo.to_string()),
         }
     }
 
@@ -352,7 +364,10 @@ impl<'t> Repertorio<'t> {
             verbo::PUBLICAR => self.publicar(solicitud),
             verbo::ESCRIBIR_PROPUESTA => self.escribir_propuesta(solicitud),
             verbo::RESERVAR => self.reservar(solicitud),
-            _ => Decision::Denegada(mensajes::SOLICITUD_NO_RECONOCIDA.to_string()),
+            _ => Decision::denegada(
+                CategoriaDeLaDenegacion::FueraDelRepertorio,
+                mensajes::SOLICITUD_NO_RECONOCIDA.to_string(),
+            ),
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Qué modelos de la lista entran en la tabla y con qué licencia (apartados 4.1 y 4.3).
+//! Qué modelos de la lista entran en la tabla y con qué licencia.
 //!
 //! Puro: recibe un modelo ya leído y la configuración, y no toca red, disco ni reloj.
 
@@ -7,7 +7,7 @@ use crate::revision::config::ConfigRevision;
 
 /// Lo que nombra una plantilla de chat que sabe pasar herramientas al modelo: la variable `tools`
 /// de las plantillas Jinja que `llama-server --jinja` aplica. Contrastado el 28/11/2026 con los
-/// 135 GGUF de las procedencias de fábrica (según la especificación de la 1.4.0).
+/// 135 GGUF de las procedencias de fábrica.
 const PALABRA_DE_HERRAMIENTAS: &str = "tools";
 /// La licencia que Hugging Face pone cuando la del modelo no está en su tabla: el nombre propio va
 /// en `license_name` (https://huggingface.co/docs/hub/repositories-licenses).
@@ -62,7 +62,7 @@ pub enum MotivoDeFuera {
     Licencia(String),
 }
 
-/// Si un modelo entra en la tabla, en el orden del apartado 4.1: el primer motivo que lo deja
+/// Si un modelo entra en la tabla: los motivos se miran en un orden fijo y el primero que lo deja
 /// fuera es el que se dice.
 pub fn admitir(
     modelo: &ModeloDeLaLista,
@@ -147,7 +147,7 @@ pub fn nota_de_tarea(tarea: Option<&str>) -> Option<NotaDeTarea> {
 
 #[cfg(test)]
 mod pruebas {
-    //! Contra las respuestas reales recortadas de `src/revision/pruebas/` (T2 y T3).
+    //! Contra las respuestas reales recortadas de `src/revision/pruebas/`.
     use super::*;
     use crate::revision::catalogo::leer_lista;
 

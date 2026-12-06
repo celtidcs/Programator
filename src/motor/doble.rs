@@ -2,7 +2,7 @@
 //! GPU, sin red y en milisegundos.
 
 use super::proceso::EstadoServidor;
-use super::{Consumo, Mensaje, Motor, Respuesta};
+use super::{Consumo, Mensaje, Motor, Rechazo, Respuesta};
 use crate::error::{Error, Resultado};
 use std::collections::VecDeque;
 
@@ -13,6 +13,13 @@ pub struct MotorDoble {
     salud_por_defecto: EstadoServidor,
     consumos: VecDeque<Option<Consumo>>,
     ultimo_consumo: Option<Consumo>,
+    /// Lo que devuelve `contar_tokens`: por defecto `None`, un motor que no sabe contar.
+    cuenta: Option<u32>,
+    /// Si `contar_tokens` falla, como un servidor sin las rutas de la cuenta.
+    cuenta_falla: bool,
+    /// El rechazo HTTP que dice haber recibido cada respuesta fallida del guion.
+    rechazo: Option<Rechazo>,
+    ultimo_rechazo: Option<Rechazo>,
 }
 
 impl MotorDoble {
@@ -24,6 +31,10 @@ impl MotorDoble {
             salud_por_defecto: EstadoServidor::Listo,
             consumos: VecDeque::new(),
             ultimo_consumo: None,
+            cuenta: None,
+            cuenta_falla: false,
+            rechazo: None,
+            ultimo_rechazo: None,
         }
     }
 
@@ -36,6 +47,10 @@ impl MotorDoble {
             salud_por_defecto: EstadoServidor::Listo,
             consumos: VecDeque::new(),
             ultimo_consumo: None,
+            cuenta: None,
+            cuenta_falla: false,
+            rechazo: None,
+            ultimo_rechazo: None,
         }
     }
 
@@ -57,6 +72,25 @@ impl MotorDoble {
         self
     }
 
+    /// Fija los tokens que dice ocupar cualquier conversación.
+    pub fn con_cuenta(mut self, tokens: u32) -> Self {
+        self.cuenta = Some(tokens);
+        self
+    }
+
+    /// Hace que `contar_tokens` falle siempre.
+    pub fn con_cuenta_fallida(mut self) -> Self {
+        self.cuenta_falla = true;
+        self
+    }
+
+    /// Hace que cada respuesta fallida del guion venga con este rechazo HTTP, como las de un
+    /// `llama-server` que contesta con un código de error.
+    pub fn con_rechazo(mut self, rechazo: Rechazo) -> Self {
+        self.rechazo = Some(rechazo);
+        self
+    }
+
     /// La última conversación que recibió, para comprobar qué se le enseñó al modelo.
     pub fn ultima_conversacion(&self) -> &[Mensaje] {
         &self.ultima
@@ -67,19 +101,38 @@ impl Motor for MotorDoble {
     fn responder(&mut self, conversacion: &[Mensaje]) -> Resultado<Respuesta> {
         self.ultima = conversacion.to_vec();
         self.ultimo_consumo = self.consumos.pop_front().flatten();
-        self.guion.pop_front().unwrap_or_else(|| {
+        let respuesta = self.guion.pop_front().unwrap_or_else(|| {
             Err(Error::MotorSinRespuesta(
                 "el guion del motor doble se agotó".to_string(),
             ))
-        })
+        });
+        self.ultimo_rechazo = if respuesta.is_err() {
+            self.rechazo
+        } else {
+            None
+        };
+        respuesta
     }
 
     fn comprobar_salud(&mut self) -> EstadoServidor {
         self.salud.pop_front().unwrap_or(self.salud_por_defecto)
     }
 
+    fn contar_tokens(&mut self, _conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
+        if self.cuenta_falla {
+            return Err(Error::MotorSinRespuesta(
+                "el motor doble no sabe contar".to_string(),
+            ));
+        }
+        Ok(self.cuenta)
+    }
+
     fn ultimo_consumo(&self) -> Option<Consumo> {
         self.ultimo_consumo
+    }
+
+    fn ultimo_rechazo(&self) -> Option<Rechazo> {
+        self.ultimo_rechazo
     }
 }
 

@@ -1,6 +1,5 @@
-//! El recordatorio periódico de la tabla de modelos (apartado 5.1 de la especificación de la
-//! 1.4.0): cada `[revision] recordar_la_tabla`, un aviso en la
-//! terminal y en el canal de que se puede pedir la tabla y probar un modelo.
+//! El recordatorio periódico de la tabla de modelos: cada `[revision] recordar_la_tabla`, un
+//! aviso en la terminal y en el canal de que se puede pedir la tabla y probar un modelo.
 //!
 //! [`que_toca`] decide sin tocar nada, con la fecha del último recordatorio, el reloj y el periodo.
 //! [`guardar`] escribe el estado y [`avisar_en_el_canal`] publica el aviso. Quien lo llama, entre

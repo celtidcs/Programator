@@ -56,10 +56,18 @@ pub fn carpeta_del_canal(carpeta: &Path) -> PathBuf {
     carpeta_del_gestor(carpeta).join(CARPETA_DEL_CANAL)
 }
 
+/// La ruta del fichero `nombre` del canal relativa a la carpeta de trabajo, con barras normales
+/// en cualquier sistema: `.gestor/canal/<nombre>`. Sale de las mismas constantes que
+/// [`carpeta_del_canal`], así que nombra el fichero que el canal lee y escribe. Es la ruta que
+/// entiende `leer_fichero`, que resuelve desde la carpeta de trabajo y no desde el canal.
+pub fn ruta_legible_en_el_canal(nombre: &str) -> String {
+    format!("{CARPETA_DEL_GESTOR}/{CARPETA_DEL_CANAL}/{nombre}")
+}
+
 /// La ruta de la guía relativa a la carpeta de trabajo, tal como se le enseña a una persona:
 /// `.gestor/canal/COMO-ENCARGAR-A-PROGRAMATOR.md`, con barras normales en cualquier sistema.
 pub fn ruta_legible_de_la_guia() -> String {
-    format!("{CARPETA_DEL_GESTOR}/{CARPETA_DEL_CANAL}/{NOMBRE_DE_LA_GUIA}")
+    ruta_legible_en_el_canal(NOMBRE_DE_LA_GUIA)
 }
 
 #[cfg(test)]
