@@ -148,7 +148,7 @@ Sobre Celtilander
 Soy un usuario novel en el mundo de la programación y la IA. He «ayudado a crear» esta app y espero
 que a alguien le pueda servir para algo... sin más.
 
-Lo que no funciona no lo escondo: está escrito en defectos conocidos. Si encuentras algo que no esté
+Lo que no funciona no lo escondo: está escrito en los defectos conocidos (https://github.com/celtidcs/Programator/blob/main/docs/defectos-conocidos.md). Si encuentras algo que no esté
 ahí, cuéntamelo.
 
 Para realizar esta app he montado un sistema colaborativo y de consenso entre ChatGPT Codex, Claude
