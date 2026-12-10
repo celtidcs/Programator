@@ -56,6 +56,32 @@ const LIMITE_PROFUNDIDAD_LISTA: u32 = 8;
 /// encadene, el total nunca se acerca a los gigabytes de los pesos del modelo.
 const LIMITE_BYTES_METADATOS: u64 = 64 * crate::unidades::BYTES_POR_MIB;
 
+/// Tope de elementos de una lista cuyos valores se guardan. Las listas que interesan llevan un
+/// valor por capa, y ningún modelo se acerca a las sesenta y cinco mil capas; el vocabulario, que
+/// sí pasa de ahí, solo se cuenta.
+const LIMITE_ELEMENTOS_CONSERVADOS: u64 = 65_536;
+
+/// Una clave que llama.cpp admite como un valor para todas las capas o como una lista con uno por
+/// capa (`get_key_or_arr` en `src/llama-model-loader.cpp`,
+/// https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-model.cpp#L1701).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PorCapa {
+    /// El mismo valor en todas las capas.
+    Todas(u64),
+    /// Un valor por capa, en orden.
+    Cada(Vec<u64>),
+}
+
+impl PorCapa {
+    /// El valor de la capa `capa`, o `None` si la lista no llega a ella.
+    pub fn de_la_capa(&self, capa: usize) -> Option<u64> {
+        match self {
+            PorCapa::Todas(valor) => Some(*valor),
+            PorCapa::Cada(valores) => valores.get(capa).copied(),
+        }
+    }
+}
+
 /// Lo que se puede extraer de la cabecera de un GGUF. Todo opcional: hay arquitecturas raras que
 /// no traen alguna clave, y quien use esto tiene que poder distinguir «no cabe» de «no lo sé».
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -66,7 +92,22 @@ pub struct MetadatosModelo {
     pub numero_capas: Option<u64>,
     pub longitud_embedding: Option<u64>,
     pub cabezas_atencion: Option<u64>,
-    pub cabezas_atencion_kv: Option<u64>,
+    pub cabezas_atencion_kv: Option<PorCapa>,
+    /// El tamaño de cada cabeza en las claves (`attention.key_length`). Si falta, llama.cpp usa
+    /// `embedding_length / head_count`.
+    pub longitud_clave: Option<u64>,
+    /// El tamaño de cada cabeza en los valores (`attention.value_length`), con el mismo valor por
+    /// defecto que las claves.
+    pub longitud_valor: Option<u64>,
+    /// Qué capas son recurrentes, sin caché KV (`attention.recurrent_layers`, una por capa).
+    pub capas_recurrentes: Option<Vec<bool>>,
+    /// Cada cuántas capas hay una de atención completa (`full_attention_interval`); las demás son
+    /// recurrentes. Solo cuenta si falta `attention.recurrent_layers`.
+    pub intervalo_de_atencion_completa: Option<u64>,
+    /// Los tokens del vocabulario (la longitud de `tokenizer.ggml.tokens`).
+    pub vocabulario: Option<u64>,
+    /// El pre-tokenizador (`tokenizer.ggml.pre`): el motor que no lo conoce no carga el modelo.
+    pub pre_tokenizador: Option<String>,
     pub longitud_contexto: Option<u64>,
     pub alineacion: Option<u64>,
 }
@@ -86,6 +127,21 @@ struct Cabecera {
 }
 
 fn leer_cabecera_de<R: Read>(lector: &mut LectorAcotado<R>, ruta: &Path) -> Resultado<Cabecera> {
+    let (numero_tensores, numero_claves) = leer_preambulo(lector, ruta)?;
+    let mut metadatos = MetadatosModelo::default();
+    for _ in 0..numero_claves {
+        leer_un_par(lector, ruta, &mut metadatos)?;
+    }
+
+    Ok(Cabecera {
+        numero_tensores,
+        metadatos,
+    })
+}
+
+/// El número mágico, la versión y los dos contadores, ya acotados: el de tensores y el de pares
+/// clave-valor.
+fn leer_preambulo<R: Read>(lector: &mut LectorAcotado<R>, ruta: &Path) -> Resultado<(u64, u64)> {
     let magia = lector.leer_u32(ruta)?;
     if magia != MAGIA_GGUF {
         return Err(error_gguf(ruta, mensajes::sin_numero_magico()));
@@ -113,25 +169,51 @@ fn leer_cabecera_de<R: Read>(lector: &mut LectorAcotado<R>, ruta: &Path) -> Resu
             mensajes::demasiadas_claves(numero_claves, LIMITE_NUMERO_CLAVES),
         ));
     }
+    Ok((numero_tensores, numero_claves))
+}
 
+/// Un par clave-valor, que se guarda en `metadatos` si interesa.
+fn leer_un_par<R: Read>(
+    lector: &mut LectorAcotado<R>,
+    ruta: &Path,
+    metadatos: &mut MetadatosModelo,
+) -> Resultado<()> {
+    let clave = lector.leer_cadena(ruta)?;
+    let codigo_tipo = lector.leer_u32(ruta)?;
+    let tipo = TipoValor::desde_codigo(codigo_tipo).ok_or_else(|| {
+        error_gguf(
+            ruta,
+            mensajes::tipo_de_valor_desconocido(&clave, codigo_tipo),
+        )
+    })?;
+    let valor = lector.consumir_valor(tipo, 0, ruta)?;
+    asignar_campo(metadatos, &clave, valor);
+    Ok(())
+}
+
+/// El nombre con que se citaría el principio descargado en un error, que nunca sale de aquí: lo
+/// que no se lee del principio se deja sin saber.
+const ORIGEN_DEL_PRINCIPIO: &str = "principio del fichero";
+
+/// Lo que dicen del modelo los primeros bytes de un GGUF, que pueden venir cortados: lo leído
+/// hasta el corte, hasta un par que no se entiende o hasta tener la arquitectura y el
+/// pre-tokenizador, lo que llegue antes. Si no es un GGUF, no dice nada. Sirve para mirar un
+/// modelo antes de descargarlo entero.
+pub fn leer_el_principio<R: Read>(lector: R) -> MetadatosModelo {
+    let ruta = Path::new(ORIGEN_DEL_PRINCIPIO);
+    let mut lector = LectorAcotado::nuevo(lector);
     let mut metadatos = MetadatosModelo::default();
+    let Ok((_, numero_claves)) = leer_preambulo(&mut lector, ruta) else {
+        return metadatos;
+    };
     for _ in 0..numero_claves {
-        let clave = lector.leer_cadena(ruta)?;
-        let codigo_tipo = lector.leer_u32(ruta)?;
-        let tipo = TipoValor::desde_codigo(codigo_tipo).ok_or_else(|| {
-            error_gguf(
-                ruta,
-                mensajes::tipo_de_valor_desconocido(&clave, codigo_tipo),
-            )
-        })?;
-        let valor = lector.consumir_valor(tipo, 0, ruta)?;
-        asignar_campo(&mut metadatos, &clave, valor);
+        let ya_lo_tiene = metadatos.arquitectura.is_some() && metadatos.pre_tokenizador.is_some();
+        // Un par que no se lee es, casi siempre, el corte del principio: se para con lo leído.
+        if ya_lo_tiene || leer_un_par(&mut lector, ruta, &mut metadatos).is_err() {
+            break;
+        }
     }
-
-    Ok(Cabecera {
-        numero_tensores,
-        metadatos,
-    })
+    metadatos
 }
 
 /// Lee solo la cabecera de `ruta` y devuelve los metadatos que hacen falta para el encaje en
@@ -225,8 +307,39 @@ fn asignar_campo(metadatos: &mut MetadatosModelo, clave: &str, valor: ValorLeido
             metadatos.cabezas_atencion = Some(n)
         }
         (_, ValorLeido::Numero(n)) if terminada_en(".attention.head_count_kv") => {
-            metadatos.cabezas_atencion_kv = Some(n)
+            metadatos.cabezas_atencion_kv = Some(PorCapa::Todas(n))
         }
+        (
+            _,
+            ValorLeido::Lista {
+                numeros: Some(lista),
+                ..
+            },
+        ) if terminada_en(".attention.head_count_kv") => {
+            metadatos.cabezas_atencion_kv = Some(PorCapa::Cada(lista))
+        }
+        (_, ValorLeido::Numero(n)) if terminada_en(".attention.key_length") => {
+            metadatos.longitud_clave = Some(n)
+        }
+        (_, ValorLeido::Numero(n)) if terminada_en(".attention.value_length") => {
+            metadatos.longitud_valor = Some(n)
+        }
+        (
+            _,
+            ValorLeido::Lista {
+                numeros: Some(lista),
+                ..
+            },
+        ) if terminada_en(".attention.recurrent_layers") => {
+            metadatos.capas_recurrentes = Some(lista.into_iter().map(|n| n != 0).collect())
+        }
+        (_, ValorLeido::Numero(n)) if terminada_en(".full_attention_interval") => {
+            metadatos.intervalo_de_atencion_completa = Some(n)
+        }
+        ("tokenizer.ggml.tokens", ValorLeido::Lista { longitud, .. }) => {
+            metadatos.vocabulario = Some(longitud)
+        }
+        ("tokenizer.ggml.pre", ValorLeido::Cadena(t)) => metadatos.pre_tokenizador = Some(t),
         (_, ValorLeido::Numero(n)) if terminada_en(".context_length") => {
             metadatos.longitud_contexto = Some(n)
         }
@@ -251,8 +364,148 @@ mod pruebas {
         assert_eq!(metadatos.numero_capas, Some(40));
         assert_eq!(metadatos.longitud_embedding, Some(5120));
         assert_eq!(metadatos.cabezas_atencion, Some(32));
-        assert_eq!(metadatos.cabezas_atencion_kv, Some(8));
+        assert_eq!(metadatos.cabezas_atencion_kv, Some(PorCapa::Todas(8)));
         assert_eq!(metadatos.longitud_contexto, Some(131072));
+    }
+
+    /// Las claves que hacen falta para la caché de un modelo híbrido, con los valores de la
+    /// cabecera de Qwen4-35B-A3B en ocho capas: tamaño de cabeza propio, capas recurrentes por
+    /// lista y por intervalo, y el vocabulario contado sin guardar sus tokens.
+    #[test]
+    fn lee_la_geometria_de_un_modelo_hibrido() {
+        let recurrentes = [true, true, true, false, true, true, true, false];
+        let pares = vec![
+            (
+                "general.architecture",
+                ValorPrueba::Cadena("qwen4exp".into()),
+            ),
+            ("qwen4exp.block_count", ValorPrueba::U32(8)),
+            ("qwen4exp.attention.head_count_kv", ValorPrueba::U32(2)),
+            ("qwen4exp.attention.key_length", ValorPrueba::U32(256)),
+            ("qwen4exp.attention.value_length", ValorPrueba::U32(192)),
+            (
+                "qwen4exp.attention.recurrent_layers",
+                ValorPrueba::ListaLogica(recurrentes.to_vec()),
+            ),
+            ("qwen4exp.full_attention_interval", ValorPrueba::U32(4)),
+            (
+                "qwen4exp.attention.indexer.key_length",
+                ValorPrueba::U32(128),
+            ),
+            (
+                "tokenizer.ggml.tokens",
+                ValorPrueba::ListaDeCadenas(vec!["a".into(), "b".into(), "c".into()]),
+            ),
+        ];
+        let (_dir, ruta) = escribir_temporal(&cabecera_valida(&pares));
+
+        let metadatos = leer_metadatos(&ruta).unwrap();
+
+        assert_eq!(metadatos.cabezas_atencion_kv, Some(PorCapa::Todas(2)));
+        assert_eq!(metadatos.longitud_clave, Some(256), "no la del indexador");
+        assert_eq!(metadatos.longitud_valor, Some(192));
+        assert_eq!(metadatos.capas_recurrentes, Some(recurrentes.to_vec()));
+        assert_eq!(metadatos.intervalo_de_atencion_completa, Some(4));
+        assert_eq!(metadatos.vocabulario, Some(3));
+    }
+
+    /// El pre-tokenizador sale de `tokenizer.ggml.pre`, como en la cabecera de Qwen4-35B-A3B.
+    #[test]
+    fn lee_el_pre_tokenizador() {
+        let pares = vec![
+            (
+                "general.architecture",
+                ValorPrueba::Cadena("qwen4exp".into()),
+            ),
+            ("tokenizer.ggml.pre", ValorPrueba::Cadena("qwen4".into())),
+        ];
+        let (_dir, ruta) = escribir_temporal(&cabecera_valida(&pares));
+
+        let metadatos = leer_metadatos(&ruta).unwrap();
+
+        assert_eq!(metadatos.arquitectura.as_deref(), Some("qwen4exp"));
+        assert_eq!(metadatos.pre_tokenizador.as_deref(), Some("qwen4"));
+    }
+
+    /// Una cabecera con el pre-tokenizador delante de un vocabulario largo y, al final, el nombre.
+    fn cabecera_con_vocabulario() -> Vec<u8> {
+        let tokens = (0..2000).map(|n| format!("token-{n}")).collect();
+        cabecera_valida(&[
+            ("tokenizer.ggml.pre", ValorPrueba::Cadena("qwen4".into())),
+            (
+                "general.architecture",
+                ValorPrueba::Cadena("qwen4exp".into()),
+            ),
+            ("tokenizer.ggml.tokens", ValorPrueba::ListaDeCadenas(tokens)),
+            ("general.name", ValorPrueba::Cadena("Qwen4".into())),
+        ])
+    }
+
+    /// Del principio cortado se saca lo que trae: la arquitectura y el pre-tokenizador, aunque el
+    /// corte caiga en mitad del vocabulario; y se para al tenerlos, sin leer lo que sigue.
+    #[test]
+    fn el_principio_cortado_da_la_arquitectura_y_el_pre_tokenizador() {
+        let entera = cabecera_con_vocabulario();
+        let cortada = &entera[..entera.len() / 2];
+        let metadatos = leer_el_principio(cortada);
+        assert_eq!(metadatos.arquitectura.as_deref(), Some("qwen4exp"));
+        assert_eq!(metadatos.pre_tokenizador.as_deref(), Some("qwen4"));
+        let de_la_entera = leer_el_principio(entera.as_slice());
+        assert_eq!(de_la_entera.nombre, None, "se para al tener las dos");
+    }
+
+    /// Un corte antes de las claves, o lo que no es un GGUF, no dice nada.
+    #[test]
+    fn un_principio_que_no_llega_o_no_es_gguf_no_dice_nada() {
+        let entera = cabecera_con_vocabulario();
+        assert_eq!(leer_el_principio(&entera[..30]), MetadatosModelo::default());
+        // El preámbulo ocupa 24 bytes y el par del pre-tokenizador acaba en el 67; el de la
+        // arquitectura, en el 115.
+        let solo_el_pre = leer_el_principio(&entera[..80]);
+        assert_eq!(solo_el_pre.pre_tokenizador.as_deref(), Some("qwen4"));
+        assert_eq!(solo_el_pre.arquitectura, None);
+        assert_eq!(
+            leer_el_principio(&b"esto no es un modelo"[..]),
+            MetadatosModelo::default()
+        );
+    }
+
+    /// `attention.head_count_kv` como lista, un valor por capa; las listas que pasan del tope se
+    /// cuentan pero no se guardan.
+    #[test]
+    fn las_cabezas_de_kv_por_capa_se_leen_como_lista() {
+        let pares = vec![(
+            "jamba.attention.head_count_kv",
+            ValorPrueba::ListaI32(vec![0, 8, 0, 8]),
+        )];
+        let (_dir, ruta) = escribir_temporal(&cabecera_valida(&pares));
+        assert_eq!(
+            leer_metadatos(&ruta).unwrap().cabezas_atencion_kv,
+            Some(PorCapa::Cada(vec![0, 8, 0, 8]))
+        );
+
+        let largo = usize::try_from(LIMITE_ELEMENTOS_CONSERVADOS).unwrap() + 1;
+        let pares = vec![
+            (
+                "jamba.attention.head_count_kv",
+                ValorPrueba::ListaU32(vec![8; largo]),
+            ),
+            (
+                "tokenizer.ggml.tokens",
+                ValorPrueba::ListaU32(vec![1; largo]),
+            ),
+        ];
+        let (_dir, ruta) = escribir_temporal(&cabecera_valida(&pares));
+        let metadatos = leer_metadatos(&ruta).unwrap();
+        assert_eq!(metadatos.cabezas_atencion_kv, None);
+        assert_eq!(metadatos.vocabulario, Some(largo as u64));
+    }
+
+    #[test]
+    fn el_valor_de_cada_capa_sale_de_la_lista_o_del_valor_comun() {
+        assert_eq!(PorCapa::Todas(4).de_la_capa(39), Some(4));
+        assert_eq!(PorCapa::Cada(vec![0, 8]).de_la_capa(1), Some(8));
+        assert_eq!(PorCapa::Cada(vec![0, 8]).de_la_capa(2), None);
     }
 
     #[test]

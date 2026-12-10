@@ -49,8 +49,8 @@ pub trait ConsultaDeVersion: Send {
 /// La cabecera User-Agent que enviará la consulta HTTPS, sin preparar ninguna ni salir a la red.
 ///
 /// Sin programa es la de ConsultaHttps::nueva, que solo nombra a la biblioteca, como
-/// aviso-version-github/0.3.0. Con programa es la de ConsultaHttps::para_programa, que lo
-/// presenta primero, como mi-programa/1.2.0 aviso-version-github/0.3.0. Las dos consultas
+/// aviso-version-github/0.3.2. Con programa es la de ConsultaHttps::para_programa, que lo
+/// presenta primero, como mi-programa/1.2.0 aviso-version-github/0.3.2. Las dos consultas
 /// componen su cabecera con esta función, así que no pueden dar otra.
 pub fn cabecera_de_usuario_para(programa: Option<&ProgramaQueConsulta>) -> String {
     match programa {

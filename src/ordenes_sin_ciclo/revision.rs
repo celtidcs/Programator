@@ -75,12 +75,35 @@ fn retirar_un_modelo(fichero: &str) -> Resultado<revision::retirada::Retirada> {
     revision::ordenes::retirar(&Config::cargar(&ruta_de_la_configuracion())?, fichero)
 }
 
-/// Sin motor ni GPU. Del TOML solo hace falta `[revision]`.
+/// Sin GPU. Del TOML hace falta `[revision]` y, para saber qué carga el motor, `[motor] binario`.
+/// Si el motor no carga el fichero, en una terminal se pregunta; si la entrada no es una
+/// terminal, nadie puede contestar y no se baja.
 fn descargar_un_modelo(repositorio: &str, fichero: &str) -> Resultado<revision::traer::Traido> {
+    use std::io::IsTerminal;
     let config = Config::cargar(&ruta_de_la_configuracion())?;
-    revision::ordenes::descargar(&config, repositorio, fichero, &mut |aviso| {
+    let quien = if std::io::stdin().is_terminal() {
+        revision::traer::QuienDescarga::Persona(&preguntar_en_la_terminal)
+    } else {
+        revision::traer::QuienDescarga::Nadie
+    };
+    revision::ordenes::descargar(&config, repositorio, fichero, quien, &mut |aviso| {
         println!("{}", revision::mensajes::aviso_de_descarga(&aviso))
     })
+}
+
+/// Enseña `pregunta` y lee una línea de la entrada: la respuesta de la persona.
+fn preguntar_en_la_terminal(pregunta: &str) -> Resultado<String> {
+    use std::io::Write;
+    print!("{pregunta} ");
+    let sin_leer = |causa: std::io::Error| {
+        Error::Revision(revision::mensajes::la_terminal_no_contesto(&causa))
+    };
+    std::io::stdout().flush().map_err(sin_leer)?;
+    let mut respuesta = String::new();
+    std::io::stdin()
+        .read_line(&mut respuesta)
+        .map_err(sin_leer)?;
+    Ok(respuesta)
 }
 
 fn salir_por_la_revision(fallo: &Error) -> ! {

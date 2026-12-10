@@ -23,7 +23,7 @@ use crate::motor::clave::{ClaveDelMotor, VARIABLE_DE_LA_CLAVE};
 use crate::motor::mensajes;
 use crate::registro_tecnico::{EventoTecnico, RegistroIntercambiable, RegistroTecnico};
 use cierre::{matar_y_esperar, registrar_para_cierre_ordenado, tomar_hijo, Compartido};
-use linea_de_arranque::linea_de_arranque;
+pub use linea_de_arranque::linea_de_arranque;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,6 +92,41 @@ fn evento_del_arranque(modelo: &Path, reparto: &Reparto) -> EventoTecnico {
     }
 }
 
+/// Cuántas líneas de la salida del motor guarda [`ServidorLocal::arrancar_copiando_la_salida`]:
+/// las últimas, que es donde llama-server explica por qué se detiene. Doscientas bastan para el
+/// error y su contexto sin crecer sin fin con un motor que lleva horas escribiendo.
+pub const LINEAS_COPIADAS: usize = 200;
+
+/// Las últimas líneas de la salida de un motor, compartidas con los hilos que la leen.
+pub type CopiaDeLaSalida = Arc<Mutex<Vec<String>>>;
+
+/// Adónde va cada línea de la salida del motor, además del registro técnico.
+#[derive(Debug, Clone)]
+enum Eco {
+    /// A la terminal, por la misma salida por la que la escribió el motor.
+    Terminal,
+    /// A una copia en memoria, sin pasar por la terminal.
+    Copia(CopiaDeLaSalida),
+}
+
+impl Eco {
+    fn pasar<W: std::io::Write>(&self, linea: &str, terminal: impl FnOnce() -> W) {
+        match self {
+            Eco::Terminal => salida::escribir_sin_fallar(&mut terminal(), linea),
+            Eco::Copia(copia) => {
+                // Un hilo que entró en pánico con la copia tomada no puede dejar de leer el motor.
+                let mut lineas = copia
+                    .lock()
+                    .unwrap_or_else(|envenenada| envenenada.into_inner());
+                if lineas.len() >= LINEAS_COPIADAS {
+                    lineas.remove(0);
+                }
+                lineas.push(linea.to_string());
+            }
+        }
+    }
+}
+
 /// Un `llama-server` lanzado por Programator, que se cierra al soltarlo.
 #[derive(Debug)]
 pub struct ServidorLocal {
@@ -107,6 +142,9 @@ pub struct ServidorLocal {
     terminacion: Terminacion,
     /// Si ya se anotó que estaba listo: solo se anota la primera vez.
     listo_anotado: bool,
+    /// Lo que el motor dijo no reconocer del modelo al cargarlo y la causa de la lista que dijo;
+    /// lo escriben los hilos que leen su salida.
+    mas_nuevo: salida::LoQueDijoCompartido,
 }
 
 impl ServidorLocal {
@@ -125,6 +163,49 @@ impl ServidorLocal {
         reparto: Reparto,
         clave: &ClaveDelMotor,
         registro: Arc<dyn RegistroTecnico>,
+    ) -> Resultado<Self> {
+        Self::lanzar(
+            config,
+            binario,
+            modelo,
+            reparto,
+            clave,
+            registro,
+            Eco::Terminal,
+        )
+    }
+
+    /// Como [`Self::arrancar`], pero sin pasar la salida del motor a la terminal: sus líneas van a
+    /// `copia`, con las [`LINEAS_COPIADAS`] últimas como mucho, para que quien comprueba el motor
+    /// lea por qué no arrancó sin enseñar nada de lo que escribe.
+    pub fn arrancar_copiando_la_salida(
+        config: &MotorConfig,
+        binario: &Path,
+        modelo: &Path,
+        reparto: Reparto,
+        clave: &ClaveDelMotor,
+        registro: Arc<dyn RegistroTecnico>,
+        copia: CopiaDeLaSalida,
+    ) -> Resultado<Self> {
+        Self::lanzar(
+            config,
+            binario,
+            modelo,
+            reparto,
+            clave,
+            registro,
+            Eco::Copia(copia),
+        )
+    }
+
+    fn lanzar(
+        config: &MotorConfig,
+        binario: &Path,
+        modelo: &Path,
+        reparto: Reparto,
+        clave: &ClaveDelMotor,
+        registro: Arc<dyn RegistroTecnico>,
+        eco: Eco,
     ) -> Resultado<Self> {
         let Reparto {
             capas_gpu,
@@ -148,7 +229,7 @@ impl ServidorLocal {
 
         registro.anotar(evento_del_arranque(modelo, &reparto));
         let mut servidor =
-            Self::envolver_escuchando(hijo, modelo, capas_gpu, vram_libre_antes, registro);
+            Self::envolver_escuchando(hijo, modelo, capas_gpu, vram_libre_antes, registro, eco);
         servidor.en_cpu = en_cpu;
         registrar_para_cierre_ordenado(&servidor.hijo);
         Ok(servidor)
@@ -162,6 +243,7 @@ impl ServidorLocal {
         capas_gpu: u32,
         vram_libre_antes: Option<u64>,
         registro: Arc<dyn RegistroTecnico>,
+        eco: Eco,
     ) -> Self {
         let salida = hijo.stdout.take();
         let errores = hijo.stderr.take();
@@ -169,22 +251,27 @@ impl ServidorLocal {
         servidor.fijar_registro(registro);
         if let Some(salida) = salida {
             let registro = servidor.terminacion.registro.clone();
+            let eco = eco.clone();
+            let mas_nuevo = Arc::clone(&servidor.mas_nuevo);
             std::thread::spawn(move || {
                 salida::escuchar(
                     std::io::BufReader::new(salida),
-                    &mut |linea| salida::escribir_sin_fallar(&mut std::io::stdout().lock(), linea),
+                    &mut |linea| eco.pasar(linea, || std::io::stdout().lock()),
                     &registro,
+                    &mas_nuevo,
                 );
             });
         }
         if let Some(errores) = errores {
             let hijo = Arc::clone(&servidor.hijo);
             let terminacion = servidor.terminacion.clone();
+            let mas_nuevo = Arc::clone(&servidor.mas_nuevo);
             std::thread::spawn(move || {
                 salida::escuchar(
                     std::io::BufReader::new(errores),
-                    &mut |linea| salida::escribir_sin_fallar(&mut std::io::stderr().lock(), linea),
+                    &mut |linea| eco.pasar(linea, || std::io::stderr().lock()),
                     &terminacion.registro,
+                    &mas_nuevo,
                 );
                 if let Some(estado) = estado_si_termino(&hijo) {
                     terminacion.anotar(estado);
@@ -227,7 +314,48 @@ impl ServidorLocal {
                 crate::registro_tecnico::nulo(),
             ))),
             listo_anotado: false,
+            mas_nuevo: Arc::default(),
         }
+    }
+
+    /// Solo para las pruebas: hace como si el motor hubiera dicho al cargar que no reconoce algo
+    /// del modelo.
+    #[cfg(test)]
+    pub(crate) fn anotar_modelo_mas_nuevo(
+        &self,
+        falta: crate::motor::compatibilidad::ModeloMasNuevo,
+    ) {
+        if let Ok(mut guardado) = self.mas_nuevo.lock() {
+            guardado.mas_nuevo = Some(falta);
+        }
+    }
+
+    /// Solo para las pruebas: hace como si el motor hubiera escrito una línea con `causa`.
+    #[cfg(test)]
+    pub(crate) fn anotar_causa(&self, causa: crate::motor::comprobacion::CausaDelFallo) {
+        if let Ok(mut guardado) = self.mas_nuevo.lock() {
+            guardado.causa = Some(causa);
+        }
+    }
+
+    /// Lo que dijo el motor que explica por qué se cerró.
+    fn lo_que_dijo(&self) -> salida::LoQueDijo {
+        self.mas_nuevo
+            .lock()
+            .map(|guardado| guardado.clone())
+            .unwrap_or_else(|envenenado| envenenado.into_inner().clone())
+    }
+
+    /// Lo que el motor dijo no reconocer del modelo al cargarlo, si lo dijo: un modelo más nuevo
+    /// que él.
+    pub fn modelo_mas_nuevo(&self) -> Option<crate::motor::compatibilidad::ModeloMasNuevo> {
+        self.lo_que_dijo().mas_nuevo
+    }
+
+    /// La causa de la lista cerrada que dijo el motor, si dijo una: una opción que no acepta, por
+    /// ejemplo.
+    pub fn causa_de_la_lista(&self) -> Option<crate::motor::comprobacion::CausaDelFallo> {
+        self.lo_que_dijo().causa
     }
 
     /// Anota en el registro técnico cuánto pasó desde que se lanzó hasta que Programator lo vio
@@ -536,6 +664,7 @@ mod pruebas {
             1,
             None,
             Arc::clone(&registro) as Arc<dyn RegistroTecnico>,
+            Eco::Terminal,
         );
 
         let limite = Instant::now() + Duration::from_secs(10);
@@ -554,6 +683,53 @@ mod pruebas {
             .find(|l| l.contains("motor terminado"))
             .unwrap_or_else(|| panic!("{lineas:?}"));
         assert!(terminado.contains("codigo=3"), "{terminado}");
+    }
+
+    /// Con una copia, la salida del motor va a ella y no a la terminal, y se queda con las últimas
+    /// líneas.
+    #[test]
+    fn la_salida_copiada_guarda_las_ultimas_lineas() {
+        let orden = crate::plataforma::ordenes_de_prueba::eco_y_codigo("ultima", 1);
+        let hijo = std::process::Command::new(&orden[0])
+            .args(&orden[1..])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let copia: CopiaDeLaSalida = Arc::default();
+        let registro = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let _servidor = ServidorLocal::envolver_escuchando(
+            hijo,
+            Path::new("m.gguf"),
+            1,
+            None,
+            Arc::clone(&registro) as Arc<dyn RegistroTecnico>,
+            Eco::Copia(Arc::clone(&copia)),
+        );
+
+        let limite = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < limite && copia.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // `cmd` deja el espacio de antes del `&` al final de la línea.
+        let copiadas: Vec<String> = copia
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|linea| linea.trim().to_string())
+            .collect();
+        assert_eq!(copiadas, ["ultima"]);
+
+        let llena = Eco::Copia(Arc::default());
+        for n in 0..=LINEAS_COPIADAS {
+            llena.pasar(&n.to_string(), std::io::sink);
+        }
+        let Eco::Copia(lineas) = llena else {
+            unreachable!()
+        };
+        let lineas = lineas.lock().unwrap();
+        assert_eq!(lineas.len(), LINEAS_COPIADAS);
+        assert_eq!(lineas[0], "1", "la primera se suelta");
     }
 
     /// Un motor que terminó solo y que Programator suelta antes de que el hilo de su salida lo

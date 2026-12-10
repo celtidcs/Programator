@@ -9,16 +9,37 @@
 //! ni, en una salida entera ([`FiltroDelMotor`]), una igual a la anterior salvo por la marca de
 //! tiempo.
 //!
-//! El formato es el de `llama-server` b10993: `common/log.cpp` pone la marca de tiempo y la letra
-//! del nivel; `SRV_*` escribe `srv  <función, 12 columnas>: …` y `SLT_*`,
-//! `slot <función>: id N | task N | …` (`tools/server/server-common.h`). Las filas de la tabla
-//! salen de las líneas de llama-server b10993 recogidas el 04/12/2026 y de las funciones de
-//! `server-context.cpp` que informan del motor sin citar la conversación.
+//! El formato es el mismo en `llama-server` b10993 y b12977: `common/log.cpp` pone la marca de
+//! tiempo y la letra del nivel
+//! (https://github.com/ggml-org/llama.cpp/blob/b12977/common/log.cpp#L92-L140); `SRV_*` escribe
+//! `srv  <función, 12 columnas>: …` y `SLT_*`, `slot <función, 12 columnas>: id N | task N | …`
+//! (https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-common.h#L29-L41). Las
+//! filas de la tabla salen de las líneas de llama-server b10993 recogidas el 04/12/2026, de las
+//! funciones de `server-context.cpp` que informan del motor sin citar la conversación, y de las
+//! que b12977 movió o añadió, revisadas el 07/12/2026.
 
 use super::eventos::{EventoTecnico, Identificador};
 
 /// Los componentes y funciones cuyas líneas pasan. Una función de más de 12 letras sale cortada
 /// a 12, como la escribe llama-server.
+///
+/// Las de b12977 que no estaban en b10993:
+/// - `slot select`: qué ranura atiende cada petición (`server_slot_sched::select`,
+///   https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-slot-sched.cpp#L366,
+///   #L419 y #L437). En b10993 lo decía `slot get_availabl` (`get_available_slot`), que se queda
+///   mientras b10993 siga en `motor/compatibles.toml`: un equipo puede volver a ella con
+///   `--motor-anterior`, y su registro tiene que seguir diciendo qué ranura atiende cada petición.
+/// - `srv stop`: el aviso de una petición cancelada, `cancel task, id_task = N`
+///   (`server_response_reader::stop`,
+///   https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-queue.cpp#L628).
+///   Programator cancela cerrando la conexión: la línea dice que el motor se enteró.
+/// - `srv alloc`: los avisos y el error de la caché de conversaciones cuando una no cabe, cuando
+///   desaloja la más vieja o cuando no puede reservar memoria (`server_prompt_cache::alloc`,
+///   https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-slot-sched.cpp#L105,
+///   #L126, #L141 y #L145). Dicen que falta memoria, sin citar nada.
+///
+/// Las dos que cambiaron de función en b12977, `model loaded` (`srv server_run_i`) y `listening
+/// on …` (`srv server_on_li`), no se añaden: son informativas sin ningún dato y no pasarían.
 pub const PERMITIDAS: &[(&str, &str)] = &[
     ("cmn", "common_param"),
     ("cmn", "init"),
@@ -27,6 +48,9 @@ pub const PERMITIDAS: &[(&str, &str)] = &[
     ("srv", "send_error"),
     ("srv", "update_slots"),
     ("srv", "operator()"),
+    ("srv", "stop"),
+    ("srv", "alloc"),
+    ("slot", "select"),
     ("slot", "get_availabl"),
     ("slot", "launch_slot_"),
     ("slot", "print_timing"),
@@ -472,6 +496,96 @@ mod pruebas {
         .map(|linea| filtro.pasar(linea).is_some())
         .collect();
         assert_eq!(pasan, [true, true]);
+    }
+
+    /// Las tres líneas con que b12977 dice qué ranura atiende cada petición
+    /// (`server_slot_sched::select`,
+    /// https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-slot-sched.cpp#L366,
+    /// #L419 y #L437) pasan con su ranura y su tarea, y la del menos usado, con sus tokens. Las dos
+    /// primeras son las que escribió b12977 (CPU, Linux) el 07/12/2026 con dos ranuras; la tercera
+    /// sigue el formato de #L366, que no salió porque nadie pidió una ranura concreta.
+    /// La misma elección en b10993 salía de `get_available_slot`
+    /// (https://github.com/ggml-org/llama.cpp/blob/b10993/tools/server/server-context.cpp#L1630),
+    /// que sigue en la lista de compilaciones comprobadas, y también pasa.
+    #[test]
+    fn la_eleccion_de_ranura_pasa_con_sus_cifras() {
+        let casos = [
+            (
+                "0.01.012.957 I slot       select: id  0 | task -1 | selected slot by LRU, \
+                 n_tokens = 0, t_last = -1",
+                "select",
+                vec![("id", 0), ("task", -1), ("n_tokens", 0)],
+            ),
+            (
+                "0.01.182.831 I slot       select: id  0 | task -1 | selected slot by LCP \
+                 similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.632",
+                "select",
+                vec![("id", 0), ("task", -1)],
+            ),
+            (
+                "0.07.209.044 I slot       select: id  0 | task -1 | selected slot by id (0)",
+                "select",
+                vec![("id", 0), ("task", -1)],
+            ),
+            (
+                "0.05.093.517 I slot get_availabl: id  1 | task -1 | selected slot by LRU, \
+                 t_last = -1",
+                "get_availabl",
+                vec![("id", 1), ("task", -1)],
+            ),
+        ];
+        for (linea, funcion_esperada, campos_esperados) in casos {
+            let (nivel, componente, funcion, campos) = linea_del_motor(filtrar(linea));
+            assert_eq!(
+                (nivel, componente, funcion),
+                ('I', "slot", funcion_esperada),
+                "{linea}"
+            );
+            assert_eq!(campos, campos_esperados, "{linea}");
+        }
+    }
+
+    /// Los avisos de b12977 de una petición cancelada (`server_response_reader::stop`,
+    /// https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-queue.cpp#L628) y del
+    /// desalojo de la caché de conversaciones (`server_prompt_cache::alloc`,
+    /// https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-slot-sched.cpp#L105,
+    /// #L126 y #L145) pasan aunque no traigan ningún campo. La línea informativa sin datos de otra
+    /// función `stop` (`server_connect::stop`, `stopping llama-connect...`, en
+    /// https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-connect.cpp#L258) no.
+    #[test]
+    fn los_avisos_de_cancelacion_y_de_la_cache_pasan() {
+        for (linea, funcion_esperada) in [
+            (
+                "1.02.003.004 W srv          stop: cancel task, id_task = 7",
+                "stop",
+            ),
+            (
+                "1.02.003.004 W srv         alloc:  - prompt state size 812.000 MiB exceeds \
+                 cache size limit 512.000 MiB, skipping",
+                "alloc",
+            ),
+            (
+                "1.02.003.004 W srv         alloc:  - making room for prompt cache entry, \
+                 removing oldest entry (size = 96.000 MiB)",
+                "alloc",
+            ),
+            (
+                "1.02.003.004 W srv         alloc:  - cache size limit reduced to 1024.000 MiB",
+                "alloc",
+            ),
+        ] {
+            let (nivel, componente, funcion, campos) = linea_del_motor(filtrar(linea));
+            assert_eq!(
+                (nivel, componente, funcion),
+                ('W', "srv", funcion_esperada),
+                "{linea}"
+            );
+            assert_eq!(campos, Vec::new(), "{linea}");
+        }
+        assert_eq!(
+            filtrar("1.02.003.004 I srv          stop: stopping llama-connect..."),
+            None
+        );
     }
 
     #[test]

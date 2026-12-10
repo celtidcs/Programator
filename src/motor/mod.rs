@@ -1,9 +1,13 @@
 //! Capa de inferencia. No sabe qué es un buzón, ni un agente, ni el protocolo: solo conversa.
 //! Esa ignorancia deliberada es lo que permite probar todo lo demás sin encender la GPU.
 
+pub mod aviso_al_autor;
 pub mod binario;
 pub mod cabida;
 pub mod clave;
+pub mod compatibilidad;
+pub mod compilacion;
+pub mod comprobacion;
 pub mod consumo;
 pub mod continuidad;
 pub mod cuenta;
@@ -12,6 +16,7 @@ pub mod doble;
 pub mod encaje;
 pub mod encaje_historico;
 pub mod escucha;
+pub mod ficha;
 pub mod fichero_de_modelo;
 pub mod flujo;
 pub mod gguf;
@@ -19,9 +24,12 @@ pub mod hardware;
 pub mod llama;
 pub mod mensajes;
 pub mod proceso;
+pub mod puesta_al_dia;
 pub mod soltar;
 pub mod tipos_tensor;
 pub mod topes;
+pub mod ventana;
+pub mod version_del_motor;
 
 /// Dirección local en la que se confina la comunicación con el motor de inferencia.
 ///

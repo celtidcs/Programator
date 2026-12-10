@@ -9,7 +9,6 @@ use std::time::Duration;
 use super::arnes_del_banco::ArnesDelBanco;
 use super::datos_de_la_tanda::{carpeta_de_la_tanda, datos_de_la_tanda, Medido};
 use super::recorrido::{pasar_encargos, Recorrido};
-use super::version_del_motor::compilacion_del_motor;
 use super::{Pasado, CARPETA_DE_TRABAJO};
 use crate::banco::comprobacion::local::CARPETA_DE_COMPROBACION;
 use crate::banco::config::ConfigBanco;
@@ -23,6 +22,7 @@ use crate::config::{Config, Muestreo};
 use crate::error::{Error, Resultado};
 use crate::ficheros::{crear_carpeta, huella_sha256};
 use crate::motor::proceso::ServidorLocal;
+use crate::motor::version_del_motor::compilacion_del_motor;
 use crate::motores::preparar::{
     asegurar_motor_con_muestreo, cargar_midiendo, Carga, DesenlaceDeCarga,
 };

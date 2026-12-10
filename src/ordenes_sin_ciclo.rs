@@ -3,6 +3,8 @@
 //! suyo y termina; las del ciclo se devuelven a `main` sin tocar.
 
 mod banco;
+mod listas_del_motor;
+mod motor;
 mod revision;
 
 use crate::{CODIGO_DE_USO_INCORRECTO, VERSION};
@@ -46,6 +48,11 @@ pub(crate) fn atender(orden: Orden) -> Option<Orden> {
             repositorio,
             fichero,
         } => revision::descargar(&repositorio, &fichero),
+        Orden::ComprobarMotor { binario, modelo } => {
+            motor::comprobar(Path::new(&binario), Path::new(&modelo))
+        }
+        Orden::MotorAnterior => motor::volver_al_anterior(),
+        Orden::ListasDelMotor { fuentes } => listas_del_motor::escribir(Path::new(&fuentes)),
         orden @ (Orden::Diagnostico { .. } | Orden::Ejecutar { .. }) => return Some(orden),
     }
     None

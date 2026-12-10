@@ -1,6 +1,6 @@
 # Guía de uso de aviso-version-github para agentes
 
-Referencia de la API para el agente que integra esta biblioteca en un programa en Rust o mantiene esa integración. Describe la versión 0.3.0. **Cómo** se conecta en un programa lo fija `norma-de-integracion.md`, que es obligatoria; el punto de entrada de toda la documentación es `indice.md`. La referencia completa de cada función está en los comentarios de documentación del código (`cargo doc --no-deps --open`).
+Referencia de la API para el agente que integra esta biblioteca en un programa en Rust o mantiene esa integración. Describe la versión 0.3.2. **Cómo** se conecta en un programa lo fija `norma-de-integracion.md`, que es obligatoria; el punto de entrada de toda la documentación es `indice.md`. La referencia completa de cada función está en los comentarios de documentación del código (`cargo doc --no-deps --open`).
 
 ## 1. Qué hace y qué no
 
@@ -90,14 +90,14 @@ Ejemplo de preferencias en JSON:
 
 ## 6. Identificar al programa en la cabecera User-Agent
 
-GitHub pide que la cabecera User-Agent identifique a la aplicación. Por defecto la biblioteca envía `aviso-version-github/0.3.0`. Para presentar también al programa:
+GitHub pide que la cabecera User-Agent identifique a la aplicación. Por defecto la biblioteca envía `aviso-version-github/0.3.2`. Para presentar también al programa:
 
 ```rust
 use aviso_version_github::{ConsultaHttps, ProgramaQueConsulta};
 
 let programa = ProgramaQueConsulta::nuevo("mi-programa", env!("CARGO_PKG_VERSION"))?;
 let consulta = ConsultaHttps::para_programa(&origen, proxy_del_sistema(), &programa);
-// Cabecera: mi-programa/1.2.0 aviso-version-github/0.3.0
+// Cabecera: mi-programa/1.2.0 aviso-version-github/0.3.2
 ```
 
 - Nombre: de 1 a 64 caracteres. El primero es letra o cifra ASCII y el resto letras, cifras, `.`, `-` o `_`. Si no cumple, devuelve `Err(IdentificacionNoValida)`.
@@ -204,6 +204,10 @@ impl ConsultaDeVersion for ConsultaFalsa {
 - Las funciones puras `interpretar_respuesta`, `decidir_aviso` y `VersionSemantica::desde_etiqueta` se pueden probar sin consulta.
 
 ## 11. Pasar de una versión a otra
+
+De la 0.3.1 a la 0.3.2 no hay nada que adaptar: solo cambia el `Cargo.lock` de la biblioteca, que actualiza `serde`, `serde_core` y `serde_derive` de la 1.0.229 (retirada en crates.io) a la 1.0.230, y dos precisiones en `norma-de-integracion.md` (N1.2 y N2.3).
+
+De la 0.3.0 a la 0.3.1 no hay nada que adaptar: solo cambia el `Cargo.lock` de la biblioteca, que fija `serde_json` en la 1.0.157 por los avisos RUSTSEC-2026-0649 y RUSTSEC-2026-0650.
 
 De la 0.2.x a la 0.3.0 no hay nada que adaptar: ninguna firma anterior cambia y la cabecera que se envía es la misma.
 

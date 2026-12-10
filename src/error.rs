@@ -75,6 +75,11 @@ pub enum Error {
     #[error("revisión de modelos: {0}")]
     Revision(String),
 
+    /// Un modelo que el motor instalado no carga no se descarga: nadie dijo que sí, nadie podía
+    /// decirlo o es la revisión autónoma, que lo anota como no evaluado.
+    #[error("revisión de modelos: {0}")]
+    ModeloQueElMotorNoCarga(String),
+
     #[error("cola de encargos pendientes: {0}")]
     Pendientes(String),
 
@@ -83,6 +88,10 @@ pub enum Error {
 
     #[error("registro de entregas: {0}")]
     RegistroDeEntregas(String),
+
+    /// La puesta al día del motor no pudo traer la lista, descargar, adoptar o volver atrás.
+    #[error("puesta al día del motor: {0}")]
+    PuestaAlDiaDelMotor(String),
 }
 
 /// Alias corto para los resultados del proyecto.

@@ -22,6 +22,8 @@ pub enum Estado {
     Comprobada,
     /// No se llegó a tener una tanda: no se descargó, o el motor no lo cargó.
     Fallido,
+    /// No se evaluó: el motor instalado no lo carga, así que ni se descargó.
+    NoEvaluado,
 }
 
 /// Un candidato probado.

@@ -5,9 +5,44 @@
 //! por dos tuberías que leen dos hilos: si nadie las leyera, el motor se quedaría parado al
 //! llenarse una.
 
+use crate::motor::compatibilidad::{self, ModeloMasNuevo};
+use crate::motor::comprobacion::{self, CausaDelFallo};
 use crate::registro_tecnico::filtro_del_motor::FiltroDelMotor;
 use crate::registro_tecnico::{EventoTecnico, RegistroTecnico};
 use std::io::{BufRead, Write};
+use std::sync::Mutex;
+
+/// Lo que el motor dijo que explica por qué se cerró, de cada cosa lo primero que dijo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoQueDijo {
+    /// Lo que no reconoció del modelo al cargarlo: un modelo más nuevo que él.
+    pub mas_nuevo: Option<ModeloMasNuevo>,
+    /// La causa de la lista cerrada que dijo una de sus líneas, como una opción que no acepta.
+    pub causa: Option<CausaDelFallo>,
+}
+
+/// [`LoQueDijo`], compartido por los hilos que leen su salida y quien pregunta por qué terminó.
+pub type LoQueDijoCompartido = std::sync::Arc<Mutex<LoQueDijo>>;
+
+/// Guarda en `destino` lo que `linea` diga del modelo o de la causa; de cada cosa se queda con la
+/// primera, que es la causa.
+fn anotar_lo_que_dice(destino: &Mutex<LoQueDijo>, linea: &str) {
+    let falta = compatibilidad::en_la_linea(linea);
+    let causa = comprobacion::causa_de_la_linea(linea);
+    if falta.is_none() && causa.is_none() {
+        return;
+    }
+    // Un hilo que entró en pánico con el dato tomado no puede dejar de leer el motor.
+    let mut guardado = destino
+        .lock()
+        .unwrap_or_else(|envenenado| envenenado.into_inner());
+    if guardado.mas_nuevo.is_none() {
+        guardado.mas_nuevo = falta;
+    }
+    if guardado.causa.is_none() {
+        guardado.causa = causa;
+    }
+}
 
 /// Escribe `linea` en `destino` y deja pasar el error. `println!` y `eprintln!` hacen pánico si
 /// la salida de Programator está cerrada (una consola que ya no existe, una tubería que nadie
@@ -17,12 +52,14 @@ pub(super) fn escribir_sin_fallar(destino: &mut impl Write, linea: &str) {
     let _ = writeln!(destino, "{linea}");
 }
 
-/// Lee `lector` hasta que se cierra: pasa cada línea a `eco` y al registro lo que deja el filtro.
-/// Al terminar anota cuántas líneas no pasaron y las devuelve.
+/// Lee `lector` hasta que se cierra: pasa cada línea a `eco` y al registro lo que deja el filtro,
+/// y guarda en `dicho` lo que el motor diga no reconocer del modelo o la causa de la lista que
+/// diga. Al terminar anota cuántas líneas no pasaron y las devuelve.
 pub(super) fn escuchar(
     mut lector: impl BufRead,
     eco: &mut dyn FnMut(&str),
     registro: &dyn RegistroTecnico,
+    dicho: &Mutex<LoQueDijo>,
 ) -> u64 {
     let mut omitidas = 0;
     let mut filtro = FiltroDelMotor::default();
@@ -36,6 +73,7 @@ pub(super) fn escuchar(
         let linea = String::from_utf8_lossy(&bytes);
         let linea = linea.trim_end_matches(['\r', '\n']);
         eco(linea);
+        anotar_lo_que_dice(dicho, linea);
         match filtro.pasar(linea) {
             Some(evento) => registro.anotar(evento),
             None => omitidas += 1,
@@ -70,6 +108,7 @@ mod pruebas {
             std::io::Cursor::new(entrada.into_bytes()),
             &mut |linea| vistas.push(linea.to_string()),
             &registro,
+            &Mutex::default(),
         );
 
         assert_eq!(vistas.len(), 1_000);
@@ -101,6 +140,7 @@ mod pruebas {
             std::io::Cursor::new(entrada.into_bytes()),
             &mut |_| vistas += 1,
             &registro,
+            &Mutex::default(),
         );
 
         assert_eq!((vistas, omitidas), (4, 2));
@@ -131,6 +171,7 @@ mod pruebas {
             std::io::Cursor::new(b"uno\ndos\ntres\n".to_vec()),
             &mut |linea| escribir_sin_fallar(&mut cerrada, linea),
             &registro,
+            &Mutex::default(),
         );
 
         assert_eq!(omitidas, 3);
@@ -147,8 +188,75 @@ mod pruebas {
             std::io::Cursor::new(b"a\xff\nb\n".to_vec()),
             &mut |linea| vistas.push(linea.to_string()),
             &registro,
+            &Mutex::default(),
         );
         assert_eq!(vistas.len(), 2);
         assert_eq!(vistas[1], "b");
+    }
+
+    /// La línea con que el motor dice que no conoce el pre-tokenizador deja su nombre, y no se
+    /// pierde con lo que escribe después.
+    #[test]
+    fn la_linea_del_modelo_mas_nuevo_se_guarda() {
+        let registro = RegistroDeMentira::default();
+        let dicho = Mutex::<LoQueDijo>::default();
+        escuchar(
+            std::io::Cursor::new(
+                b"0.00.100.000 I srv  load_model: loading model\n\
+                  0.00.544.106 E llama_model_load: error loading model: error loading model \
+                  vocabulary: unknown pre-tokenizer type: 'qwen4'\n\
+                  0.00.544.200 E llama_model_load: error loading model: unknown model \
+                  architecture: 'otra'\n\
+                  0.00.600.000 E srv  load_model: failed to load model\n"
+                    .to_vec(),
+            ),
+            &mut |_| {},
+            &registro,
+            &dicho,
+        );
+        let dicho = dicho.lock().unwrap().clone();
+        assert_eq!(
+            dicho.mas_nuevo,
+            Some(ModeloMasNuevo {
+                que: compatibilidad::Desconocido::PreTokenizador,
+                nombre: "qwen4".into()
+            })
+        );
+        assert_eq!(dicho.causa, Some(CausaDelFallo::PreTokenizadorDesconocido));
+    }
+
+    /// Una opción que el motor no acepta queda como la causa de que se cerrara.
+    #[test]
+    fn la_opcion_rechazada_queda_como_causa() {
+        let registro = RegistroDeMentira::default();
+        let dicho = Mutex::<LoQueDijo>::default();
+        escuchar(
+            std::io::Cursor::new(
+                b"error: invalid argument: --n-cpu-ffn\nusage: llama-server ...\n".to_vec(),
+            ),
+            &mut |_| {},
+            &registro,
+            &dicho,
+        );
+        assert_eq!(
+            *dicho.lock().unwrap(),
+            LoQueDijo {
+                mas_nuevo: None,
+                causa: Some(CausaDelFallo::OpcionRechazada)
+            }
+        );
+    }
+
+    #[test]
+    fn sin_esa_linea_no_se_guarda_nada() {
+        let registro = RegistroDeMentira::default();
+        let dicho = Mutex::<LoQueDijo>::default();
+        escuchar(
+            std::io::Cursor::new(b"uno\nE srv  load_model: failed to load model\n".to_vec()),
+            &mut |_| {},
+            &registro,
+            &dicho,
+        );
+        assert_eq!(*dicho.lock().unwrap(), LoQueDijo::default());
     }
 }

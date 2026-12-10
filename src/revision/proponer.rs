@@ -7,6 +7,7 @@ use crate::calendario::FechaHora;
 
 use super::mensajes;
 use super::mes;
+use super::motor_del_equipo::MotorDelEquipo;
 use super::propuesta::{proponer, Entrada, Propuesta};
 use super::redaccion::{self, NOMBRE_DE_LAS_RETIRADAS, NOMBRE_DE_LA_PROPUESTA};
 use super::uso_real;
@@ -29,6 +30,8 @@ pub struct Entorno<'a> {
     pub ahora: FechaHora,
     /// El registro de entregas del proyecto donde trabaja Programator, si se conoce la carpeta.
     pub entregas: Option<PathBuf>,
+    /// El motor instalado: lo que no carga no se propone.
+    pub motor: MotorDelEquipo,
 }
 
 /// Lo que dejó la propuesta.
@@ -50,11 +53,17 @@ pub fn proponer_y_escribir(entorno: &Entorno) -> Resultado<PropuestaHecha> {
         .as_deref()
         .ok_or_else(|| Error::Revision(mensajes::sin_tarjeta_para_proponer()))?;
     let en_modelos = ficheros_con_tamano(&entorno.carpeta_de_modelos)?;
+    let lo_carga = |nombre: &str| {
+        entorno
+            .motor
+            .carga_el_modelo(&entorno.carpeta_de_modelos, &en_modelos, nombre)
+    };
     let propuesta = proponer(&Entrada {
         registro: entorno.registro,
         tarjeta,
         en_modelos: &en_modelos,
         modelo_en_uso: entorno.modelo_en_uso.as_deref(),
+        lo_carga: &lo_carga,
     });
     let fecha = entorno.ahora.strftime(FORMATO_DEL_DIA).to_string();
     let mut texto = redaccion::componer(&propuesta, &entorno.ruta_del_registro, &fecha);
@@ -119,6 +128,7 @@ mod pruebas {
             modelo_en_uso: None,
             ahora: a_las(hora),
             entregas: None,
+            motor: MotorDelEquipo::del_binario(None),
         }
     }
 
@@ -201,6 +211,7 @@ mod pruebas_del_uso_real {
             modelo_en_uso: None,
             ahora: crate::calendario::dia(2026, 11, 25).at(9, 0, 0, 0),
             entregas: Some(entregas),
+            motor: MotorDelEquipo::del_binario(None),
         };
 
         let hecha = proponer_y_escribir(&entorno).unwrap();

@@ -24,6 +24,9 @@ pub trait Fuente {
     /// El contenido desde el byte `desde`. Si la fuente no sabe empezar por ahí, da el contenido
     /// entero y lo dice con `reanuda = false`.
     fn abrir(&self, desde: u64) -> Resultado<Apertura>;
+    /// Los primeros `bytes` bytes del contenido, como mucho, para mirar su cabecera antes de
+    /// bajarlo entero.
+    fn principio(&self, bytes: u64) -> Resultado<Box<dyn Read>>;
 }
 
 pub struct Apertura {
@@ -240,6 +243,22 @@ impl Fuente for FuenteHttp {
             lector: Box::new(respuesta.into_body().into_reader()),
         })
     }
+
+    /// Pide los primeros `bytes` con `Range: bytes=0-<bytes-1>`. Hugging Face contesta a
+    /// `resolve/main` con un 302 hacia su CDN, y `ureq` lleva la cabecera `Range` también tras la
+    /// redirección (solo quita `Authorization`, `Cookie` y `Content-Length`). Si un servidor no
+    /// entiende `Range` y manda el fichero entero, se lee igual solo hasta `bytes`.
+    fn principio(&self, bytes: u64) -> Resultado<Box<dyn Read>> {
+        let ultimo = bytes.saturating_sub(1);
+        let respuesta = self
+            .agente
+            .get(&self.url)
+            .header("User-Agent", AGENTE)
+            .header("Range", &format!("bytes=0-{ultimo}"))
+            .call()
+            .map_err(|causa| Error::Revision(mensajes::descarga_sin_empezar(&self.url, &causa)))?;
+        Ok(Box::new(respuesta.into_body().into_reader().take(bytes)))
+    }
 }
 
 /// La dirección de un fichero de un repositorio.
@@ -327,6 +346,10 @@ mod pruebas {
                     falla_en: self.falla_en,
                 }),
             })
+        }
+
+        fn principio(&self, bytes: u64) -> Resultado<Box<dyn Read>> {
+            Ok(Box::new(CONTENIDO.take(bytes)))
         }
     }
 
@@ -622,6 +645,79 @@ mod pruebas {
         assert!(apertura.reanuda);
         assert_eq!(leer_todo(apertura), &CONTENIDO[10..]);
         assert_eq!(hilo.join().unwrap().as_deref(), Some("10-"));
+    }
+
+    /// Contesta una petición como el CDN de Hugging Face a una lectura parcial: con `Range`, un
+    /// 206 con `Content-Range` y solo los bytes pedidos; sin él, un 200 con todo. Devuelve la URL
+    /// y lo que le llegó en la cabecera `Range`.
+    fn servidor_parcial(contenido: Vec<u8>) -> (String, std::thread::JoinHandle<Option<String>>) {
+        let escucha = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/xet-bridge/m.gguf", escucha.local_addr().unwrap());
+        let hilo = std::thread::spawn(move || {
+            let (mut conexion, _) = escucha.accept().unwrap();
+            let mut lector = BufReader::new(conexion.try_clone().unwrap());
+            let mut rango = None;
+            loop {
+                let mut linea = String::new();
+                lector.read_line(&mut linea).unwrap();
+                if linea.trim().is_empty() {
+                    break;
+                }
+                if let Some(valor) = linea.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                    rango = Some(valor.trim().to_string());
+                }
+            }
+            let total = contenido.len();
+            let hasta = rango
+                .as_deref()
+                .and_then(|r| r.strip_prefix("0-"))
+                .and_then(|ultimo| ultimo.parse::<usize>().ok())
+                .map_or(total, |ultimo| (ultimo + 1).min(total));
+            let cabeceras = if rango.is_some() {
+                format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{total}\r\n",
+                    hasta - 1
+                )
+            } else {
+                "HTTP/1.1 200 OK\r\n".to_string()
+            };
+            write!(
+                conexion,
+                "{cabeceras}Content-Length: {hasta}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            conexion.write_all(&contenido[..hasta]).unwrap();
+            rango
+        });
+        (url, hilo)
+    }
+
+    /// Lo que se ha visto en Hugging Face con un `.gguf`: un 302 hacia otra dirección y, allí, un
+    /// 206 con `Content-Range`. El cliente lleva `Range` tras la redirección y solo llegan los
+    /// bytes pedidos.
+    #[test]
+    fn por_http_el_principio_se_pide_con_range_tambien_tras_la_redireccion() {
+        let contenido: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        let (destino, hilo) = servidor_parcial(contenido.clone());
+        let mut lector = http(redirigir_a(destino)).principio(1024).unwrap();
+        let mut leido = vec![];
+        lector.read_to_end(&mut leido).unwrap();
+        assert_eq!(hilo.join().unwrap().as_deref(), Some("0-1023"));
+        assert_eq!(leido, &contenido[..1024]);
+    }
+
+    /// Un servidor que no entiende `Range` manda todo, y se lee solo lo pedido.
+    #[test]
+    fn por_http_sin_range_el_principio_se_queda_en_lo_pedido() {
+        let (url, hilo) = servidor(false);
+        let mut leido = vec![];
+        http(url)
+            .principio(5)
+            .unwrap()
+            .read_to_end(&mut leido)
+            .unwrap();
+        assert_eq!(leido, &CONTENIDO[..5]);
+        assert_eq!(hilo.join().unwrap().as_deref(), Some("0-4"));
     }
 
     /// Contesta las cabeceras y unos pocos bytes y se calla sin cerrar, hasta que la prueba suelte

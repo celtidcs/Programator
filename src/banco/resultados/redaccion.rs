@@ -174,8 +174,11 @@ fn cabecera_del_informe(resultados: &ResultadosDeTanda) -> String {
 }
 
 /// La línea del margen de VRAM medido en esta máquina, o nada si falta lo ocupado o lo calculado.
-/// Solo recomienda: el TOML no se toca.
+/// Solo recomienda: el TOML no se toca. Si la carga llenó la tarjeta, lo dice y no da margen.
 fn linea_del_margen(datos: &DatosDeTanda) -> String {
+    if datos.medida_saturada() {
+        return linea_de_la_medida_saturada(datos);
+    }
     let (Some(margen), Some(ocupada), Some(calculada)) = (
         margen_medido(datos.vram_ocupada_mib, datos.vram_calculada_mib),
         datos.vram_ocupada_mib,
@@ -188,6 +191,19 @@ fn linea_del_margen(datos: &DatosDeTanda) -> String {
          {calculada}). Para cubrirlo, margen_vram_mib = {} en programator.toml; Programator no lo \
          cambia solo.\n",
         margen.medido_mib, margen.recomendado_mib
+    )
+}
+
+/// La línea de una carga que llenó la tarjeta: lo ocupado no mide lo que pide, así que no hay
+/// margen que dar.
+fn linea_de_la_medida_saturada(datos: &DatosDeTanda) -> String {
+    let (Some(ocupada), Some(libre)) = (datos.vram_ocupada_mib, datos.vram_libre_antes_mib) else {
+        return String::new();
+    };
+    format!(
+        "- Margen de VRAM en esta máquina: sin medir. La carga llenó la tarjeta (ocupó {ocupada} \
+         MiB de {libre} libres) y el sistema pudo pasar parte a la memoria del equipo, así que no \
+         se recomienda margen ni se guarda la medida.\n"
     )
 }
 
@@ -358,6 +374,23 @@ mod pruebas {
             !componer_informe(&resultados).contains("Margen de VRAM"),
             "sin lo calculado no hay margen que dar"
         );
+    }
+
+    #[test]
+    fn el_informe_de_una_carga_que_lleno_la_tarjeta_no_recomienda_margen() {
+        let mut resultados = tanda_de_ejemplo();
+        resultados.tanda.vram_ocupada_mib = Some(13_393);
+        resultados.tanda.vram_calculada_mib = Some(17_612);
+        resultados.tanda.vram_libre_antes_mib = Some(13_824);
+        let informe = componer_informe(&resultados);
+        assert!(
+            informe.contains(
+                "- Margen de VRAM en esta máquina: sin medir. La carga llenó la tarjeta (ocupó \
+                 13393 MiB de 13824 libres)"
+            ),
+            "{informe}"
+        );
+        assert!(!informe.contains("margen_vram_mib ="), "{informe}");
     }
 
     #[test]

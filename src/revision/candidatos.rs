@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::catalogo::{DetalleDeRepositorio, FicheroDelRepositorio};
 use super::config::ConfigRevision;
+use super::motor_del_equipo::MotorDelEquipo;
 use super::propuesta::tiene_fichero;
 use super::tabla::lista::ModeloGuardado;
 use super::{BYTES_POR_MIB, FORMATO_DEL_DIA, LARGO_DE_LA_FECHA};
@@ -83,6 +84,8 @@ pub struct Criterios<'a> {
     /// Los nombres de los ficheros que hay en `modelos/` y no están en el registro.
     pub ficheros_en_modelos: &'a BTreeSet<String>,
     pub hoy: Dia,
+    /// El motor instalado: un modelo cuya arquitectura no carga no se propone probar.
+    pub motor: &'a MotorDelEquipo,
 }
 
 impl Criterios<'_> {
@@ -166,6 +169,9 @@ pub enum MotivoDeDescarte {
     Partido { partes: usize },
     /// El repositorio no tiene ningún fichero de las cuantizaciones que interesan.
     SinCuantizacion,
+    /// El motor instalado no carga su arquitectura, según la da Hugging Face: no se evalúa, ni se
+    /// descarga. Lleva el aviso que dice qué falta y qué compilación lo reconoce.
+    ElMotorNoLoCarga { aviso: String },
 }
 
 /// Un descarte, con lo que se sabe del fichero para que se vea qué se dejó fuera.
@@ -208,7 +214,8 @@ pub fn clasificar(detalles: &[DetalleDeRepositorio], criterios: &Criterios) -> C
                 elegir(&detalle.ficheros, cuantizacion).map(|e| (cuantizacion.as_str(), e))
             })
             .collect();
-        clasificar_repositorio(detalle, elecciones, criterios, &mut clasificacion);
+        // El detalle de un repositorio no trae su arquitectura: el motor no se mira aquí.
+        clasificar_repositorio(detalle, None, elecciones, criterios, &mut clasificacion);
     }
     clasificacion
 }
@@ -235,7 +242,13 @@ pub fn clasificar_la_tabla(modelos: &[ModeloGuardado], criterios: &Criterios) ->
                 (guardado.cuantizacion.as_str(), eleccion)
             })
             .collect();
-        clasificar_repositorio(&detalle, elecciones, criterios, &mut clasificacion);
+        clasificar_repositorio(
+            &detalle,
+            modelo.arquitectura.as_deref(),
+            elecciones,
+            criterios,
+            &mut clasificacion,
+        );
     }
     clasificacion
 }
@@ -260,8 +273,11 @@ pub fn detalle_de(modelo: &ModeloGuardado) -> DetalleDeRepositorio {
     }
 }
 
+/// Clasifica los ficheros elegidos de un repositorio. `arquitectura`: la que da Hugging Face, si
+/// se sabe.
 fn clasificar_repositorio(
     detalle: &DetalleDeRepositorio,
+    arquitectura: Option<&str>,
     elecciones: Vec<(&str, Eleccion)>,
     criterios: &Criterios,
     clasificacion: &mut Clasificacion,
@@ -280,6 +296,7 @@ fn clasificar_repositorio(
         criterios.config.modificados_en_los_ultimos_dias,
         criterios.hoy,
     );
+    let no_lo_carga = criterios.motor.lo_que_no_carga(arquitectura, None);
     for (cuantizacion, eleccion) in elecciones {
         let fichero = match eleccion {
             Eleccion::Entero(fichero) => fichero,
@@ -306,6 +323,13 @@ fn clasificar_repositorio(
                 .push(descarte(detalle, fichero, fichero.tamano, motivo));
         } else if esta_registrado(fichero, &criterios.huellas.sin_fichero) {
             let motivo = MotivoDeDescarte::RegistradoSinFichero;
+            clasificacion
+                .descartados
+                .push(descarte(detalle, fichero, fichero.tamano, motivo));
+        } else if let Some(no_lo_carga) = &no_lo_carga {
+            let motivo = MotivoDeDescarte::ElMotorNoLoCarga {
+                aviso: no_lo_carga.aviso.clone(),
+            };
             clasificacion
                 .descartados
                 .push(descarte(detalle, fichero, fichero.tamano, motivo));
@@ -554,8 +578,60 @@ mod pruebas {
                 huellas,
                 ficheros_en_modelos: &modelos,
                 hoy: hoy(),
+                motor: &MotorDelEquipo::del_binario(None),
             },
         )
+    }
+
+    /// De la tabla, lo que el motor instalado no carga por su arquitectura se descarta con el
+    /// aviso que lo explica, y no se propone probar; lo que carga, sí.
+    #[test]
+    fn de_la_tabla_lo_que_el_motor_no_carga_no_es_candidato() {
+        use crate::revision::motor_del_equipo::pruebas_apoyo::motor_b1;
+        use crate::revision::tabla::lista::pruebas::{fichero, modelo};
+        let config = ConfigRevision::default();
+        let huellas = HuellasDelRegistro::default();
+        let modelos = BTreeSet::new();
+        let motor = motor_b1();
+        let con = |repositorio: &str, arquitectura: &str| {
+            let mut guardado = modelo(
+                repositorio,
+                vec![fichero("m-Q4_K_M.gguf", Some(repositorio), Some(GIB))],
+            );
+            guardado.arquitectura = Some(arquitectura.into());
+            guardado
+        };
+        let clasificacion = clasificar_la_tabla(
+            &[con("a/nuevo", "qwen5"), con("b/viejo", "llama")],
+            &Criterios {
+                config: &config,
+                vram_mib: 16 * 1024,
+                margen_vram_mib: 2048,
+                vram_maxima_mib: None,
+                ram_mib: None,
+                huellas: &huellas,
+                ficheros_en_modelos: &modelos,
+                hoy: hoy(),
+                motor: &motor,
+            },
+        );
+        let candidatos: Vec<&str> = clasificacion
+            .candidatos
+            .iter()
+            .map(|c| c.repositorio.as_str())
+            .collect();
+        assert_eq!(candidatos, ["b/viejo"]);
+        let [descartado] = clasificacion.descartados.as_slice() else {
+            panic!("{:?}", clasificacion.descartados);
+        };
+        assert_eq!(descartado.repositorio, "a/nuevo");
+        let MotivoDeDescarte::ElMotorNoLoCarga { aviso } = &descartado.motivo else {
+            panic!("{descartado:?}");
+        };
+        assert!(
+            aviso.contains("«qwen5»") && aviso.contains("(b1)"),
+            "{aviso}"
+        );
     }
 
     #[test]
@@ -563,6 +639,7 @@ mod pruebas {
         let config = ConfigRevision::default();
         let huellas = HuellasDelRegistro::default();
         let modelos = BTreeSet::new();
+        let sin_motor = MotorDelEquipo::del_binario(None);
         let criterios = |vram_maxima_mib, ram_mib| Criterios {
             config: &config,
             vram_mib: 16 * 1024,
@@ -572,6 +649,7 @@ mod pruebas {
             huellas: &huellas,
             ficheros_en_modelos: &modelos,
             hoy: hoy(),
+            motor: &sin_motor,
         };
         let reserva = config.reserva_mib;
         assert_eq!(criterios(None, None).cabe_mib(), 16 * 1024 - 2048 - reserva);

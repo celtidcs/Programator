@@ -11,7 +11,7 @@ Si un programa necesita apartarse de una regla, la desviación se anota en su ap
 ## N1. La copia de la biblioteca
 
 1. Va en `bibliotecas/aviso-version-github/`, en la raíz del programa. Ninguna otra ruta.
-2. Es una copia íntegra de una versión etiquetada de este repositorio (`vX.Y.Z`): `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/`, `examples/`, `tests/` y `documentacion/`. Sin `target/`. La carpeta `tests/` existe desde la 0.2.4: sin ella, la prueba de rastros internos de la documentación no se ejecuta en el programa.
+2. Es una copia íntegra de una versión etiquetada de este repositorio (`vX.Y.Z`): `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/`, `examples/`, `tests/` y `documentacion/`. Sin `target/`. La carpeta `tests/` existe desde la 0.2.4: sin ella, la prueba de rastros internos de la documentación no se ejecuta en el programa. En Windows con `core.autocrlf=true`, `git archive` o copiar del árbol de trabajo puede convertir LF en CRLF y romper la igualdad byte a byte: copia siempre los bytes exactos de los blobs de la etiqueta (`git -c core.autocrlf=false archive` o `git cat-file blob`).
 3. No se edita dentro del programa. Un fallo o una necesidad se anota en el registro común; el cambio se hace en este repositorio, se etiqueta y se vuelve a copiar.
 4. Para saber qué versión lleva un programa, mira el `version` de `bibliotecas/aviso-version-github/Cargo.toml`.
 
@@ -25,7 +25,7 @@ aviso-version-github = { path = "bibliotecas/aviso-version-github" }
 
    (en un workspace, la ruta relativa desde ese crate, como `../../bibliotecas/aviso-version-github`).
 2. Si el programa es un workspace, la copia es miembro del workspace. Así sus pruebas corren con las del programa.
-3. Si no lo es, las puertas del programa añaden `cargo test --manifest-path bibliotecas/aviso-version-github/Cargo.toml`.
+3. Si no lo es, las puertas del programa añaden `cargo test --manifest-path bibliotecas/aviso-version-github/Cargo.toml --target-dir target/aviso-version-github` (con `--target-dir`, para no dejar `target/` dentro de la copia).
 4. No se añade `ureq` aparte para hablar con GitHub. Si hace falta un proxy fijo, se usa el reexportado `aviso_version_github::ureq`.
 
 ## N3. Un solo módulo conecta la biblioteca

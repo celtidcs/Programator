@@ -4,8 +4,8 @@
 
 use super::mensajes;
 use super::{
-    error_gguf, LIMITE_BYTES_METADATOS, LIMITE_ELEMENTOS_LISTA, LIMITE_LONGITUD_CADENA,
-    LIMITE_PROFUNDIDAD_LISTA,
+    error_gguf, LIMITE_BYTES_METADATOS, LIMITE_ELEMENTOS_CONSERVADOS, LIMITE_ELEMENTOS_LISTA,
+    LIMITE_LONGITUD_CADENA, LIMITE_PROFUNDIDAD_LISTA,
 };
 use crate::error::Resultado;
 use std::io::Read;
@@ -51,12 +51,20 @@ impl TipoValor {
     }
 }
 
-/// Lo que resulta de consumir un valor de la cabecera, reducido a lo que interesa: cadena o
-/// entero no negativo se pueden usar; flotante, booleano, entero negativo o array quedan
-/// descartados, pero ya se han consumido del flujo los bytes exactos que les correspondían.
+/// Lo que resulta de consumir un valor de la cabecera, reducido a lo que interesa: cadena, entero
+/// no negativo, booleano o lista se pueden usar; flotante o entero negativo quedan descartados,
+/// pero ya se han consumido del flujo los bytes exactos que les correspondían.
 pub(super) enum ValorLeido {
     Cadena(String),
     Numero(u64),
+    Logico(bool),
+    /// Una lista: siempre su longitud, y sus elementos solo si son enteros no negativos o
+    /// booleanos (como 0 y 1) y no pasan de [`LIMITE_ELEMENTOS_CONSERVADOS`]. Así se guardan las
+    /// listas con un valor por capa, y no los cientos de miles de tokens del vocabulario.
+    Lista {
+        longitud: u64,
+        numeros: Option<Vec<u64>>,
+    },
     Otro,
 }
 
@@ -185,22 +193,16 @@ impl<R: Read> LectorAcotado<R> {
                 self.leer_f64(ruta)?;
                 ValorLeido::Otro
             }
-            TipoValor::Logico => {
-                self.leer_u8(ruta)?;
-                ValorLeido::Otro
-            }
+            TipoValor::Logico => ValorLeido::Logico(self.leer_u8(ruta)? != 0),
             TipoValor::Cadena => ValorLeido::Cadena(self.leer_cadena(ruta)?),
-            TipoValor::Lista => {
-                self.consumir_lista(profundidad, ruta)?;
-                ValorLeido::Otro
-            }
+            TipoValor::Lista => self.consumir_lista(profundidad, ruta)?,
         })
     }
 
-    /// Lee un array completo (tipo de elemento + longitud + elementos) y descarta su contenido:
-    /// a este lector no le interesa el valor de ningún array, solo saber saltárselo sin perder la
+    /// Lee un array completo (tipo de elemento + longitud + elementos). Devuelve su longitud y,
+    /// si es corto y de números o booleanos, sus elementos; el resto se descarta sin perder la
     /// posición de lo que viene después.
-    fn consumir_lista(&mut self, profundidad: u32, ruta: &Path) -> Resultado<()> {
+    fn consumir_lista(&mut self, profundidad: u32, ruta: &Path) -> Resultado<ValorLeido> {
         if profundidad >= LIMITE_PROFUNDIDAD_LISTA {
             return Err(error_gguf(
                 ruta,
@@ -221,10 +223,22 @@ impl<R: Read> LectorAcotado<R> {
                 mensajes::lista_demasiado_larga(longitud, LIMITE_ELEMENTOS_LISTA),
             ));
         }
+        let mut numeros = (longitud <= LIMITE_ELEMENTOS_CONSERVADOS).then(Vec::new);
         for _ in 0..longitud {
-            self.consumir_valor(tipo_elemento, profundidad + 1, ruta)?;
+            let elemento = self.consumir_valor(tipo_elemento, profundidad + 1, ruta)?;
+            numeros = match (numeros, elemento) {
+                (Some(mut lista), ValorLeido::Numero(n)) => {
+                    lista.push(n);
+                    Some(lista)
+                }
+                (Some(mut lista), ValorLeido::Logico(cierto)) => {
+                    lista.push(u64::from(cierto));
+                    Some(lista)
+                }
+                _ => None,
+            };
         }
-        Ok(())
+        Ok(ValorLeido::Lista { longitud, numeros })
     }
 
     /// Bytes consumidos hasta ahora, que es la posición absoluta dentro del fichero porque este

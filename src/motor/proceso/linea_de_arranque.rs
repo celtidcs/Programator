@@ -5,13 +5,18 @@ use crate::motor::encaje::EnCpu;
 use std::path::Path;
 
 /// El nombre del tipo de búfer de la memoria del equipo en `--override-tensor`:
-/// `ggml_backend_cpu_buffer_type_get_name` en `ggml/src/ggml-backend.cpp:2439` de b10993.
+/// `ggml_backend_cpu_buffer_type_get_name` en `ggml/src/ggml-backend.cpp:2998-2999` de b12977.
 const BUFER_DE_CPU: &str = "CPU";
 
-/// El valor especial de `--cors-origins` que solo responde a `localhost`, `127.0.0.1` y `::1`
-/// (`origin_is_localhost` en
-/// https://raw.githubusercontent.com/ggml-org/llama.cpp/b10993/tools/server/server-http.cpp). Sin
-/// él, `llama-server` da la cabecera a cualquier origen.
+/// El valor especial de `--cors-origins` con que `llama-server` b12977 solo admite peticiones del
+/// mismo origen: no da la cabecera de CORS a nadie y rechaza con 403 la que trae el `Origin` de
+/// otro sitio, aunque sea otro puerto de este equipo, y la que llega a la interfaz de bucle local
+/// con un `Host` que no es de bucle local, la de una página que se hace pasar por él
+/// (`request_host_is_allowed` y `request_origin_is_allowed`,
+/// https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-http.cpp#L109-L168; la
+/// cabecera, #L440-L456, y el 403, #L465-L480). Sin él vale `*` (`common/common.h:679`), y
+/// `llama-server` da la cabecera a cualquier origen. Programator llama a `127.0.0.1` sin `Origin`,
+/// como un cliente que no es un navegador, y pasa (#L116 y #L162-L167).
 const ORIGENES_PERMITIDOS: &str = "localhost";
 
 /// Compone la línea de arranque completa. Función pura: se prueba sin lanzar nada.
@@ -34,7 +39,7 @@ pub fn linea_de_arranque(
         // podría ponerlo a "0.0.0.0" y dejar el modelo escuchando a toda la red local.
         "--host".into(),
         crate::motor::ANFITRION_LOCAL.into(),
-        // Fijo por lo mismo: la cabecera de CORS solo se da a páginas servidas desde este equipo.
+        // Fijo por lo mismo: solo se admiten peticiones del mismo origen (`ORIGENES_PERMITIDOS`).
         // La protección de verdad es la clave (`motor::clave`); esto evita además que una página
         // ajena pueda leer siquiera las respuestas de rechazo.
         "--cors-origins".into(),
@@ -52,7 +57,7 @@ pub fn linea_de_arranque(
         "--parallel".into(),
         config.paralelo.to_string(),
         // Lleva valor a propósito. En las builds modernas de llama.cpp —la empaquetada es la
-        // b10993— «--flash-attn» dejó de ser una bandera suelta y exige «on», «off» o «auto»: sin
+        // b12977— «--flash-attn» dejó de ser una bandera suelta y exige «on», «off» o «auto»: sin
         // valor se traga el argumento siguiente y el servidor muere antes de cargar el modelo.
         "--flash-attn".into(),
         config.atencion_rapida.palabra().into(),
@@ -70,8 +75,8 @@ pub fn linea_de_arranque(
 }
 
 /// Las opciones del reparto de memoria. Con los valores por defecto no hay ninguna, y la línea es
-/// la de la 1.1.0. Los nombres son los de `common/arg.cpp` de b10993: `--no-kv-offload` (2412),
-/// `--load-mode` (2687), `--override-tensor` (2750), `--n-cpu-moe` (2763) y `--n-cpu-ffn` (2773).
+/// la de la 1.1.0. Los nombres son los de `common/arg.cpp` de b12977: `--no-kv-offload` (2411),
+/// `--load-mode` (2678), `--override-tensor` (2741), `--n-cpu-moe` (2754) y `--n-cpu-ffn` (2785).
 ///
 /// Las capas de `--n-cpu-moe` y `--n-cpu-ffn` llegan en `en_cpu`, como `capas_gpu`: con `"auto"`
 /// las calcula el encaje, que es quien sabe pesar el modelo.
@@ -114,7 +119,8 @@ mod pruebas {
 
     /// Con la verbosidad por defecto de llama-server (3) ninguna línea lleva la conversación;
     /// la subirían `-lv`/`--verbosity`/`--verbose`, y `--log-prompts-dir` escribiría cada petición
-    /// en ficheros (b10993). El registro técnico solo puede no llevar la conversación si el motor
+    /// en ficheros (b10993; siguen en b12977, `common/arg.cpp:3978`, `:4007` y `:4022`). El
+    /// registro técnico solo puede no llevar la conversación si el motor
     /// no la escribe.
     #[test]
     fn la_linea_no_pide_al_motor_que_escriba_la_conversacion() {
@@ -280,8 +286,8 @@ mod pruebas {
     fn comprobar_que_ninguna_opcion_se_queda_sin_valor(linea: &[String]) {
         // Las únicas banderas que de verdad van sin valor. La lista es explícita a propósito:
         // añadir una obliga a pasar por aquí y a comprobar que esa opción sigue siendo booleana
-        // en la versión del motor que se empaqueta. `--no-kv-offload` lo es en b10993: es la
-        // negación de `--kv-offload` (`common/arg.cpp:2412`).
+        // en la versión del motor que se empaqueta. `--no-kv-offload` lo es en b12977: es la
+        // negación de `--kv-offload` (`common/arg.cpp:2410-2411`).
         const SIN_VALOR: &[&str] = &["--jinja", "--no-kv-offload"];
 
         // Se salta el primer elemento, que es el propio ejecutable.

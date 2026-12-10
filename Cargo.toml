@@ -1,6 +1,6 @@
 [package]
 name = "programator"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2021"
 description = "Arnés que convierte un modelo local en un agente del canal .gestor"
 license = "GPL-3.0-or-later"
@@ -16,7 +16,7 @@ sha2 = "0.10"
 # El cliente HTTP del motor, de Hugging Face y de la descarga de modelos. La misma versión mayor
 # que usa aviso-version-github, para que Cargo.lock lleve una sola.
 ureq = { version = "3", features = ["json"] }
-# El aviso de versión nueva en GitHub: copia íntegra de la etiqueta v0.3.0, que no se edita
+# El aviso de versión nueva en GitHub: copia íntegra de la etiqueta v0.3.1, que no se edita
 # aquí (`bibliotecas/aviso-version-github/documentacion/norma-de-integracion.md`). GPL-3.0 o
 # posterior, como Programator.
 aviso-version-github = { path = "bibliotecas/aviso-version-github" }

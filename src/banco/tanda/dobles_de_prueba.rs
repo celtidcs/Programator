@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::recorrido::{pasar_encargos, Recorrido};
-use super::version_del_motor::COMPILACION_DESCONOCIDA;
 use super::{Pasado, CARPETA_DE_ENCARGOS, CARPETA_DE_RESULTADOS, CARPETA_DE_TRABAJO};
 use crate::arnes::ciclo::Limites;
 use crate::arnes::sesion::{Ajustes, EstadoMotor};
@@ -15,6 +14,7 @@ use crate::banco::ficha::{Encargo, FichaEncargo, NOMBRE_RUBRICA};
 use crate::banco::pasadas::{self, PasadaGuardada, PasadasDeTanda};
 use crate::banco::resultados::DatosDeTanda;
 use crate::config::Verificacion;
+use crate::motor::version_del_motor::COMPILACION_DESCONOCIDA;
 use crate::motor::{MotorDoble, Respuesta, SolicitudHerramienta};
 use crate::reloj::RelojDeMentira;
 
@@ -97,6 +97,7 @@ pub(super) fn datos() -> DatosDeTanda {
         capas_en_gpu: None,
         vram_ocupada_mib: None,
         vram_calculada_mib: None,
+        vram_libre_antes_mib: None,
         segundos_de_carga: None,
         tarjeta: None,
         sistema_de_comprobacion: None,

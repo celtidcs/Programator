@@ -11,12 +11,13 @@ use super::catalogo::HuggingFace;
 use super::descarga::{
     agente_de_descarga, espacio_libre, url_del_fichero, Aviso, Fuente, FuenteHttp,
 };
+use super::motor_del_equipo::MotorDelEquipo;
 use super::proponer::ficheros_con_tamano;
 use super::proponer::{self, PropuestaHecha};
 use super::reponer::AvisoDeReposicion;
 use super::retirada::{self, Retirada};
 use super::tabla::{self, TablaHecha};
-use super::traer::{self, Traido};
+use super::traer::{self, Permiso, QuienDescarga, Traido};
 use crate::config::Config;
 use crate::error::{Error, Resultado};
 use crate::motor::hardware::describir_gpu;
@@ -37,6 +38,7 @@ pub fn buscar(
         Duration::from_secs(ajustes.tiempo_espera_segundos),
     );
     let fuente_de = fuente_de_hugging_face(ajustes);
+    let motor = MotorDelEquipo::de_la_configuracion(config);
     let entorno = buscar::Entorno {
         catalogo: &catalogo,
         tarjeta: describir_gpu(),
@@ -58,6 +60,7 @@ pub fn buscar(
             avisar_cada_mib: ajustes.avisar_cada_mib,
             modelo_en_uso: config.motor.nombre_del_modelo(),
         },
+        motor: &motor,
     };
     buscar::buscar(ajustes, &entorno, avisar)
 }
@@ -77,14 +80,17 @@ pub fn modelos(config: &Config) -> Resultado<TablaHecha> {
     } else {
         Vec::new()
     };
+    let motor = MotorDelEquipo::de_la_configuracion(config);
     let entorno = tabla::Entorno {
         catalogo: &catalogo,
         carpeta_de_revisiones: config.resolver(&ajustes.carpeta),
         registro: &registro,
         equipo: equipo(config, describir_gpu()),
         en_modelos,
+        carpeta_de_modelos,
         modelo_en_uso: config.motor.nombre_del_modelo(),
         ahora: crate::calendario::ahora(),
+        motor: &motor,
     };
     tabla::pedir(ajustes, &entorno)
 }
@@ -129,6 +135,7 @@ pub fn proponer_con(config: &Config, modelo_en_uso: Option<String>) -> Resultado
         modelo_en_uso,
         ahora: crate::calendario::ahora(),
         entregas: ruta_de_las_entregas_del_proyecto(config),
+        motor: MotorDelEquipo::de_la_configuracion(config),
     };
     proponer::proponer_y_escribir(&entorno)
 }
@@ -169,11 +176,14 @@ pub fn retirar_con(
     retirada::retirar(fichero, &entorno)
 }
 
-/// Descarga un candidato de la lista del mes, o lo encuentra ya descargado.
+/// Descarga un candidato de la lista del mes, o lo encuentra ya descargado. Si el motor de
+/// `[motor] binario` no lo carga, decide `quien`: se pregunta a una persona, sin terminal se
+/// niega y la revisión autónoma no lo baja.
 pub fn descargar(
     config: &Config,
     repositorio: &str,
     fichero: &str,
+    quien: QuienDescarga,
     avisar: &mut dyn FnMut(Aviso),
 ) -> Resultado<Traido> {
     exigir_la_revision_bien_configurada(config)?;
@@ -187,7 +197,12 @@ pub fn descargar(
         fuente_de: &fuente_de,
         espacio_libre: &espacio_libre,
     };
-    traer::traer(repositorio, fichero, &entorno, avisar)
+    let motor = MotorDelEquipo::de_la_configuracion(config);
+    let permiso = Permiso {
+        motor: &motor,
+        quien,
+    };
+    traer::traer(repositorio, fichero, &entorno, &permiso, avisar)
 }
 
 /// De dónde se descarga cada fichero de Hugging Face: el sitio y el tiempo de espera de

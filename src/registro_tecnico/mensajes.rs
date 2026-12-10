@@ -164,6 +164,15 @@ pub fn texto_del_evento(evento: &EventoTecnico) -> String {
             ubicacion.ruta().unwrap_or(FUERA_DEL_CODIGO),
             hilo.as_ref().map_or(SIN_DATO, |h| h.como_texto())
         ),
+        EventoTecnico::MotorPuestoAlDia {
+            anterior,
+            nueva,
+            resultado,
+        } => format!(
+            "motor puesto al día: anterior={} nueva={nueva} resultado={}",
+            cifra(*anterior),
+            resultado.nombre()
+        ),
         EventoTecnico::SesionTerminada { fin } => format!(
             "sesión terminada: {}",
             match fin {
@@ -352,7 +361,10 @@ pub fn aviso_sin_registro(fallo: &crate::error::Error) -> String {
 #[cfg(test)]
 mod pruebas {
     use super::*;
-    use crate::registro_tecnico::eventos::{Identificador, TipoDeRechazo};
+    use crate::motor::compilacion::NumeroDeCompilacion;
+    use crate::registro_tecnico::eventos::{
+        Identificador, ResultadoDeLaPuestaAlDia, TipoDeRechazo,
+    };
     use crate::registro_tecnico::fallo::{evento_del_panico, EstadoDelFallo};
     use std::time::Duration;
 
@@ -383,11 +395,12 @@ mod pruebas {
             EventoTecnico::Fallo(_) => 19,
             EventoTecnico::Panico { .. } => 20,
             EventoTecnico::SesionTerminada { .. } => 21,
+            EventoTecnico::MotorPuestoAlDia { .. } => 22,
         }
     }
 
     /// Cuántas variantes numera [`numero_de_la_variante`].
-    const VARIANTES_DEL_EVENTO: usize = 22;
+    const VARIANTES_DEL_EVENTO: usize = 23;
 
     fn uno_de_cada_evento() -> Vec<EventoTecnico> {
         let encargo = Huella::de("0123456789abcdef");
@@ -479,6 +492,11 @@ mod pruebas {
             EventoTecnico::SesionTerminada {
                 fin: FinDeLaSesion::PorCtrlC,
             },
+            EventoTecnico::MotorPuestoAlDia {
+                anterior: NumeroDeCompilacion::desde_texto("b10993"),
+                nueva: NumeroDeCompilacion::desde_texto("b12977").unwrap(),
+                resultado: ResultadoDeLaPuestaAlDia::Rechazada,
+            },
         ]
     }
 
@@ -515,6 +533,15 @@ mod pruebas {
             fin: FinDeLaSesion::PorCtrlC,
         });
         assert_eq!(texto, "sesión terminada: por Ctrl+C");
+        let texto = texto_del_evento(&EventoTecnico::MotorPuestoAlDia {
+            anterior: None,
+            nueva: NumeroDeCompilacion::desde_texto("b12977").unwrap(),
+            resultado: ResultadoDeLaPuestaAlDia::Adoptada,
+        });
+        assert_eq!(
+            texto,
+            "motor puesto al día: anterior=- nueva=b12977 resultado=adoptada"
+        );
     }
 
     #[test]

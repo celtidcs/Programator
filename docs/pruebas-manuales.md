@@ -523,6 +523,58 @@ Paso 3: la ficha, cerrada. La ficha del encargo, en .gestor/programator/encargos
 Paso 4: el registro. En .gestor/programator/sesion.log hay una línea «encargo sin enviar, no cabe» con la huella, los tokens y lo que cabe, y debajo un bloque «FALLO en arnés: EncargoQueNoCabe» con la causa probable, que trae las cifras del momento, y qué mirar primero, que remite a esta prueba. No aparece ninguna palabra del texto pegado.
 
 
+Prueba W — la comprobación diaria del motor en GitHub (1.6.0)
+
+Por qué existe. El flujo .github/workflows/motor-diario.yml solo corre en GitHub: baja llama.cpp, compila Programator en sus ejecutores y escribe avisos y peticiones de cambio en el repositorio. Las pruebas automáticas cubren la lógica que decide de su guion (herramientas/motor-diario/prueba_motor_diario.py) y la extracción de las listas, pero no la ejecución entera, que necesita la red, los ejecutores y el GITHUB_TOKEN. Se hace en el repositorio publicado, después de publicar la versión, desde la pestaña Actions y sobre la rama principal.
+
+Antes de empezar. En los ajustes del repositorio, Actions, General, tiene que estar marcada la opción que deja a GitHub Actions crear peticiones de cambio («Allow GitHub Actions to create and approve pull requests»); sin ella, el trabajo que informa falla al abrir la petición.
+
+Paso 1: una compilación buena. Lanzar «Motor diario» con «Run workflow», dejando vacía la compilación. El primer trabajo dice qué estable ha encontrado y qué compilación nombra su nightly-tag.txt. Si esa compilación no está en motor/compatibles.toml, los dos trabajos de comprobación bajan el paquete de CPU y el modelo, dicen que sus huellas casan, compilan y escriben la tabla de la comprobación con todos los puntos bien. El último trabajo abre una petición de cambio «llama.cpp bNNNNN comprobado» desde la rama motor-diario/bNNNNN, que solo añade una entrada al final de motor/compatibles.toml con sus arquitecturas, sus pre-tokenizadores y los cuatro paquetes de CUDA con su huella y su tamaño. Las huellas coinciden con las de la publicación de esa compilación en GitHub.
+
+Paso 2: no se duplica. Lanzarlo otra vez con la compilación escrita a mano en «compilacion». La comprobación se repite, pero no se abre una segunda petición: la misma se pone al día (otro empujón a su rama y el mismo texto con la ejecución nueva). Lanzarlo una tercera vez sin compilación, con la petición aún abierta, también la pone al día; aceptada la petición, la siguiente ejecución termina en el primer trabajo diciendo que la compilación ya está en la lista.
+
+Paso 3: una compilación que falla. Lanzarlo con una compilación antigua que no admita alguna de las opciones con que Programator arranca el motor (por ejemplo, una anterior a la opción --n-cpu-moe). Los trabajos de comprobación salen en rojo con la tabla y la causa con nombre, y el último abre un solo aviso «llama.cpp bNNNNN rompe Programator» con las dos tablas y el enlace a la ejecución; a quien vigila el repositorio le llega por correo. Lanzarlo de nuevo con la misma compilación pone al día ese aviso en vez de abrir otro.
+
+Paso 4: la verificación de la petición. GitHub no lanza el flujo de verificación con una petición abierta por el GITHUB_TOKEN de otro flujo: lanzarlo a mano sobre la rama motor-diario/bNNNNN y comprobar que pasa antes de aceptar la petición. Al terminar, cerrar sin aceptar la petición y el aviso de prueba que no correspondan y borrar su rama.
+
+
+Prueba X — la puesta al día del motor con la tarjeta de verdad (1.6.0)
+
+Por qué existe. Las pruebas automáticas deciden la puesta al día con listas inventadas, descargan de una fuente de mentira y comprueban el motor nuevo con un motor de mentira. Que una compilación real se descarga con sus huellas, que pasa la comprobación con la tarjeta y el modelo del equipo y que el ciclo sigue atendiendo con ella solo se ve con red, llama-server y la GPU. Se hace en una máquina con GPU y el paquete de Programator, nunca en una prueba automática.
+
+Antes de empezar. La lista se lee de motor/compatibles.toml en la rama principal del repositorio de la clave repositorio de [actualizaciones]. Antes de publicar la versión, esa rama aún no trae la compilación nueva: se apunta repositorio a un repositorio de prueba cuya rama principal tenga el motor/compatibles.toml de esta versión, y se vuelve a dejar como estaba al terminar.
+
+Paso 1: un motor anterior instalado como lo instalan los guiones. En la carpeta herramientas, los paquetes de la b10993 de la lista para el sistema, descomprimidos, y la ficha herramientas/motor.toml con compilacion = "b10993" y su variante. La clave motor de [actualizaciones] sin tocar, que vale "automatico".
+
+Paso 2: la descarga. Al arrancar, sin esperar a la descarga, la terminal dice que se usa el motor b10993 y que hay una compilación comprobada más nueva, la b12977, que se descarga ahora y se usará al próximo arranque. Al poco dice que la b12977 está descargada. En herramientas/motor-b12977 están sus ficheros y su ficha; el motor de herramientas sigue siendo el de antes, y un encargo de esa sesión se atiende con él (la línea de arranque de llama-server dice su compilación).
+
+Paso 3: la adopción. Cerrar con Ctrl+C y arrancar otra vez. Antes de lanzar el motor, la terminal dice que comprueba la b12977 con la tarjeta y el modelo del equipo, y después que el motor pasa de la b10993 a la b12977 y cómo volver. En herramientas queda la b12977 con su ficha, en herramientas/motor-anterior la b10993, y herramientas/motor-b12977 ya no existe. En .gestor/programator/sesion.log hay una línea «motor puesto al día» con las dos compilaciones y el resultado, sin rutas. Un encargo corto se atiende con la b12977 en la GPU, a una velocidad parecida a la de antes.
+
+Paso 4: avisar y nunca. Con motor = "avisar" y otra vez la b10993 en herramientas, el arranque solo dice que hay una compilación comprobada más nueva y no descarga nada; con "nunca", no dice nada de la lista. Con motor = "otra", Programator no arranca y el error dice qué valores valen, con un solo punto al final.
+
+
+Prueba Y — volver al motor anterior (1.6.0)
+
+Por qué existe. Las pruebas automáticas mueven ficheros de juguete. Que la vuelta atrás deja un motor completo que arranca en la GPU, y que la compilación que se deja no vuelve sola, solo se ve con los paquetes de verdad. Se hace después de la prueba X, en la misma carpeta.
+
+Paso 1: la vuelta. Con Programator cerrado, programator --motor-anterior dice que el motor vuelve de la b12977 a la b10993 y que la b12977 no se volverá a descargar ni a usar sola. En herramientas está la b10993 con su ficha, en herramientas/motor-anterior la b12977, y herramientas/motor-rechazadas.toml nombra la b12977.
+
+Paso 2: no vuelve sola. Al arrancar, con motor = "automatico" y el repositorio de la prueba X, la terminal dice que la compilación comprobada más nueva no pasó en este equipo y no se vuelve a probar, y no descarga nada. Un encargo corto se atiende con la b10993.
+
+Paso 3: otra vez adelante. Con Programator cerrado, un segundo programator --motor-anterior vuelve a la b12977, y herramientas/motor-rechazadas.toml ya no la nombra. Al arrancar, el motor es la b12977 y atiende un encargo corto.
+
+
+Prueba Z — Qwen4-35B-A3B con la compilación de fábrica (1.6.0)
+
+Por qué existe. Esta versión nace de un modelo que la compilación anterior no cargaba. Las pruebas automáticas comprueban con listas y cabeceras que la b12977 reconoce su arquitectura y su pre-tokenizador, y calculan su encaje con una cabecera copiada, pero que lo carga de verdad, que atiende un encargo por el ciclo y que lo que ocupa en la tarjeta cuadra con lo calculado solo se ve con la GPU. Se hace en una máquina con GPU, el paquete de Programator con la b12977 instalada y el fichero Qwen4-35B-A3B Q4_K_M de ggml-org.
+
+Paso 1: sin aviso. Con [motor] modelo apuntando a Qwen4-35B-A3B, el arranque no dice que el modelo sea más nuevo que el motor, y --modelos da en su fila, en la columna Motor, que el motor instalado lo reconoce. Con la b10993 en herramientas, en cambio, el arranque dice que el modelo es más nuevo que el motor, nombra su pre-tokenizador y la b12977 como compilación que lo reconoce, y no lanza llama-server.
+
+Paso 2: el ciclo. Un encargo corto se atiende con respuesta del modelo. La línea de encaje del arranque dice cuántas capas van a la tarjeta; lo que ocupa el motor en la tarjeta con el modelo cargado, medido con nvidia-smi, cuadra con lo calculado dentro de un 10 por ciento o de 768 MiB, lo que sea mayor.
+
+Paso 3: el banco, repetido. Se le pasa el banco a Qwen4-35B-A3B como en la prueba I. El informe de la tanda da el margen de VRAM medido sin decir que la carga llenó la tarjeta, o, si la llenó, lo dice, no recomienda margen y el registro de modelos no guarda esa medida. Se anotan sus notas por clase de encargo junto a las del modelo de referencia, para decidir si se queda.
+
+
 
 Aviso: solo el cierre con Ctrl+C mata a llama-server
 

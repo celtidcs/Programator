@@ -1,6 +1,6 @@
 [package]
 name = "aviso-version-github"
-version = "0.3.0"
+version = "0.3.2"
 edition = "2021"
 description = "Comprueba si hay una versión más nueva de un programa publicada en GitHub o en GitHub Enterprise Server."
 authors = ["celtidcs <261796974+celtidcs@users.noreply.github.com>"]

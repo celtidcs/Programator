@@ -58,6 +58,16 @@ pub struct Entrada<'a> {
     pub en_modelos: &'a [(String, u64)],
     /// El nombre, sin extensión, del modelo de `programator.toml`.
     pub modelo_en_uso: Option<&'a str>,
+    /// Si el motor instalado carga el modelo que se llama así, sin extensión
+    /// (`motor_del_equipo::MotorDelEquipo::carga_el_modelo`). Lo que no carga no cuenta, como lo
+    /// que no tiene fichero.
+    pub lo_carga: &'a dyn Fn(&str) -> bool,
+}
+
+/// Para quien no tiene motor que mirar: todo lo carga. Sirve donde los ficheros no están, como
+/// al decidir qué modelos que faltan se reponen, y en las pruebas.
+pub fn lo_carga_todo(_: &str) -> bool {
+    true
 }
 
 /// El mejor de una categoría, o nadie si nadie tiene nota.
@@ -184,12 +194,12 @@ pub fn tiene_fichero(nombre: &str, en_modelos: &[(String, u64)]) -> bool {
         .any(|presente| presente == nombre)
 }
 
-/// Las entradas que cuentan: las de esta tarjeta que no se han retirado y tienen su fichero en la
-/// carpeta de modelos. Un modelo sin fichero no se puede cargar: no gana, no se queda, no se
-/// propone retirar y no sustituye a nadie.
+/// Las entradas que cuentan: las de esta tarjeta que no se han retirado, tienen su fichero en la
+/// carpeta de modelos y el motor instalado las carga. Un modelo sin fichero, o que el motor no
+/// carga, no se puede cargar: no gana, no se queda, no se propone retirar y no sustituye a nadie.
 fn que_cuentan<'a>(entrada: &Entrada<'a>) -> Vec<&'a EntradaDeModelo> {
     de_esta_tarjeta_sin_retirar(entrada)
-        .filter(|e| tiene_fichero(&e.nombre, entrada.en_modelos))
+        .filter(|e| tiene_fichero(&e.nombre, entrada.en_modelos) && (entrada.lo_carga)(&e.nombre))
         .collect()
 }
 
@@ -546,6 +556,7 @@ mod pruebas {
             tarjeta: TARJETA,
             en_modelos: &en_modelos,
             modelo_en_uso: en_uso,
+            lo_carga: &lo_carga_todo,
         })
     }
 
@@ -794,7 +805,37 @@ mod pruebas {
             tarjeta: TARJETA,
             en_modelos: &en_modelos,
             modelo_en_uso: en_uso,
+            lo_carga: &lo_carga_todo,
         })
+    }
+
+    /// Un modelo que el motor instalado no carga no gana ni queda por defecto, aunque sea el
+    /// mejor: el siguiente ocupa su sitio.
+    #[test]
+    fn lo_que_el_motor_instalado_no_carga_no_cuenta() {
+        let modelos = vec![modelo("peor", 1.0), modelo("nuevo", 4.0)];
+        let en_modelos: Vec<(String, u64)> = modelos
+            .iter()
+            .map(|m| (format!("{}.gguf", m.nombre), TAMANO_DEL_MONTAJE))
+            .collect();
+        let registro = Registro { modelo: modelos };
+        let no_carga_el_nuevo = |nombre: &str| nombre != "nuevo";
+        let entrada = Entrada {
+            registro: &registro,
+            tarjeta: TARJETA,
+            en_modelos: &en_modelos,
+            modelo_en_uso: None,
+            lo_carga: &no_carga_el_nuevo,
+        };
+        assert_eq!(
+            el_que_quedaria_por_defecto(&entrada).as_deref(),
+            Some("peor")
+        );
+        let propuesta = proponer(&entrada);
+        assert!(
+            propuesta.se_quedan.iter().all(|q| q.nombre != "nuevo"),
+            "{propuesta:?}"
+        );
     }
 
     #[test]

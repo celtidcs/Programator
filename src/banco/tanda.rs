@@ -14,8 +14,8 @@
 //! Este módulo guarda las órdenes del banco y lo que comparten las dos fases. Lo demás va aparte,
 //! una cosa por submódulo: el banco en el disco (`carga_del_banco`), el lugar donde se comprobará
 //! (`lugar_de_comprobacion`), la fase 1 con el motor (`fase_de_pasar`), con su recorrido
-//! (`recorrido`), el arnés que lleva al modelo (`arnes_del_banco`), la compilación del motor
-//! (`version_del_motor`) y los datos que se guardan de la tanda (`datos_de_la_tanda`); y la fase 2
+//! (`recorrido`), el arnés que lleva al modelo (`arnes_del_banco`) y los datos que se guardan de
+//! la tanda (`datos_de_la_tanda`); y la fase 2
 //! (`fase_de_comprobar`), con la nota de cada semilla (`puntuar`), las pruebas ocultas de cada
 //! entrega (`entrega`) y los ficheros de rúbrica (`rubricas`).
 
@@ -31,7 +31,6 @@ mod lugar_de_comprobacion;
 mod puntuar;
 mod recorrido;
 mod rubricas;
-mod version_del_motor;
 
 use std::path::{Path, PathBuf};
 

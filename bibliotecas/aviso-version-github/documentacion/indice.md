@@ -1,6 +1,6 @@
 # Base de conocimiento de aviso-version-github
 
-Punto de entrada para cualquier agente que tenga que usar, conectar, actualizar o revisar esta biblioteca en un programa. Describe la versión 0.3.0.
+Punto de entrada para cualquier agente que tenga que usar, conectar, actualizar o revisar esta biblioteca en un programa. Describe la versión 0.3.2.
 
 ## Qué leer según lo que vayas a hacer
 

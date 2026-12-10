@@ -1,0 +1,163 @@
+# Comprueba cada día si Programator sigue funcionando con la última versión estable de llama.cpp.
+#
+# Qué hace: pregunta por la estable (releases/latest, v1.x) y por la compilación bNNNNN que nombra
+# su «nightly-tag.txt». Si esa compilación no está en «motor/compatibles.toml» ni tiene ya un aviso
+# abierto, la prueba en Linux y en Windows con CPU (los ejecutores no tienen tarjeta): baja su
+# paquete y el modelo pequeño, comprueba sus huellas antes de usarlos, compila Programator y lanza
+# «programator --comprobar-motor». Si todo pasa, abre o pone al día una sola petición de cambio que
+# añade la compilación a la lista; si algo falla, un solo aviso. La lista solo cambia cuando el
+# dueño del repositorio acepta la petición.
+#
+# El guion es «herramientas/motor-diario/motor_diario.py»; lo que se puede cambiar (el modelo, los
+# paquetes, los títulos) está al principio de ese guion, con su origen.
+#
+# Se prueba a mano con «workflow_dispatch»: con una compilación concreta en «compilacion» se
+# comprueba esa aunque ya esté en la lista o tenga su aviso abierto (docs/pruebas-manuales.md).
+
+name: Motor diario
+
+on:
+  schedule:
+    # Una vez al día, a una hora sin la carga de las horas en punto (GitHub recomienda evitarlas:
+    # https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#schedule).
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      compilacion:
+        description: "Compilación bNNNNN que comprobar a mano (vacío: la de la última estable)"
+        required: false
+        default: ""
+
+# Lo único que necesita el flujo: escribir la rama de la petición, la petición y el aviso. Cada
+# trabajo pide aún menos; el GITHUB_TOKEN es el del propio flujo, sin ninguna otra clave.
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+# Dos ejecuciones a la vez abrirían dos veces lo mismo.
+concurrency:
+  group: motor-diario
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  GUION: herramientas/motor-diario/motor_diario.py
+  # La versión de Python del guion: necesita tomllib (3.11) y el filtro «data» de tarfile (3.12).
+  VERSION_DE_PYTHON: "3.12"
+
+# Las acciones de terceros van fijadas por el commit de su etiqueta, no por la etiqueta, que se
+# puede mover: actions/checkout v7.0.1, actions/setup-python v7.1.0, actions/upload-artifact
+# v7.0.2, actions/download-artifact v8.0.2 y la rama «stable» de dtolnay/rust-toolchain del
+# 2026-11-15 (consultadas en la API de GitHub el 2026-12-07).
+
+jobs:
+  consultar:
+    name: Consultar la estable
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      compilacion: ${{ steps.consulta.outputs.compilacion }}
+      estable: ${{ steps.consulta.outputs.estable }}
+      comprobar: ${{ steps.consulta.outputs.comprobar }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ env.VERSION_DE_PYTHON }}
+      - name: Pruebas del guion
+        run: python -m unittest discover -s herramientas/motor-diario -p "prueba_*.py"
+      - name: Consultar
+        id: consulta
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          # La entrada va por el entorno, nunca pegada en la orden: el guion la valida.
+          COMPILACION_A_MANO: ${{ inputs.compilacion }}
+        run: python "$GUION" consultar --compilacion "$COMPILACION_A_MANO"
+
+  comprobar:
+    name: Comprobar en ${{ matrix.sistema }}
+    needs: consultar
+    if: needs.consultar.outputs.comprobar == 'true'
+    runs-on: ${{ matrix.ejecutor }}
+    # Aquí se ejecuta lo bajado (con su huella comprobada): este trabajo solo puede leer.
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sistema: linux
+            ejecutor: ubuntu-latest
+            entrada: compatibles.toml
+          - sistema: windows
+            ejecutor: windows-latest
+            entrada: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ env.VERSION_DE_PYTHON }}
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - name: Comprobar
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMPILACION: ${{ needs.consultar.outputs.compilacion }}
+          SISTEMA: ${{ matrix.sistema }}
+          ENTRADA: ${{ matrix.entrada }}
+          CARPETA: ${{ runner.temp }}/motor-diario
+        run: >-
+          python "$GUION" comprobar --sistema "$SISTEMA" --compilacion "$COMPILACION"
+          --carpeta "$CARPETA" --resultado "resultado-$SISTEMA.json" --entrada "$ENTRADA"
+      - name: Guardar el resultado
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: resultado-${{ matrix.sistema }}
+          path: |
+            resultado-${{ matrix.sistema }}.json
+            compatibles.toml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  informar:
+    name: Abrir la petición o el aviso
+    needs: [consultar, comprobar]
+    # También si un sistema falla: precisamente entonces hay que avisar.
+    if: always() && needs.consultar.outputs.comprobar == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      # Este trabajo no compila ni ejecuta nada bajado: solo sube la lista y escribe en GitHub.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ env.VERSION_DE_PYTHON }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        # Sin ningún resultado guardado no hay nada que bajar, y eso también se avisa.
+        continue-on-error: true
+        with:
+          pattern: resultado-*
+          path: ${{ runner.temp }}/resultados
+      - name: Informar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPILACION: ${{ needs.consultar.outputs.compilacion }}
+          ESTABLE: ${{ needs.consultar.outputs.estable }}
+          RESULTADOS: ${{ runner.temp }}/resultados
+        run: >-
+          python "$GUION" informar --compilacion "$COMPILACION" --estable "$ESTABLE"
+          --resultados "$RESULTADOS"

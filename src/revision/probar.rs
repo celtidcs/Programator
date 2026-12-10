@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::encargo::CandidatoPedido;
 use super::mensajes;
 use super::probados::{Estado, Probado, Probados};
-use crate::error::Resultado;
+use crate::error::{Error, Resultado};
 
 /// Lo que `probar` necesita del mundo.
 pub trait Taller {
@@ -71,6 +71,14 @@ fn probar_uno(candidato: &CandidatoPedido, taller: &mut dyn Taller) -> Resultado
     };
     let modelo = match taller.descargar(candidato) {
         Ok(modelo) => modelo,
+        // El motor instalado no lo carga: no se evalúa, que no es lo mismo que fallar.
+        Err(Error::ModeloQueElMotorNoCarga(motivo)) => {
+            return Ok(Probado {
+                estado: Estado::NoEvaluado,
+                motivo: Some(motivo),
+                ..fallido(String::new())
+            })
+        }
         Err(fallo) => return Ok(fallido(fallo.to_string())),
     };
     taller.soltar_motor()?;
@@ -102,6 +110,8 @@ mod pruebas {
     struct TallerFalso {
         llamadas: Vec<String>,
         descargas_que_fallan: Vec<String>,
+        /// Los que el motor instalado no carga: la descarga se niega.
+        que_el_motor_no_carga: Vec<String>,
         tandas_que_fallan: Vec<String>,
         comprobaciones: VecDeque<Resultado<()>>,
         soltar_falla: bool,
@@ -114,6 +124,11 @@ mod pruebas {
                 .push(format!("descargar {}", candidato.fichero));
             if self.descargas_que_fallan.contains(&candidato.fichero) {
                 return Err(Error::Revision("la huella no coincide".into()));
+            }
+            if self.que_el_motor_no_carga.contains(&candidato.fichero) {
+                return Err(Error::ModeloQueElMotorNoCarga(
+                    "no evaluado: el motor instalado no lo carga".into(),
+                ));
             }
             Ok(PathBuf::from("modelos").join(&candidato.fichero))
         }
@@ -182,6 +197,41 @@ mod pruebas {
             .all(|p| p.estado == Estado::Comprobada));
         assert_eq!(probados.probados, prueba.probados);
         assert_eq!(taller.guardados, 2, "se guarda tras cada candidato");
+    }
+
+    /// Lo que el motor instalado no carga no se descarga ni se pasa: queda «no evaluado», con su
+    /// motivo, y se sigue con el siguiente sin soltar el motor por él.
+    #[test]
+    fn lo_que_el_motor_no_carga_queda_no_evaluado() {
+        let mut taller = TallerFalso {
+            que_el_motor_no_carga: vec!["nuevo.gguf".into()],
+            ..TallerFalso::default()
+        };
+        let mut probados = Probados::default();
+        let prueba = probar(
+            &[candidato("nuevo.gguf"), candidato("b.gguf")],
+            3,
+            &mut probados,
+            &mut taller,
+        )
+        .unwrap();
+        assert_eq!(prueba.probados[0].estado, Estado::NoEvaluado);
+        assert_eq!(
+            prueba.probados[0].motivo.as_deref(),
+            Some("no evaluado: el motor instalado no lo carga")
+        );
+        assert_eq!(prueba.probados[0].tanda, None);
+        assert_eq!(prueba.probados[1].estado, Estado::Comprobada);
+        assert_eq!(
+            taller.llamadas,
+            [
+                "descargar nuevo.gguf",
+                "descargar b.gguf",
+                "soltar",
+                "pasar b.gguf",
+                "comprobar"
+            ]
+        );
     }
 
     #[test]

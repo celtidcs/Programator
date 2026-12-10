@@ -1,7 +1,8 @@
 //! Lo que cuesta cada respuesta del motor: tokens y tiempos, tal como los cuenta `llama-server`.
 //!
 //! Comprobado el 10/11/2026 en el código de `llama-server` b10993 (`tools/server/server-task.cpp`
-//! y `server-common.cpp`): cada respuesta de `/v1/chat/completions` trae `usage` con
+//! y `server-common.cpp`), y otra vez el 07/12/2026 en el de b12977 (`server-task.cpp:349` y
+//! `:362`, `server-common.cpp:149-157`): cada respuesta de `/v1/chat/completions` trae `usage` con
 //! `prompt_tokens`, `completion_tokens` y `prompt_tokens_details.cached_tokens`, y, cuando el
 //! servidor tiene estadísticas, `timings` con `prompt_n`, `prompt_ms`, `predicted_n`,
 //! `predicted_ms` y `cache_n`. Todo es opcional: otro servidor puede no mandar nada, y entonces no

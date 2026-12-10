@@ -110,6 +110,7 @@ mod pruebas {
             capas_en_gpu: Some(34),
             vram_ocupada_mib: None,
             vram_calculada_mib: None,
+            vram_libre_antes_mib: None,
             segundos_de_carga: None,
             tarjeta: None,
             sistema_de_comprobacion: None,

@@ -96,7 +96,7 @@ pub fn entrada_de_la_tanda(
         contexto: ajustes.contexto,
         cache_kv: ajustes.cache_kv.clone(),
         paralelo: Some(ajustes.paralelo),
-        vram_ocupada_mib: datos.vram_ocupada_mib,
+        vram_ocupada_mib: datos.vram_medida_mib(),
         generando_tokens_por_segundo: velocidad_de_generacion(semillas()),
         leyendo_tokens_por_segundo: velocidad_de_lectura(semillas()),
         familias: NotasDeFamilia {
@@ -356,6 +356,21 @@ mod pruebas {
             entrada.codigo_puntuado_con,
             Some(CodigoPuntuadoCon::PruebasOcultas)
         );
+    }
+
+    /// Una carga que llenó la tarjeta no mide lo que pide el modelo: no se guarda, para que el
+    /// encaje no la use como medida del banco.
+    #[test]
+    fn la_vram_de_una_carga_que_lleno_la_tarjeta_no_se_guarda() {
+        let mut resultados = tanda_completa();
+        resultados.tanda.vram_ocupada_mib = Some(13_393);
+        resultados.tanda.vram_libre_antes_mib = Some(13_824);
+        let entrada = entrada_de_la_tanda(&resultados, NOMBRE).unwrap();
+        assert_eq!(entrada.vram_ocupada_mib, None);
+
+        resultados.tanda.vram_libre_antes_mib = Some(20_000);
+        let entrada = entrada_de_la_tanda(&resultados, NOMBRE).unwrap();
+        assert_eq!(entrada.vram_ocupada_mib, Some(13_393));
     }
 
     #[test]

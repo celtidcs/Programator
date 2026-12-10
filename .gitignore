@@ -8,10 +8,11 @@
 # descargan aparte y los coloca en estas carpetas el script «preparar-portable»; «descargas/»
 # guarda los paquetes comprimidos por si hay que rehacer la instalación sin volver a bajarlos.
 /modelos/
-# En herramientas/ va el motor; herramientas/publicacion/ son los guiones de publicación, que sí
-# se versionan.
+# En herramientas/ va el motor; herramientas/publicacion/ son los guiones de publicación y
+# herramientas/motor-diario/ el de la comprobación diaria del motor, que sí se versionan.
 /herramientas/*
 !/herramientas/publicacion/
+!/herramientas/motor-diario/
 /descargas/
 *.gguf
 *.exe

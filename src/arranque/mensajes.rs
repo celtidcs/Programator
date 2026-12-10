@@ -101,6 +101,11 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
              desde este equipo."
                 .to_string()
         }
+        Error::ModeloQueElMotorNoCarga(_) => {
+            "El motor instalado no carga ese modelo: pon el motor al día con una compilación que \
+             lo reconozca."
+                .to_string()
+        }
         Error::Pendientes(_) => {
             "La cola de encargos pendientes guarda encargos que aún no tienen respuesta: no la \
              borres sin mirarla. Corrige el fichero que nombra el mensaje o apártalo y vuelve a \
@@ -116,6 +121,11 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
         Error::RegistroDeEntregas(_) => {
             "El registro de entregas, «entregas.toml» en el espacio del agente, guarda lo que \
              Programator propuso y en qué quedó: no lo borres sin mirarlo."
+                .to_string()
+        }
+        Error::PuestaAlDiaDelMotor(_) => {
+            "Cierra los demás Programator y llama-server que usen la carpeta «herramientas» y \
+             vuelve a intentarlo; «[actualizaciones] motor = \"nunca\"» la desactiva."
                 .to_string()
         }
     };

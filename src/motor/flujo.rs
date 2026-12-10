@@ -3,8 +3,8 @@
 //! Así el resto del cliente (`interpretar_respuesta`, `interpretar_consumo`) no cambia: lee el mismo
 //! JSON que leía cuando la respuesta llegaba entera. Pieza pura: se prueba sin red.
 //!
-//! Formato, comprobado el 28/11/2026 en el código de `llama-server` b10993
-//! (https://github.com/ggml-org/llama.cpp/tree/b10993/tools/server):
+//! Formato, comprobado el 28/11/2026 en el código de `llama-server` b10993 y otra vez el
+//! 07/12/2026 en el de b12977 (https://github.com/ggml-org/llama.cpp/tree/b12977/tools/server):
 //! - cada trozo es una línea `data: <json>` seguida de una línea vacía (`format_oai_sse`, en
 //!   `server-common.cpp`), y el final, `data: [DONE]` (`handle_completions_impl`, en
 //!   `server-context.cpp`); las líneas que empiezan por `:` son latidos del servidor;

@@ -404,7 +404,7 @@ pub(super) fn mensaje_encargo_cerrado(de: &str, motivo: &str) -> String {
 /// La respuesta a un encargo para el que no hay modelo con el que trabajar.
 pub(super) fn aviso_sin_modelo(motivo: &str) -> String {
     format!(
-        "⚠️ No he atendido este encargo: {motivo}. Programator no descarga nada por su cuenta. \
+        "⚠️ No he atendido este encargo: {motivo}. Programator no descarga modelos por su cuenta. \
          La revisión de modelos busca los que caben en esta tarjeta, los descarga y los prueba en \
          el banco; se hace en la carpeta donde está instalado Programator, con Programator y tu \
          agente abiertos allí, con un encargo «{}». Este encargo queda cerrado: cuando haya un \

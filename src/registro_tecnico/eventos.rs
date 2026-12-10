@@ -7,6 +7,7 @@
 //! queda con el último componente de una ruta y solo con letras, cifras y `._- `; y la huella de un
 //! encargo, por [`Huella`], que solo admite sus 16 cifras hexadecimales.
 
+use crate::motor::compilacion::NumeroDeCompilacion;
 use crate::protocolo::identificador::LARGO_DEL_IDENTIFICADOR;
 use std::time::Duration;
 
@@ -141,9 +142,12 @@ impl Huella {
 }
 
 /// El tipo de un rechazo de `llama-server`, contrastado con una lista fija: los `type_str` de
-/// `format_error_response` en `tools/server/server-common.cpp`, etiqueta `b10993` de
+/// `format_error_response` en `tools/server/server-common.cpp`, etiqueta `b12977` de
 /// ggml-org/llama.cpp
-/// (https://raw.githubusercontent.com/ggml-org/llama.cpp/b10993/tools/server/server-common.cpp).
+/// (https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-common.cpp#L99-L142),
+/// los mismos ocho que en b10993. Son también los únicos `…_error` que escribe a mano el resto de
+/// `tools/server` de b12977 (el 401 de la clave y el 403 de `--cors-origins` en
+/// `server-http.cpp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TipoDeRechazo {
     /// `invalid_request_error` (HTTP 400).
@@ -166,7 +170,7 @@ pub enum TipoDeRechazo {
     Otro,
 }
 
-/// La lista fija: el `type` del JSON de error de llama-server b10993 y su tipo.
+/// La lista fija: el `type` del JSON de error de llama-server b12977 y su tipo.
 pub const TIPOS_DE_RECHAZO: [(&str, TipoDeRechazo); 8] = [
     ("invalid_request_error", TipoDeRechazo::PeticionInvalida),
     ("authentication_error", TipoDeRechazo::Autenticacion),
@@ -315,8 +319,34 @@ pub enum EventoTecnico {
         linea: u32,
         hilo: Option<Identificador>,
     },
+    /// Al arrancar, la puesta al día del motor probó una compilación descargada: la compilación
+    /// que había, la nueva y en qué quedó. Solo números y una enumeración: nunca rutas.
+    MotorPuestoAlDia {
+        anterior: Option<NumeroDeCompilacion>,
+        nueva: NumeroDeCompilacion,
+        resultado: ResultadoDeLaPuestaAlDia,
+    },
     /// Terminó la sesión.
     SesionTerminada { fin: FinDeLaSesion },
+}
+
+/// En qué quedó la adopción de una compilación del motor al arrancar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultadoDeLaPuestaAlDia {
+    /// Pasó la comprobación y es el motor desde ahora.
+    Adoptada,
+    /// No pasó la comprobación: sigue la anterior y esta no se vuelve a probar.
+    Rechazada,
+}
+
+impl ResultadoDeLaPuestaAlDia {
+    /// Su nombre en el registro.
+    pub fn nombre(self) -> &'static str {
+        match self {
+            ResultadoDeLaPuestaAlDia::Adoptada => "adoptada",
+            ResultadoDeLaPuestaAlDia::Rechazada => "rechazada",
+        }
+    }
 }
 
 impl EventoTecnico {
@@ -339,7 +369,11 @@ impl EventoTecnico {
             | Self::Rechazo { .. }
             | Self::CuentaNoDisponible
             | Self::NovedadesRecortadas { .. }
-            | Self::EncargoCortado { .. } => Gravedad::Aviso,
+            | Self::EncargoCortado { .. }
+            | Self::MotorPuestoAlDia {
+                resultado: ResultadoDeLaPuestaAlDia::Rechazada,
+                ..
+            } => Gravedad::Aviso,
             Self::LineaDelMotor { nivel: 'E', .. } => Gravedad::Error,
             Self::LineaDelMotor { nivel: 'W', .. } => Gravedad::Aviso,
             _ => Gravedad::Info,
@@ -436,6 +470,24 @@ mod pruebas {
         assert_eq!(
             EventoTecnico::CuentaNoDisponible.origen(),
             Origen::Programator
+        );
+    }
+
+    /// Una compilación rechazada al ponerse al día es un aviso; una adoptada, información.
+    #[test]
+    fn la_puesta_al_dia_rechazada_es_un_aviso() {
+        let evento = |resultado| EventoTecnico::MotorPuestoAlDia {
+            anterior: None,
+            nueva: NumeroDeCompilacion::desde_texto("b1").unwrap(),
+            resultado,
+        };
+        assert_eq!(
+            evento(ResultadoDeLaPuestaAlDia::Rechazada).gravedad(),
+            Gravedad::Aviso
+        );
+        assert_eq!(
+            evento(ResultadoDeLaPuestaAlDia::Adoptada).gravedad(),
+            Gravedad::Info
         );
     }
 

@@ -41,23 +41,24 @@ done
 # escondido en mitad del script.
 # ---------------------------------------------------------------------------------------------
 
-# La compilacion de llama.cpp con la que se ha desarrollado y medido Programator. No es la mas
-# reciente a proposito: es la que esta verificada. La 0.11.0 hara configurable este numero.
-VERSION_DEL_MOTOR="b10993"
+# La compilacion de llama.cpp que se instala no se escribe aqui: es la que nombra «fabrica» en
+# «motor/compatibles.toml», la lista de compilaciones comprobadas con Programator, junto con sus
+# paquetes, sus sumas y sus tamanos. Programator lee el mismo fichero, asi que los dos no pueden
+# discrepar.
+LISTA_DE_COMPILACIONES="motor/compatibles.toml"
 
-# Ojo a una diferencia con Windows: alli la compilacion publicada va contra CUDA 12.4 y aqui
-# contra la 12.8. No es una incoherencia del script, es lo que publica llama.cpp para cada
-# sistema. Tu controlador tiene que ser igual o mas nuevo que esa version.
-MOTOR_NOMBRE="llama-${VERSION_DEL_MOTOR}-bin-ubuntu-cuda-12.8-x64.tar.gz"
-MOTOR_URL="https://github.com/ggml-org/llama.cpp/releases/download/${VERSION_DEL_MOTOR}/${MOTOR_NOMBRE}"
-MOTOR_SHA="4c31cc63e8a9436a113875e538bc59685ad927f44ee8d992b26789730ecb8f98"
-MOTOR_BYTES=168895037
+# La variante que instala este guion. Ojo a una diferencia con Windows: alli la compilacion
+# publicada va contra CUDA 12.4 y aqui contra la 12.8. No es una incoherencia del script, es lo que
+# publica llama.cpp para cada sistema. Tu controlador tiene que ser igual o mas nuevo que esa
+# version. Son dos paquetes: el motor y la biblioteca de calculo de NVIDIA, que va aparte.
+VARIANTE_DEL_MOTOR="linux-cuda-12.8-x64"
 
-# La biblioteca de calculo de NVIDIA que el motor necesita para usar la tarjeta.
-CUDART_NOMBRE="cudart-llama-${VERSION_DEL_MOTOR}-bin-ubuntu-cuda-12.8-x64.tar.gz"
-CUDART_URL="https://github.com/ggml-org/llama.cpp/releases/download/${VERSION_DEL_MOTOR}/${CUDART_NOMBRE}"
-CUDART_SHA="2133934a926943ab2edbf48f655ad89f694416f93b65ffc4aac6158cb003e99e"
-CUDART_BYTES=594373452
+# Donde se publican los paquetes de cada compilacion de llama.cpp.
+PUBLICACIONES_DE_LLAMA="https://github.com/ggml-org/llama.cpp/releases/download"
+
+# Lo que se anota junto al motor instalado: que compilacion y que variante son. Programator lo lee
+# para saber si el motor es suyo y si hay otro mas nuevo.
+NOMBRE_DE_LA_FICHA_DEL_MOTOR="motor.toml"
 
 # El modelo con el que se ha medido todo lo que dice la carpeta «evaluacion». Programator no esta
 # atado a el: cualquier GGUF vale, y se elige en «[motor] modelo» del TOML.
@@ -74,6 +75,73 @@ MARGEN_DE_DISCO_GIB=3
 # ---------------------------------------------------------------------------------------------
 # UTILIDADES
 # ---------------------------------------------------------------------------------------------
+
+# Lee de la lista de compilaciones la de fabrica y sus paquetes de esta variante. Deja la
+# compilacion en VERSION_DEL_MOTOR y los paquetes en PAQUETES_NOMBRE, PAQUETES_SHA y
+# PAQUETES_BYTES.
+#
+# La lista es TOML, pero escrita a proposito para poder leerla linea a linea sin un lector de TOML:
+# cada clave que importa va en su linea, como «clave = "valor"» o «clave = numero». Termina con 1
+# si falta algo, para que el guion se pare en vez de descargar a ciegas.
+leer_compilacion_de_fabrica() {
+    local ruta="$1" variante="$2"
+    [ -f "$ruta" ] || return 1
+    local re_compilacion='^[[:space:]]*\[\[compilacion\]\][[:space:]]*$'
+    local re_paquete='^[[:space:]]*\[\[compilacion\.paquete\]\][[:space:]]*$'
+    local re_clave='^[[:space:]]*([a-z0-9_]+)[[:space:]]*=[[:space:]]*("([^"]*)"|([0-9]+))[[:space:]]*$'
+    local re_huella='^[0-9a-fA-F]{64}$'
+    local re_numero='^[0-9]+$'
+    local fabrica="" version="" seccion="raiz" linea clave valor actual=-1 i
+    local -a de_version=() de_variante=() de_nombre=() de_sha=() de_bytes=()
+    while IFS= read -r linea || [ -n "$linea" ]; do
+        linea="${linea%$'\r'}"
+        if [[ $linea =~ $re_compilacion ]]; then
+            seccion="compilacion"
+            version=""
+            continue
+        fi
+        if [[ $linea =~ $re_paquete ]]; then
+            seccion="paquete"
+            actual=${#de_version[@]}
+            de_version+=("$version")
+            de_variante+=("")
+            de_nombre+=("")
+            de_sha+=("")
+            de_bytes+=("")
+            continue
+        fi
+        [[ $linea =~ $re_clave ]] || continue
+        clave="${BASH_REMATCH[1]}"
+        valor="${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+        case "$seccion:$clave" in
+            raiz:fabrica)          fabrica="$valor" ;;
+            compilacion:version)   version="$valor" ;;
+            paquete:variante)      de_variante[actual]="$valor" ;;
+            paquete:nombre)        de_nombre[actual]="$valor" ;;
+            paquete:sha256)        de_sha[actual]="$valor" ;;
+            paquete:bytes)         de_bytes[actual]="$valor" ;;
+        esac
+    done < "$ruta"
+    [ -n "$fabrica" ] || return 1
+
+    PAQUETES_NOMBRE=()
+    PAQUETES_SHA=()
+    PAQUETES_BYTES=()
+    for i in "${!de_version[@]}"; do
+        if [ "${de_version[i]}" != "$fabrica" ] || [ "${de_variante[i]}" != "$variante" ]; then
+            continue
+        fi
+        [[ ${de_sha[i]} =~ $re_huella ]] || return 1
+        [[ ${de_bytes[i]} =~ $re_numero ]] || return 1
+        [ "${de_bytes[i]}" -gt 0 ] || return 1
+        case "${de_nombre[i]}" in ""|*/*|*\\*|*..*) return 1 ;; esac
+        PAQUETES_NOMBRE+=("${de_nombre[i]}")
+        PAQUETES_SHA+=("$(printf '%s' "${de_sha[i]}" | tr 'A-F' 'a-f')")
+        PAQUETES_BYTES+=("${de_bytes[i]}")
+    done
+    [ "${#PAQUETES_NOMBRE[@]}" -gt 0 ] || return 1
+    VERSION_DEL_MOTOR="$fabrica"
+}
 
 titulo() { printf '\n=== %s ===\n' "$1"; }
 bien()   { printf '  %s\n' "$1"; }
@@ -212,7 +280,18 @@ if [ ! -f "$AQUI/programator.ejemplo.toml" ]; then
     exit 1
 fi
 
-NECESARIO_GIB=$(awk "BEGIN {printf \"%.0f\", ($MOTOR_BYTES + $CUDART_BYTES) * 2 / 1073741824 + $MARGEN_DE_DISCO_GIB}")
+if ! leer_compilacion_de_fabrica "$AQUI/$LISTA_DE_COMPILACIONES" "$VARIANTE_DEL_MOTOR"; then
+    alto "no se ha podido leer la compilacion del motor de «$LISTA_DE_COMPILACIONES». Tiene que"
+    alto "estar junto a este script, nombrar la de fabrica y traer sus paquetes para"
+    alto "«$VARIANTE_DEL_MOTOR». Vuelve a descargar el paquete de Programator."
+    exit 1
+fi
+PESO_DEL_MOTOR=0
+for bytes in "${PAQUETES_BYTES[@]}"; do
+    PESO_DEL_MOTOR=$((PESO_DEL_MOTOR + bytes))
+done
+
+NECESARIO_GIB=$(awk "BEGIN {printf \"%.0f\", $PESO_DEL_MOTOR * 2 / 1073741824 + $MARGEN_DE_DISCO_GIB}")
 if [ "$SIN_MODELO" -eq 0 ]; then
     NECESARIO_GIB=$(awk "BEGIN {printf \"%.0f\", $NECESARIO_GIB + $MODELO_BYTES / 1073741824}")
 fi
@@ -246,12 +325,16 @@ mkdir -p "$HERRAMIENTAS" "$DESCARGAS"
 if [ -x "$HERRAMIENTAS/llama-server" ] && [ "$REHACER" -eq 0 ]; then
     bien "«herramientas/llama-server» ya esta. Se salta el motor entero."
 else
-    asegurar_pieza "$MOTOR_NOMBRE" "$MOTOR_URL" "$MOTOR_SHA" "$MOTOR_BYTES" "$DESCARGAS" || exit 1
-    asegurar_pieza "$CUDART_NOMBRE" "$CUDART_URL" "$CUDART_SHA" "$CUDART_BYTES" "$DESCARGAS" || exit 1
+    for i in "${!PAQUETES_NOMBRE[@]}"; do
+        asegurar_pieza "${PAQUETES_NOMBRE[i]}" \
+            "$PUBLICACIONES_DE_LLAMA/$VERSION_DEL_MOTOR/${PAQUETES_NOMBRE[i]}" \
+            "${PAQUETES_SHA[i]}" "${PAQUETES_BYTES[i]}" "$DESCARGAS" || exit 1
+    done
 
     echo "  Descomprimiendo en «herramientas/»..."
-    tar -xzf "$DESCARGAS/$MOTOR_NOMBRE" -C "$HERRAMIENTAS"
-    tar -xzf "$DESCARGAS/$CUDART_NOMBRE" -C "$HERRAMIENTAS"
+    for nombre in "${PAQUETES_NOMBRE[@]}"; do
+        tar -xzf "$DESCARGAS/$nombre" -C "$HERRAMIENTAS"
+    done
 
     # Los paquetes de Linux suelen traer los binarios dentro de «build/bin/». Si es asi, se suben
     # a la raiz de «herramientas/», que es donde apunta el TOML de ejemplo.
@@ -271,6 +354,8 @@ else
         exit 1
     fi
     chmod +x "$HERRAMIENTAS/llama-server"
+    printf '# Lo escribe el guion de preparacion al instalar el motor en esta carpeta.\ncompilacion = "%s"\nvariante = "%s"\n' \
+        "$VERSION_DEL_MOTOR" "$VARIANTE_DEL_MOTOR" > "$HERRAMIENTAS/$NOMBRE_DE_LA_FICHA_DEL_MOTOR"
     bien "Motor colocado en «herramientas/»."
 fi
 

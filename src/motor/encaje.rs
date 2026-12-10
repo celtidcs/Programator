@@ -16,7 +16,7 @@ mod reparto;
 
 pub use en_cpu::EnCpu;
 
-use super::cabida::{cabida, Cabida};
+use super::cabida::{cabida, por_que_no_se_puede_usar, Cabida, FicheroDelModelo};
 use super::gguf;
 use super::hardware::Gpu;
 use super::mensajes::{
@@ -34,10 +34,9 @@ use std::path::Path;
 pub enum Encaje {
     /// Cabe entero, capa de salida incluida. `total` son las capas que tiene el modelo.
     Completo { total: u32 },
-    /// `en_gpu` capas de las `total` del modelo; el resto irá por CPU. `0 < en_gpu <= total`:
-    /// cuando `en_gpu == total`, las capas caben todas pero `fuera_de_capa` —embeddings, salida y
-    /// normalización final— no cupo con ellas, así que la salida se queda en CPU y por eso este
-    /// desenlace no es `Completo`.
+    /// Las `en_gpu` últimas capas de las `total` del modelo, con la de salida; el resto irá por
+    /// CPU. `0 < en_gpu < total`: llama.cpp sube la salida en cuanto sube alguna capa, así que no
+    /// hay carga con todas las capas en la tarjeta y la salida fuera.
     Parcial { en_gpu: u32, total: u32 },
     /// No cabe ni la primera capa.
     NadaEnGpu,
@@ -152,6 +151,24 @@ pub fn cabida_en_el_equipo(
     }
 }
 
+/// Por qué el ciclo no atendería un encargo con `modelo` en este equipo: falta su fichero, o no
+/// cabe según [`cabida_en_el_equipo`]. Es la decisión que toma el ciclo antes de cargar un modelo,
+/// y el arranque la usa para avisar en cuanto empieza. `None` si se puede, o si no se sabe (sin
+/// tarjeta medida, o sin poder calcular el encaje): en la duda se intenta. Abre el fichero del
+/// modelo, solo su cabecera y su tabla de tensores.
+pub fn por_que_no_se_atiende(
+    config: &MotorConfig,
+    modelo: &Path,
+    gpu: Option<&Gpu>,
+    tope_ram: Option<u64>,
+) -> Option<String> {
+    if !modelo.is_file() {
+        return por_que_no_se_puede_usar(modelo, FicheroDelModelo::Falta, None);
+    }
+    let cabida = gpu.map(|gpu| cabida_en_el_equipo(config, modelo, gpu, tope_ram));
+    por_que_no_se_puede_usar(modelo, FicheroDelModelo::Esta, cabida.as_ref())
+}
+
 /// Los bytes que deja en la RAM una carga con `capas` en la tarjeta y `en_cpu` en la CPU. `None`
 /// si el modelo no se deja leer o le falta algún dato.
 pub fn ram_calculada(
@@ -250,19 +267,20 @@ fn resolver_fijas(
 ) -> Resolucion {
     let calculo = calcular(config, modelo, gpu);
     let aviso = aviso_del_calculo(&calculo, gpu, &config.reparto);
+    let de_las_fijadas = aviso_de_las_fijadas(&calculo, &aviso, fijadas);
     let en_cpu = calculo.en_cpu;
     let (Some(tope), Some(mib)) = (tope, config.vram_maxima_mib) else {
         // Sin tope, un número escrito en el TOML se transcribe tal cual: como mucho se avisa.
         return Resolucion {
             capas: fijadas,
-            aviso,
+            aviso: de_las_fijadas,
             en_cpu,
         };
     };
     let Some(gpu) = gpu else {
         return Resolucion {
             capas: fijadas,
-            aviso: aviso_tope_sin_tarjeta(&aviso, mib),
+            aviso: aviso_tope_sin_tarjeta(&de_las_fijadas, mib),
             en_cpu,
         };
     };
@@ -281,9 +299,20 @@ fn resolver_fijas(
         },
         _ => Resolucion {
             capas: fijadas,
-            aviso,
+            aviso: de_las_fijadas,
             en_cpu: del_tope.en_cpu,
         },
+    }
+}
+
+/// El aviso de un número de capas fijado en `capas_gpu`: lo que dice el cálculo y las capas que de
+/// verdad se piden (en el banco, con `capas_gpu = 34`: «caben 24…» y se pidieron 34). Si no se
+/// pudo calcular, el aviso del cálculo hablaría de las capas de cuando no se sabe, y no son las
+/// que se piden.
+fn aviso_de_las_fijadas(calculo: &Calculo, aviso: &str, fijadas: u32) -> String {
+    match &calculo.encaje {
+        Encaje::NoCalculable { motivo } => mensajes::fijadas_sin_calculo(motivo, fijadas),
+        _ => mensajes::aviso_con_las_fijadas(aviso, fijadas),
     }
 }
 
@@ -560,8 +589,9 @@ mod pruebas_resolver {
 
     #[test]
     fn la_vram_calculada_de_una_carga_cuenta_lo_que_va_a_la_tarjeta() {
-        // Las cifras de `gguf_con_ffn`: 1 114 112 de pesos y 139 264 de caché por capa, 65 536
-        // fuera de capa.
+        // Las cifras de `gguf_con_ffn`: 1 114 112 de pesos y 139 264 de caché por capa, y 65 536
+        // de `token_embd`, que se queda en el equipo y, como no hay `output.weight`, sube copiado
+        // como salida. Con `--n-gpu-layers n` suben las n - 1 últimas capas y la salida.
         let (_dir, ruta) = gguf_con_ffn("ffn_up");
         let config = con_reparto(Default::default());
         let nada = EnCpu::default();
@@ -579,10 +609,14 @@ mod pruebas_resolver {
         );
         assert_eq!(
             calculada(&config, 4, nada),
-            Some(5_013_504),
-            "sin la salida"
+            Some(3 * 1_253_376 + 65_536),
+            "tres capas y la salida"
         );
-        assert_eq!(calculada(&config, 1, nada), Some(1_253_376));
+        assert_eq!(
+            calculada(&config, 1, nada),
+            Some(65_536),
+            "solo la salida, sin ninguna capa"
+        );
         assert_eq!(calculada(&config, 0, nada), Some(0));
         assert_eq!(calculada(&config, 5, dos_ffn), Some(2_981_888));
         let mut sin_cache = config.clone();
@@ -646,14 +680,14 @@ mod pruebas_resolver {
         assert_eq!(resolver(&config, &ruta, Some(&tarjeta), None).capas, 0);
     }
 
-    /// Con 2,5 MiB caben dos capas del modelo de juguete (1 MiB de pesos y unos 136 KiB de caché
-    /// cada una). En la RAM quedan las otras dos, los 256 KiB de fuera de capa y su caché: algo
-    /// más de 2,5 MiB.
+    /// Con 2,75 MiB caben dos capas del modelo de juguete (1 MiB de pesos y unos 136 KiB de caché
+    /// cada una) y la salida, que es la copia de los 256 KiB de `token_embd`. En la RAM quedan las
+    /// otras dos, los 256 KiB de fuera de capa y su caché: algo más de 2,5 MiB.
     #[test]
     fn a4_a5_con_tope_de_ram_cabe_lo_que_deja_en_la_ram_dentro_del_tope() {
         let (_dir, ruta) = gguf_de_juguete();
         let config = config(CapasGpu::Auto, 512);
-        let tarjeta = gpu(5 * 512 * 1024);
+        let tarjeta = gpu(11 * 256 * 1024);
         let mib = BYTES_POR_MIB;
 
         assert_eq!(
@@ -680,9 +714,16 @@ mod pruebas_resolver {
             }
         );
         assert_eq!(
-            cabida_en_el_equipo(&config, &ruta, &gpu(100 * mib), Some(0)),
+            cabida_en_el_equipo(&config, &ruta, &gpu(100 * mib), Some(mib)),
             Cabida::Entero,
-            "con tope 0, el que cabe entero en la tarjeta sí"
+            "el que cabe entero en la tarjeta solo deja en la RAM la entrada, 256 KiB"
+        );
+        assert!(
+            matches!(
+                cabida_en_el_equipo(&config, &ruta, &gpu(100 * mib), Some(0)),
+                Cabida::NoCabeEnLaRam { tope_mib: 0, .. }
+            ),
+            "la entrada no sube nunca a la tarjeta: con tope 0 no cabe ni entero"
         );
     }
 
@@ -695,13 +736,21 @@ mod pruebas_resolver {
         let en_ram = |capas| ram_calculada(&config, &ruta, capas, EnCpu::default()).unwrap();
         let cache = (en_ram(0) - 4 * capa - fuera) / 4;
         assert!(cache > 0, "la caché de una capa");
-        assert_eq!(en_ram(5), 0, "entero en la tarjeta, nada en la RAM");
-        assert_eq!(en_ram(2), 2 * capa + fuera + 2 * cache);
+        assert_eq!(
+            en_ram(5),
+            fuera,
+            "entero en la tarjeta: en la RAM solo la entrada, que llama.cpp nunca sube"
+        );
+        assert_eq!(
+            en_ram(3),
+            2 * capa + fuera + 2 * cache,
+            "con 3 suben dos capas y la salida"
+        );
         let mut cache_fuera = config.clone();
         cache_fuera.reparto.cache_en_cpu = true;
         assert_eq!(
             ram_calculada(&cache_fuera, &ruta, 5, EnCpu::default()),
-            Some(4 * cache)
+            Some(fuera + 4 * cache)
         );
     }
 
@@ -754,14 +803,13 @@ mod pruebas_resolver {
     }
 
     #[test]
-    fn mas_conversaciones_en_paralelo_dejan_menos_capas_en_la_gpu() {
-        // El defecto que esta prueba cierra, medido el 22/09/2026: `llama-server` reserva la caché
-        // KV **una vez por secuencia**, y el encaje la contaba una sola vez. Con los cuatro slots
-        // que el motor trae por defecto, el consumo real era cuatro veces el calculado y el
-        // reparto se decidía sobre un presupuesto que no existía.
+    fn mas_conversaciones_en_paralelo_se_reparten_la_misma_cache() {
+        // `llama-server` reparte el contexto entre las secuencias de `--parallel`: cada una tiene
+        // `contexto / paralelo` celdas, y la caché entera es la del contexto, no la del contexto
+        // por cada conversación. Contarla una vez por conversación pedía cuatro veces la memoria
+        // con cuatro, y dejaba en la CPU capas que cabían.
         // El modelo de juguete son cuatro capas de 1 MiB. Con contexto 2048 y caché q8_0, cada
-        // capa carga además unos 0,53 MiB de caché por secuencia. Con estos 5 MB de tarjeta salen
-        // tres capas si hay una sola secuencia y una sola si hay cuatro: la diferencia se ve.
+        // capa carga además unos 0,53 MiB de caché, haya una conversación o cuatro.
         let (_dir, ruta) = gguf_de_juguete();
         let tarjeta = gpu(5_000_000);
 
@@ -773,10 +821,11 @@ mod pruebas_resolver {
         let con_una = resolver(&una, &ruta, Some(&tarjeta), None).capas;
         let con_cuatro = resolver(&cuatro, &ruta, Some(&tarjeta), None).capas;
 
-        assert!(
-            con_cuatro < con_una,
-            "cuatro secuencias reservan cuatro cachés y deben caber menos capas: \
-             con paralelo=1 salieron {con_una} y con paralelo=4, {con_cuatro}"
+        assert!(con_una > 0, "con 5 MB tiene que subir algo: {con_una}");
+        assert_eq!(
+            con_cuatro, con_una,
+            "cuatro secuencias se reparten la misma caché: con paralelo=1 salieron {con_una} y \
+             con paralelo=4, {con_cuatro}"
         );
     }
 
@@ -848,6 +897,84 @@ mod pruebas_resolver {
         );
     }
 
+    /// La decisión del ciclo antes de cargar: el fichero que falta, la cabida de la tarjeta entera
+    /// con la regla de los tres cuartos o con el tope de RAM, y en la duda se intenta.
+    #[test]
+    fn el_ciclo_no_atiende_lo_que_falta_o_no_cabe_y_en_la_duda_si() {
+        let (dir, ruta) = gguf_de_juguete();
+        let config = config(CapasGpu::Auto, 512);
+        // Ocupada ahora: la decisión cuenta con la tarjeta entera, no con la memoria libre.
+        let tarjeta = Gpu {
+            vram_libre: 0,
+            ..gpu(11 * 256 * 1024)
+        };
+        let motivo = por_que_no_se_atiende(&config, &ruta, Some(&tarjeta), None).unwrap();
+        assert!(motivo.contains("2 de sus 4 capas"), "{motivo}");
+        assert_eq!(
+            por_que_no_se_atiende(&config, &ruta, Some(&tarjeta), Some(3 * BYTES_POR_MIB)),
+            None
+        );
+        assert_eq!(por_que_no_se_atiende(&config, &ruta, None, None), None);
+        let falta = dir.path().join("no-esta.gguf");
+        let motivo = por_que_no_se_atiende(&config, &falta, Some(&tarjeta), None).unwrap();
+        assert!(motivo.contains("falta el fichero"), "{motivo}");
+    }
+
+    /// Visto en el banco con `capas_gpu = 34`: la línea decía «caben 24…» y se pidieron 34. Con
+    /// un número fijo, el aviso dice las capas que de verdad se piden y que las fija la
+    /// configuración.
+    #[test]
+    fn con_capas_fijas_el_aviso_dice_las_que_se_piden() {
+        let (_dir, ruta) = gguf_de_juguete();
+        let tarjeta = gpu(11 * 256 * 1024);
+        let resolucion = resolver(
+            &config(CapasGpu::Fijas(3), 512),
+            &ruta,
+            Some(&tarjeta),
+            None,
+        );
+        assert_eq!(resolucion.capas, 3);
+        assert!(
+            resolucion.aviso.contains("caben 2 de 4"),
+            "{}",
+            resolucion.aviso
+        );
+        assert!(
+            resolucion
+                .aviso
+                .contains("se piden 3 capas, las que fija capas_gpu"),
+            "{}",
+            resolucion.aviso
+        );
+
+        // Con un tope en el que caben, también.
+        let mut con_tope = config(CapasGpu::Fijas(3), 512);
+        con_tope.vram_maxima_mib = Some(100);
+        let resolucion = resolver(&con_tope, &ruta, Some(&gpu(100 * BYTES_POR_MIB)), None);
+        assert_eq!(resolucion.capas, 3);
+        assert!(
+            resolucion
+                .aviso
+                .contains("se piden 3 capas, las que fija capas_gpu"),
+            "{}",
+            resolucion.aviso
+        );
+
+        // Sin cálculo, no habla de las 99 capas de cuando no se sabe: se piden las fijadas.
+        let mut sin_calculo = config(CapasGpu::Fijas(11), 512);
+        sin_calculo.cache_kv = "q3_k".to_string();
+        let resolucion = resolver(&sin_calculo, &ruta, Some(&tarjeta), None);
+        assert_eq!(resolucion.capas, 11);
+        assert!(!resolucion.aviso.contains("99"), "{}", resolucion.aviso);
+        assert!(
+            resolucion
+                .aviso
+                .contains("se piden 11 capas, las que fija capas_gpu"),
+            "{}",
+            resolucion.aviso
+        );
+    }
+
     #[test]
     fn el_encaje_en_la_tarjeta_mira_la_memoria_total_y_el_tope_no_la_libre() {
         let (_dir, ruta) = gguf_de_juguete();
@@ -863,9 +990,10 @@ mod pruebas_resolver {
             "con la tarjeta llena ahora, el modelo cabe igual en ella"
         );
 
-        // Con un tope de 2 MiB solo caben dos capas de 1 MiB, aunque la tarjeta tenga 16 GiB.
+        // Con un tope de 3 MiB solo caben dos capas de 1 MiB y la salida de 256 KiB, aunque la
+        // tarjeta tenga 16 GiB.
         let mut con_tope = config(CapasGpu::Auto, 0);
-        con_tope.vram_maxima_mib = Some(2);
+        con_tope.vram_maxima_mib = Some(3);
         con_tope.margen_vram_mib = 0;
         assert_eq!(
             encaje_en_tarjeta(&con_tope, &ruta, &ocupada),
@@ -893,12 +1021,13 @@ mod pruebas_resolver {
     #[test]
     fn el_aviso_del_reparto_parcial_dice_cuantas_capas_van_a_cada_sitio() {
         let (_dir, ruta) = gguf_de_juguete();
-        // Dos capas de 1 MiB caben en 2,5 MiB; las cuatro más los embeddings, no.
-        let vram = 2 * 1024 * 1024 + 512 * 1024;
+        // Dos capas de 1 MiB, con su caché y la salida de 256 KiB, caben en 2,75 MiB; las cuatro,
+        // no. Con dos capas y la salida, `--n-gpu-layers` es 3.
+        let vram = 11 * 256 * 1024;
 
         let resolucion = resolver(&config(CapasGpu::Auto, 512), &ruta, Some(&gpu(vram)), None);
 
-        assert_eq!(resolucion.capas, 2);
+        assert_eq!(resolucion.capas, 3);
         assert!(
             resolucion.aviso.contains("de 4"),
             "el aviso tiene que decir cuántas de cuántas: {}",
@@ -932,7 +1061,8 @@ mod pruebas_resolver {
     #[test]
     fn auto_no_pasa_del_tope_aunque_sobre_memoria() {
         let (_dir, ruta) = gguf_de_juguete();
-        // Con 3 MiB caben dos capas de 1 MiB con su caché; la tarjeta tiene 16 GiB libres.
+        // Con 3 MiB caben dos capas de 1 MiB con su caché y la salida, que en llama.cpp es
+        // `--n-gpu-layers 3`; la tarjeta tiene 16 GiB libres.
         let resolucion = resolver(
             &con_tope(CapasGpu::Auto, 3),
             &ruta,
@@ -940,7 +1070,7 @@ mod pruebas_resolver {
             None,
         );
 
-        assert_eq!(resolucion.capas, 2);
+        assert_eq!(resolucion.capas, 3);
         assert!(
             resolucion.aviso.contains("tope de 3 MiB"),
             "{}",
@@ -993,7 +1123,7 @@ mod pruebas_resolver {
     #[test]
     fn un_tope_mayor_que_la_libre_no_cambia_nada() {
         let (_dir, ruta) = gguf_de_juguete();
-        let vram = 2 * 1024 * 1024 + 512 * 1024;
+        let vram = 11 * 256 * 1024;
 
         let resolucion = resolver(
             &con_tope(CapasGpu::Auto, 1000),
@@ -1002,7 +1132,7 @@ mod pruebas_resolver {
             None,
         );
 
-        assert_eq!(resolucion.capas, 2, "manda la libre, que es menor");
+        assert_eq!(resolucion.capas, 3, "manda la libre, que es menor");
     }
 
     #[test]
@@ -1101,7 +1231,7 @@ mod pruebas_resolver {
             None,
         );
 
-        assert_eq!(resolucion.capas, 2);
+        assert_eq!(resolucion.capas, 3, "dos capas y la salida");
         assert!(
             resolucion.aviso.contains("no caben en el tope"),
             "{}",

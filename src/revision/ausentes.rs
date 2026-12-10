@@ -8,7 +8,9 @@
 use crate::motor::fichero_de_modelo::con_extension;
 use crate::registro::modelo::{EntradaDeModelo, Origen, Registro};
 
-use super::propuesta::{proponer, tiene_fichero, Categoria, Entrada, ParaRetirar, Propuesta};
+use super::propuesta::{
+    lo_carga_todo, proponer, tiene_fichero, Categoria, Entrada, ParaRetirar, Propuesta,
+};
 
 /// El tamaño que se pone al fichero de un ausente cuyo origen no lo guarda. El mayor posible: en
 /// el desempate por tamaño va detrás de cualquier tamaño real y, entre dos desconocidos, decide
@@ -59,6 +61,9 @@ pub fn clasificar(
         tarjeta,
         en_modelos: &como_si_estuvieran,
         modelo_en_uso,
+        // Los ausentes no tienen cabecera que leer, y todos se midieron, así que se cargaron:
+        // si el motor no los carga ya, lo dirá al cargarlos, después de reponerlos.
+        lo_carga: &lo_carga_todo,
     });
     repartir(&ausentes, &propuesta)
 }

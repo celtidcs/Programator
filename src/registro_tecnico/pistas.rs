@@ -129,6 +129,13 @@ pub fn pista_de(error: &Error) -> Pista {
             "la revisión de modelos falló: Hugging Face no respondió o la sección [revision] no vale",
             "la sección [revision] y `src/revision/`",
         ),
+        Error::ModeloQueElMotorNoCarga(_) => (
+            Componente::Revision,
+            "ModeloQueElMotorNoCarga",
+            "un modelo que el motor instalado no carga no se descargó: su arquitectura o su \
+             pre-tokenizador son más nuevos que el motor",
+            "la columna «Motor» de la tabla de modelos y `src/revision/motor_del_equipo.rs`",
+        ),
         Error::Pendientes(_) => (
             Componente::Arnes,
             "Pendientes",
@@ -146,6 +153,13 @@ pub fn pista_de(error: &Error) -> Pista {
             "RegistroDeEntregas",
             "el registro de entregas no se puede leer",
             "`src/arnes/entregas/disco.rs`",
+        ),
+        Error::PuestaAlDiaDelMotor(_) => (
+            Componente::Motor,
+            "PuestaAlDiaDelMotor",
+            "la puesta al día del motor no pudo traer la lista de compilaciones, descargar una, \
+             adoptarla o volver a la anterior: sin red, sin espacio o un fichero del motor en uso",
+            "la carpeta «herramientas», `[actualizaciones] motor` y `src/motor/puesta_al_dia/`",
         ),
     };
     Pista {
@@ -220,9 +234,11 @@ pub(crate) mod pruebas {
             Error::Registro(texto()),
             Error::Aislamiento(texto()),
             Error::Revision(texto()),
+            Error::ModeloQueElMotorNoCarga(texto()),
             Error::Pendientes(texto()),
             Error::RegistroDeEncargos(texto()),
             Error::RegistroDeEntregas(texto()),
+            Error::PuestaAlDiaDelMotor(texto()),
         ]
     }
 

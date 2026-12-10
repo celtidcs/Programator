@@ -4,7 +4,9 @@
 //! `bibliotecas/aviso-version-github` y conectada según su `documentacion/norma-de-integracion.md`
 //! (el módulo `aviso_de_version` de su `examples/integracion_de_referencia.rs`).
 //!
-//! **Solo avisa.** No descarga nada, no reemplaza el ejecutable y no decide nada por el usuario.
+//! **Solo avisa.** No descarga ninguna versión, no reemplaza el ejecutable y no decide nada por el
+//! usuario. El mismo hilo pide además la lista de compilaciones del motor, que pone al día
+//! `motor::puesta_al_dia` con sus propias reglas.
 //! Y **nunca puede impedir que Programator arranque ni atienda encargos**: la consulta va en un
 //! hilo de trabajo mientras el arranque mide la máquina, y sin red, con GitHub caído o con una
 //! respuesta que no se entiende, el arranque sigue igual y la consola dice que no se pudo
@@ -19,6 +21,7 @@
 //!   arranque.
 
 use crate::config::Actualizaciones;
+use crate::motor::puesta_al_dia::lista_remota::FalloAlPedirLaLista;
 use aviso_version_github::{
     comprobar, proxy_del_sistema, AjustesDeVersionNueva, AvisoDeVersionNueva, ConsultaDeVersion,
     ConsultaHttps, FalloDeComprobacion, OrigenDeLasVersiones, ProgramaQueConsulta,
@@ -88,22 +91,64 @@ pub fn consulta_real(origen: &OrigenDeLasVersiones) -> Box<dyn ConsultaDeVersion
     }
 }
 
+/// Un trabajo más para el hilo del aviso, que corre después de la comprobación de versión: la
+/// puesta al día del motor. Recibe con qué pedir a GitHub la lista de compilaciones comprobadas
+/// (`motor/compatibles.toml` de la rama principal, por la API de contenidos), con la misma
+/// consulta, el mismo proxy y el mismo tiempo de espera que el aviso; el fallo llega ya
+/// clasificado por [`fallo_al_pedir_la_lista`].
+pub type TrabajoEnElHilo = Box<dyn FnOnce(&dyn Fn() -> Result<String, FalloAlPedirLaLista>) + Send>;
+
+/// Cómo escribe ureq el error de un estado HTTP 404, que la biblioteca entrega como
+/// `FalloDeComprobacion::Red` con ese texto: `Error::StatusCode` se muestra como
+/// «http status: {código}» (ureq 3.5.2, `src/error.rs`, línea 234). La biblioteca no da el código
+/// aparte, y no se edita (norma N11), así que se reconoce por el texto; una prueba lo compara con
+/// el que da ureq de verdad.
+const TEXTO_DE_UN_404: &str = "http status: 404";
+
+/// Clasifica el fallo de la consulta de la lista: un 404 es que el repositorio no tiene la lista,
+/// no un fallo de red; lo demás va con su texto técnico.
+pub fn fallo_al_pedir_la_lista(fallo: &FalloDeComprobacion) -> FalloAlPedirLaLista {
+    match fallo {
+        FalloDeComprobacion::Red(detalle) if detalle == TEXTO_DE_UN_404 => {
+            FalloAlPedirLaLista::NoEsta
+        }
+        _ => FalloAlPedirLaLista::Otro(fallo.to_string()),
+    }
+}
+
+/// La dirección de la API de contenidos para la lista de compilaciones del motor en el
+/// repositorio de los ajustes
+/// (https://docs.github.com/en/rest/repos/contents#get-repository-content).
+pub fn url_de_la_lista_del_motor(ajustes: &AjustesDeVersionNueva) -> String {
+    format!(
+        "{}/repos/{}/contents/{}?ref={}",
+        ajustes.url_api.trim_end_matches('/'),
+        ajustes.repositorio,
+        crate::motor::puesta_al_dia::lista_remota::RUTA_DE_LA_LISTA,
+        crate::motor::puesta_al_dia::lista_remota::RAMA_DE_LA_LISTA
+    )
+}
+
 /// Arranca la comprobación en un hilo de trabajo y devuelve el canal por el que llegará el
-/// resultado, o `None` si no hay nada que esperar.
+/// resultado, o `None` si no hay nada que esperar. Si se da `trabajo`, el mismo hilo lo hace
+/// después, también con la comprobación de versión desactivada.
 ///
-/// Con la opción desactivada, o con unos ajustes que no superan la validación, no se llama a
-/// `fabricar`: no llega a existir nada capaz de salir a la red. El fallo de validación y el de
-/// crear el hilo se registran aquí; el de la consulta llega por el canal. Nada provoca un pánico.
+/// Con la opción desactivada y sin trabajo, o con unos ajustes que no superan la validación, no
+/// se llama a `fabricar`: no llega a existir nada capaz de salir a la red. El fallo de validación
+/// y el de crear el hilo se registran aquí; el de la consulta llega por el canal. Nada provoca un
+/// pánico.
 pub fn arrancar<F>(
     preferencias: &PreferenciasDeVersion,
     version_local: &'static str,
     fabricar: F,
     registrar: Registro,
+    trabajo: Option<TrabajoEnElHilo>,
 ) -> Option<mpsc::Receiver<ResultadoDeVersion>>
 where
     F: FnOnce(&OrigenDeLasVersiones) -> Box<dyn ConsultaDeVersion>,
 {
-    if !preferencias.comprobar_version_nueva {
+    let comprobar_version = preferencias.comprobar_version_nueva;
+    if !comprobar_version && trabajo.is_none() {
         return None;
     }
     let origen = match OrigenDeLasVersiones::desde_ajustes(&preferencias.ajustes_de_version) {
@@ -114,16 +159,27 @@ where
         }
     };
     let consulta = fabricar(&origen);
+    let url_de_la_lista = url_de_la_lista_del_motor(&preferencias.ajustes_de_version);
     let (enviar, recibir) = mpsc::channel();
     let hilo = thread::Builder::new()
         .name(NOMBRE_DEL_HILO.to_string())
         .spawn(move || {
-            let resultado = decidir(comprobar(version_local, &origen, consulta.as_ref()));
-            // Si el arranque ya cerró el receptor, nadie espera el resultado: no es un fallo.
-            let _ = enviar.send(resultado);
+            if comprobar_version {
+                let resultado = decidir(comprobar(version_local, &origen, consulta.as_ref()));
+                // Si el arranque ya cerró el receptor, nadie espera el resultado: no es un fallo.
+                let _ = enviar.send(resultado);
+            }
+            drop(enviar);
+            if let Some(trabajo) = trabajo {
+                trabajo(&|| {
+                    consulta
+                        .pedir(&url_de_la_lista)
+                        .map_err(|fallo| fallo_al_pedir_la_lista(&fallo))
+                });
+            }
         });
     match hilo {
-        Ok(_) => Some(recibir),
+        Ok(_) => comprobar_version.then_some(recibir),
         Err(error) => {
             registrar(&error);
             None
@@ -217,10 +273,75 @@ mod pruebas {
                 Box::new(ConsultaFalsa(respuesta))
             },
             registro,
+            None,
         );
         let llegado = canal.map(|recibir| recibir.recv().unwrap());
         let registrado = apuntes.lock().unwrap().clone();
         (fabricada.get(), llegado, registrado)
+    }
+
+    /// Una consulta que devuelve la dirección que se le pidió.
+    struct ConsultaEco;
+
+    impl ConsultaDeVersion for ConsultaEco {
+        fn pedir(&self, url: &str) -> Result<String, FalloDeComprobacion> {
+            Ok(url.to_string())
+        }
+    }
+
+    /// Con la comprobación de versión apagada, el trabajo del motor corre igual en el hilo y pide
+    /// la lista a la API de contenidos del repositorio configurado; no hay canal de versión.
+    #[test]
+    fn el_trabajo_del_motor_corre_en_el_hilo_y_pide_la_lista() {
+        let preferencias = PreferenciasDeVersion {
+            comprobar_version_nueva: false,
+            ..de_fabrica()
+        };
+        let (registro, _) = registro_de_prueba();
+        let (enviar, recibir) = mpsc::channel();
+        let trabajo: TrabajoEnElHilo = Box::new(move |pedir| {
+            let _ = enviar.send(pedir());
+        });
+        let canal = arrancar(
+            &preferencias,
+            VERSION_LOCAL,
+            |_: &OrigenDeLasVersiones| -> Box<dyn ConsultaDeVersion> { Box::new(ConsultaEco) },
+            registro,
+            Some(trabajo),
+        );
+        assert!(canal.is_none());
+        assert_eq!(
+            recibir.recv().unwrap(),
+            Ok(
+                "https://api.github.com/repos/celtidcs/Programator/contents/motor/compatibles.toml\
+                 ?ref=main"
+                    .to_string()
+            )
+        );
+    }
+
+    /// Con las dos cosas, primero llega el resultado de la versión y después corre el trabajo.
+    #[test]
+    fn con_version_y_trabajo_llegan_los_dos() {
+        let (registro, _) = registro_de_prueba();
+        let (enviar, recibir) = mpsc::channel();
+        let trabajo: TrabajoEnElHilo = Box::new(move |_| {
+            let _ = enviar.send(());
+        });
+        let canal = arrancar(
+            &de_fabrica(),
+            VERSION_LOCAL,
+            |_: &OrigenDeLasVersiones| -> Box<dyn ConsultaDeVersion> {
+                Box::new(ConsultaFalsa(publicada("v9.0.0")))
+            },
+            registro,
+            Some(trabajo),
+        );
+        assert!(matches!(
+            canal.unwrap().recv().unwrap(),
+            ResultadoDeVersion::VersionNueva(_)
+        ));
+        assert_eq!(recibir.recv(), Ok(()));
     }
 
     /// Norma N10.1: con la opción desactivada no se fabrica ninguna consulta.
@@ -288,6 +409,57 @@ mod pruebas {
         assert!(registrado.is_empty());
     }
 
+    /// Visto antes de publicar la 1.6.0: la rama principal no tenía `motor/compatibles.toml`, GitHub
+    /// contestaba 404 y el arranque decía «fallo de red». Un 404 es que no está la lista; un fallo
+    /// de red de verdad, u otro estado, sigue siendo otro fallo con su texto.
+    #[test]
+    fn un_404_de_la_lista_no_es_un_fallo_de_red() {
+        // El texto que reconoce es el que da ureq de verdad, el que envuelve la biblioteca.
+        let de_ureq = FalloDeComprobacion::Red(ureq::Error::StatusCode(404).to_string());
+        assert_eq!(
+            fallo_al_pedir_la_lista(&de_ureq),
+            FalloAlPedirLaLista::NoEsta
+        );
+        for otro in [
+            FalloDeComprobacion::Red(ureq::Error::StatusCode(500).to_string()),
+            FalloDeComprobacion::Red(ureq::Error::StatusCode(403).to_string()),
+            FalloDeComprobacion::Red("sin conexión".into()),
+            FalloDeComprobacion::RespuestaIlegible(TEXTO_DE_UN_404.into()),
+        ] {
+            assert_eq!(
+                fallo_al_pedir_la_lista(&otro),
+                FalloAlPedirLaLista::Otro(otro.to_string()),
+                "{otro}"
+            );
+        }
+    }
+
+    /// El 404 llega clasificado al trabajo del hilo.
+    #[test]
+    fn el_404_de_la_lista_llega_clasificado_al_trabajo() {
+        let preferencias = PreferenciasDeVersion {
+            comprobar_version_nueva: false,
+            ..de_fabrica()
+        };
+        let (registro, _) = registro_de_prueba();
+        let (enviar, recibir) = mpsc::channel();
+        let trabajo: TrabajoEnElHilo = Box::new(move |pedir| {
+            let _ = enviar.send(pedir());
+        });
+        arrancar(
+            &preferencias,
+            VERSION_LOCAL,
+            |_: &OrigenDeLasVersiones| -> Box<dyn ConsultaDeVersion> {
+                Box::new(ConsultaFalsa(Err(FalloDeComprobacion::Red(
+                    TEXTO_DE_UN_404.to_string(),
+                ))))
+            },
+            registro,
+            Some(trabajo),
+        );
+        assert_eq!(recibir.recv().unwrap(), Err(FalloAlPedirLaLista::NoEsta));
+    }
+
     /// N10, recomendada desde la 0.3.0: la consulta real se presenta con el nombre y la versión
     /// de Programator (`para_programa`), sin red. Si cae en `ConsultaHttps::nueva`, da rojo.
     #[test]
@@ -311,6 +483,7 @@ mod pruebas {
             comprobar: true,
             repositorio: "otro/repositorio".to_string(),
             tiempo_espera_segundos: 7,
+            ..Actualizaciones::default()
         });
         assert!(preferencias.comprobar_version_nueva);
         assert_eq!(

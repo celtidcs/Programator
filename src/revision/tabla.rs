@@ -29,6 +29,7 @@ use super::buscar::CARPETA_DE_RESPUESTAS;
 use super::catalogo::CatalogoDeModelos;
 use super::config::ConfigRevision;
 use super::mes;
+use super::motor_del_equipo::{MotorDelEquipo, Reconocimiento};
 use super::propuesta::{el_que_quedaria_por_defecto, Entrada};
 use crate::error::{Error, Resultado};
 use crate::ficheros;
@@ -47,9 +48,13 @@ pub struct Entorno<'a> {
     pub equipo: Equipo,
     /// Los GGUF de la carpeta de modelos, con su tamaño en bytes.
     pub en_modelos: Vec<(String, u64)>,
+    /// La carpeta de modelos, para leer la cabecera de lo que el banco midió.
+    pub carpeta_de_modelos: PathBuf,
     /// El nombre, sin extensión, del modelo de la configuración.
     pub modelo_en_uso: Option<String>,
     pub ahora: FechaHora,
+    /// El motor instalado: la tabla dice qué arquitecturas reconoce y no elige lo que no carga.
+    pub motor: &'a MotorDelEquipo,
 }
 
 /// Lo que cuenta de este equipo para saber dónde cabe cada fichero.
@@ -85,7 +90,11 @@ pub struct FilaDeLaTabla<'a> {
     pub licencia: ClaseDeLicencia,
     pub nota: Option<NotaDeTarea>,
     pub medido: Option<Medido>,
-    /// El modelo que la revisión dejaría por defecto en esta tarjeta.
+    /// Si el motor instalado reconoce su arquitectura, otra compilación comprobada o ninguna;
+    /// `None` si no se sabe.
+    pub motor: Option<Reconocimiento>,
+    /// El modelo que la revisión dejaría por defecto en esta tarjeta. Nunca uno que el motor
+    /// instalado no carga.
     pub elegido: bool,
 }
 
@@ -139,7 +148,14 @@ pub fn pedir(config: &ConfigRevision, entorno: &Entorno) -> Resultado<TablaHecha
         }
     };
     let grupos = componer_filas(&lista, config, entorno);
-    let texto = redaccion::componer(&grupos, &lista, &de_donde, &entorno.equipo, config);
+    let texto = redaccion::componer(
+        &grupos,
+        &lista,
+        &de_donde,
+        &entorno.equipo,
+        entorno.motor.instalada(),
+        config,
+    );
     ficheros::crear_carpeta(&carpeta)?;
     let ruta = carpeta.join(NOMBRE_DE_LA_TABLA);
     ficheros::escribir(&ruta, &texto)?;
@@ -207,16 +223,23 @@ pub fn componer_filas<'a>(
     entorno: &Entorno,
 ) -> Vec<(String, Vec<FilaDeLaTabla<'a>>)> {
     let tarjeta = entorno.equipo.tarjeta.as_deref();
+    let lo_carga = |nombre: &str| {
+        entorno
+            .motor
+            .carga_el_modelo(&entorno.carpeta_de_modelos, &entorno.en_modelos, nombre)
+    };
     let elegido = tarjeta.and_then(|tarjeta| {
         el_que_quedaria_por_defecto(&Entrada {
             registro: entorno.registro,
             tarjeta,
             en_modelos: &entorno.en_modelos,
             modelo_en_uso: entorno.modelo_en_uso.as_deref(),
+            lo_carga: &lo_carga,
         })
     });
     let mut filas = Vec::new();
     for modelo in &lista.modelos {
+        let motor = entorno.motor.arquitectura(modelo.arquitectura.as_deref());
         for fichero in &modelo.ficheros {
             let medido = lo_medido(
                 entorno.registro,
@@ -229,7 +252,8 @@ pub fn componer_filas<'a>(
             );
             let es_el_elegido = medido
                 .as_ref()
-                .is_some_and(|m| elegido.as_deref() == Some(m.nombre.as_str()));
+                .is_some_and(|m| elegido.as_deref() == Some(m.nombre.as_str()))
+                && lo_carga_su_arquitectura(motor);
             filas.push(FilaDeLaTabla {
                 modelo,
                 fichero,
@@ -238,6 +262,7 @@ pub fn componer_filas<'a>(
                 licencia: clase_de_licencia(modelo.licencia.as_deref(), config),
                 nota: nota_de_tarea(modelo.tarea.as_deref()),
                 medido,
+                motor,
                 elegido: es_el_elegido,
             });
         }
@@ -247,6 +272,12 @@ pub fn componer_filas<'a>(
         |fila| fila.modelo.modelo_base.as_str(),
         |fila| fila.modelo.me_gusta.unwrap_or(0),
     )
+}
+
+/// Si, por lo que dice el catálogo de su arquitectura, el motor instalado puede cargar la fila. Lo
+/// que no se sabe no se da por desconocido.
+fn lo_carga_su_arquitectura(motor: Option<Reconocimiento>) -> bool {
+    matches!(motor, None | Some(Reconocimiento::ElInstalado))
 }
 
 /// Cuántos ficheros de la tabla caben enteros en la tarjeta de `equipo`, para el recordatorio.
@@ -310,9 +341,11 @@ fn resumir(grupos: &[(String, Vec<FilaDeLaTabla>)]) -> Resumen {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::motor::compatibilidad::instalado::pruebas_apoyo::modelo as gguf_de_juguete;
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
     use crate::registro::modelo::NotasDeFamilia;
     use crate::revision::catalogo::{leer_lista, url_de_lista, Pagina};
+    use crate::revision::motor_del_equipo::pruebas_apoyo::{motor_b1, numero};
     use crate::revision::pruebas_comunes::{CatalogoFalso, GIB, TARJETA};
     use crate::revision::tabla::lista::pruebas::{fichero, modelo};
 
@@ -360,8 +393,12 @@ mod pruebas {
                 tope_de_ram_mib: Some(8 * 1024),
             },
             en_modelos: Vec::new(),
+            carpeta_de_modelos: carpeta.join("modelos"),
             modelo_en_uso: None,
             ahora,
+            // Sin motor que preguntar; una prueba que lo necesite pone el suyo. Se suelta para
+            // toda la prueba: es pequeño y la prueba termina enseguida.
+            motor: Box::leak(Box::new(MotorDelEquipo::del_binario(None))),
         }
     }
 
@@ -628,5 +665,106 @@ mod pruebas {
         let fila = &grupos[0].1[0];
         assert_eq!((fila.donde, fila.elegido), (None, false));
         assert_eq!(fila.medido, None);
+    }
+
+    /// Un modelo medido en esta tarjeta, con buenas notas, para que la revisión lo eligiera.
+    fn medido_aqui(nombre: &str, huella: &str) -> Registro {
+        let mut medido = entrada_de_ejemplo();
+        medido.nombre = nombre.into();
+        medido.tarjeta = TARJETA.into();
+        medido.huella_sha256 = huella.into();
+        medido.familias = NotasDeFamilia {
+            oficio: Some(4.0),
+            criterio: Some(4.0),
+            uso: Some(4.0),
+        };
+        Registro {
+            modelo: vec![medido],
+        }
+    }
+
+    /// Un repositorio con un fichero y la arquitectura que da Hugging Face.
+    fn de_arquitectura(repositorio: &str, arquitectura: &str, nombre: &str) -> ModeloGuardado {
+        let mut guardado = modelo(
+            repositorio,
+            vec![fichero(nombre, Some(&format!("h-{nombre}")), Some(GIB))],
+        );
+        guardado.arquitectura = Some(arquitectura.into());
+        guardado
+    }
+
+    /// Cada fila dice si su arquitectura la reconoce el motor instalado, otra compilación
+    /// comprobada o ninguna; y lo medido que el motor instalado no carga no sale elegido.
+    #[test]
+    fn cada_fila_dice_quien_reconoce_su_arquitectura_y_no_elige_lo_que_no_carga() {
+        let lista = ListaDeModelos {
+            hecha_el: String::new(),
+            sin_pedir: Vec::new(),
+            modelos: vec![
+                de_arquitectura("a/Nuevo", "gemma9", "Nuevo-Q4_K_M.gguf"),
+                de_arquitectura("b/Viejo", "llama", "Viejo-Q4_K_M.gguf"),
+                de_arquitectura("c/Raro", "qwen5", "Raro-Q4_K_M.gguf"),
+            ],
+        };
+        let registro = medido_aqui("Nuevo-Q4_K_M", "h-Nuevo-Q4_K_M.gguf");
+        let catalogo = CatalogoFalso::default();
+        let carpeta = tempfile::tempdir().unwrap();
+        let motor = motor_b1();
+        let mut entorno = entorno(&catalogo, carpeta.path(), &registro, las_28_20());
+        entorno.motor = &motor;
+        entorno.en_modelos = vec![("Nuevo-Q4_K_M.gguf".into(), GIB)];
+        let grupos = componer_filas(&lista, &ConfigRevision::default(), &entorno);
+        let filas: Vec<&FilaDeLaTabla> = grupos.iter().flat_map(|(_, f)| f).collect();
+        let de = |nombre: &str| {
+            filas
+                .iter()
+                .find(|f| f.fichero.nombre == nombre)
+                .copied()
+                .unwrap()
+        };
+        assert_eq!(
+            de("Nuevo-Q4_K_M.gguf").motor,
+            Some(Reconocimiento::OtraCompilacion(numero("b2")))
+        );
+        assert_eq!(
+            de("Viejo-Q4_K_M.gguf").motor,
+            Some(Reconocimiento::ElInstalado)
+        );
+        assert_eq!(de("Raro-Q4_K_M.gguf").motor, Some(Reconocimiento::Ninguna));
+        assert!(de("Nuevo-Q4_K_M.gguf").medido.is_some());
+        assert!(
+            !de("Nuevo-Q4_K_M.gguf").elegido,
+            "el motor instalado no carga su arquitectura"
+        );
+    }
+
+    /// Lo medido cuyo fichero, en la carpeta de modelos, el motor instalado no carga (por su
+    /// pre-tokenizador) no sale elegido, aunque el catálogo dé una arquitectura que reconoce.
+    #[test]
+    fn lo_medido_cuyo_fichero_no_carga_el_motor_no_sale_elegido() {
+        let lista = ListaDeModelos {
+            hecha_el: String::new(),
+            sin_pedir: Vec::new(),
+            modelos: vec![de_arquitectura("b/Viejo", "llama", "Viejo-Q4_K_M.gguf")],
+        };
+        let registro = medido_aqui("Viejo-Q4_K_M", "h-Viejo-Q4_K_M.gguf");
+        let catalogo = CatalogoFalso::default();
+        let carpeta = tempfile::tempdir().unwrap();
+        let modelos = carpeta.path().join("modelos");
+        ficheros::crear_carpeta(&modelos).unwrap();
+        let (_d, juguete) = gguf_de_juguete("llama", "qwen4");
+        std::fs::copy(&juguete, modelos.join("Viejo-Q4_K_M.gguf")).unwrap();
+        let motor = motor_b1();
+        let mut entorno = entorno(&catalogo, carpeta.path(), &registro, las_28_20());
+        entorno.en_modelos = vec![("Viejo-Q4_K_M.gguf".into(), GIB)];
+        let sin_motor = componer_filas(&lista, &ConfigRevision::default(), &entorno);
+        assert!(
+            sin_motor[0].1[0].elegido,
+            "sin motor que mirar, sale elegido"
+        );
+        entorno.motor = &motor;
+        let con_motor = componer_filas(&lista, &ConfigRevision::default(), &entorno);
+        assert_eq!(con_motor[0].1[0].motor, Some(Reconocimiento::ElInstalado));
+        assert!(!con_motor[0].1[0].elegido, "su pre-tokenizador no lo carga");
     }
 }

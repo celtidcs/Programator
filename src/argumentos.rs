@@ -58,6 +58,15 @@ pub enum Orden {
         repositorio: String,
         fichero: String,
     },
+    /// Comprobar que un `llama-server` atiende todo lo que Programator le pide, con un modelo, y
+    /// escribir la tabla del resultado.
+    ComprobarMotor { binario: String, modelo: String },
+    /// Volver a la compilación del motor que había antes de la última puesta al día.
+    MotorAnterior,
+    /// Escribir las arquitecturas y los pre-tokenizadores que reconoce la compilación de llama.cpp
+    /// cuyas fuentes están en la carpeta `fuentes`, como van en `motor/compatibles.toml`. La usa la
+    /// comprobación diaria en GitHub y no sale en la ayuda (`motor::compilacion::fuentes`).
+    ListasDelMotor { fuentes: String },
     /// Hacer de ayudante del aislamiento de Windows: lanzar `orden` con integridad baja. Lo usa la
     /// comprobación local y no sale en la ayuda (`ayudante_aislado`).
     LanzarAislado { orden: Vec<String> },
@@ -182,6 +191,30 @@ pub fn interpretar(argumentos: &[String]) -> Orden {
                 },
                 _ => Orden::FaltaValor(OPCION_DESCARGAR_MODELO.to_string()),
             },
+            OPCION_COMPROBAR_MOTOR => {
+                match (valor_tras(argumentos, 0), valor_tras(argumentos, 1)) {
+                    (Some(binario), Some(modelo)) => sin_sobrantes(
+                        argumentos,
+                        3,
+                        Orden::ComprobarMotor {
+                            binario: binario.clone(),
+                            modelo: modelo.clone(),
+                        },
+                    ),
+                    _ => Orden::FaltaValor(OPCION_COMPROBAR_MOTOR.to_string()),
+                }
+            }
+            OPCION_MOTOR_ANTERIOR => sin_sobrantes(argumentos, 1, Orden::MotorAnterior),
+            OPCION_LISTAS_DEL_MOTOR => match valor_tras(argumentos, 0) {
+                Some(fuentes) => sin_sobrantes(
+                    argumentos,
+                    2,
+                    Orden::ListasDelMotor {
+                        fuentes: fuentes.clone(),
+                    },
+                ),
+                None => Orden::FaltaValor(OPCION_LISTAS_DEL_MOTOR.to_string()),
+            },
             OPCION_LANZAR_AISLADO => match argumentos.get(1).map(String::as_str) {
                 Some(SEPARADOR_DE_LA_ORDEN) if argumentos.len() > 2 => Orden::LanzarAislado {
                     orden: argumentos[2..].to_vec(),
@@ -192,6 +225,9 @@ pub fn interpretar(argumentos: &[String]) -> Orden {
         },
     }
 }
+
+/// La orden oculta de la comprobación diaria del motor en GitHub.
+const OPCION_LISTAS_DEL_MOTOR: &str = "--listas-del-motor";
 
 /// La orden oculta del ayudante del aislamiento de Windows.
 const OPCION_LANZAR_AISLADO: &str = "--lanzar-aislado";
@@ -248,6 +284,10 @@ pub const OPCION_REVISION_PROPONER: &str = "--revision-proponer";
 pub const OPCION_RETIRAR_MODELO: &str = "--retirar-modelo";
 /// Descarga un candidato de la última búsqueda o un fichero de la tabla de modelos.
 pub const OPCION_DESCARGAR_MODELO: &str = "--descargar-modelo";
+/// Comprueba un `llama-server` con un modelo.
+pub const OPCION_COMPROBAR_MOTOR: &str = "--comprobar-motor";
+/// Vuelve a la compilación anterior del motor.
+pub const OPCION_MOTOR_ANTERIOR: &str = "--motor-anterior";
 
 /// `orden`, si no queda nada desde `desde`; si queda algo, no se entiende. Una orden no ignora en
 /// silencio lo que sobra: si no, `--ruta X --banco-comprobar T` arrancaría el ciclo sobre X y se
@@ -348,6 +388,8 @@ mod pruebas {
             OPCION_REVISION_PROPONER,
             OPCION_RETIRAR_MODELO,
             OPCION_DESCARGAR_MODELO,
+            OPCION_COMPROBAR_MOTOR,
+            OPCION_MOTOR_ANTERIOR,
             OPCION_MODELO,
         ] {
             assert!(ayuda.contains(opcion), "{opcion} no sale en la ayuda");
@@ -383,6 +425,38 @@ mod pruebas {
             interpretar(&argumentos(&["--lanzar-aislado", "bash"])),
             falta
         );
+    }
+
+    #[test]
+    fn las_listas_del_motor_se_piden_con_la_carpeta_de_las_fuentes() {
+        assert_eq!(
+            interpretar(&argumentos(&["--listas-del-motor", "llama.cpp-b12977"])),
+            Orden::ListasDelMotor {
+                fuentes: "llama.cpp-b12977".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn las_listas_del_motor_sin_carpeta_o_con_sobrantes_no_se_entienden() {
+        assert_eq!(
+            interpretar(&argumentos(&["--listas-del-motor"])),
+            Orden::FaltaValor("--listas-del-motor".to_string())
+        );
+        assert_eq!(
+            interpretar(&argumentos(&["--listas-del-motor", "--version"])),
+            Orden::FaltaValor("--listas-del-motor".to_string())
+        );
+        assert_eq!(
+            interpretar(&argumentos(&["--listas-del-motor", "fuentes", "otra"])),
+            Orden::NoEntendido("otra".to_string())
+        );
+    }
+
+    /// Es una herramienta de la comprobación diaria, no una orden para quien usa Programator.
+    #[test]
+    fn las_listas_del_motor_no_salen_en_la_ayuda() {
+        assert!(!texto_de_ayuda("0.0.0").contains(OPCION_LISTAS_DEL_MOTOR));
     }
 
     #[test]
@@ -752,6 +826,41 @@ mod pruebas {
             Orden::NoEntendido("x".to_string())
         );
         assert!(texto_de_ayuda("0.0.0").contains("--descargar-modelo"));
+    }
+
+    #[test]
+    fn comprobar_el_motor_pide_el_binario_y_el_modelo() {
+        assert_eq!(
+            interpretar(&argumentos(&[
+                "--comprobar-motor",
+                "llama-server",
+                "m.gguf"
+            ])),
+            Orden::ComprobarMotor {
+                binario: "llama-server".to_string(),
+                modelo: "m.gguf".to_string()
+            }
+        );
+        assert_eq!(
+            interpretar(&argumentos(&["--comprobar-motor", "llama-server"])),
+            Orden::FaltaValor("--comprobar-motor".to_string())
+        );
+        assert_eq!(
+            interpretar(&argumentos(&["--comprobar-motor", "b", "m.gguf", "x"])),
+            Orden::NoEntendido("x".to_string())
+        );
+    }
+
+    #[test]
+    fn volver_al_motor_anterior_no_admite_nada_detras() {
+        assert_eq!(
+            interpretar(&argumentos(&["--motor-anterior"])),
+            Orden::MotorAnterior
+        );
+        assert_eq!(
+            interpretar(&argumentos(&["--motor-anterior", "b1"])),
+            Orden::NoEntendido("b1".to_string())
+        );
     }
 
     #[test]

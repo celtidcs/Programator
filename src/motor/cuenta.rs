@@ -7,21 +7,22 @@
 //! 91.725 tokens): la estimación decía que cabía lo que no cabía. La cuenta del motor no depende
 //! de esa razón.
 //!
-//! Las dos rutas y sus campos son los de `llama-server` b10993: `POST /apply-template` pasa el
+//! Las dos rutas y sus campos son los de `llama-server` b12977, iguales que en b10993:
+//! `POST /apply-template` pasa el
 //! cuerpo entero a `oaicompat_chat_params_parse`, que lee `messages` y `tools` y aplica la
 //! plantilla del modelo, y devuelve `{"prompt"}`; `POST /tokenize` lee `content`, `add_special`
 //! (por defecto `false`) y `parse_special` (por defecto `true`) y devuelve `{"tokens"}`
-//! (`tools/server/server.cpp`, `server-context.cpp` y `server-common.cpp` de la etiqueta `b10993`
-//! de ggml-org/llama.cpp).
+//! (`tools/server/server.cpp:206` y `:208`, `server-context.cpp:6402` y `:6429` y
+//! `server-common.cpp:1490` de la etiqueta `b12977` de ggml-org/llama.cpp).
 
 use super::declaracion::Declaracion;
 use super::Mensaje;
 use serde_json::Value;
 
-/// La ruta que aplica la plantilla del modelo a una conversación (`llama-server` b10993).
+/// La ruta que aplica la plantilla del modelo a una conversación (`llama-server` b12977).
 pub(crate) const RUTA_DE_LA_PLANTILLA: &str = "/apply-template";
 
-/// La ruta que convierte un texto en tokens (`llama-server` b10993).
+/// La ruta que convierte un texto en tokens (`llama-server` b12977).
 pub(crate) const RUTA_DE_LA_TOKENIZACION: &str = "/tokenize";
 
 /// El cuerpo de `/apply-template`: los mismos `messages` y `tools` que la petición de chat, para

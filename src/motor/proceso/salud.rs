@@ -48,7 +48,7 @@ const TIEMPO_SALUD: Duration = Duration::from_secs(2);
 const HTTP_SERVICIO_NO_DISPONIBLE: u16 = 503;
 
 /// El código con que `llama-server` rechaza una petición sin clave o con otra
-/// (`middleware_validate_api_key` en `tools/server/server-http.cpp` de b10993).
+/// (`middleware_validate_api_key` en `tools/server/server-http.cpp:377` de b12977).
 const HTTP_NO_AUTORIZADO: u16 = 401;
 
 /// Lo que contestó `/props`.

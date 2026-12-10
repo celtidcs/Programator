@@ -3,9 +3,10 @@
 
 use super::{
     OPCION_AYUDA, OPCION_BANCO, OPCION_BANCO_COMPARAR, OPCION_BANCO_COMPROBAR,
-    OPCION_BANCO_INFORME, OPCION_DESCARGAR_MODELO, OPCION_DIAGNOSTICO, OPCION_MODELO,
-    OPCION_MODELOS, OPCION_REGISTRO_ANOTAR, OPCION_RETIRAR_MODELO, OPCION_REVISION_BUSCAR,
-    OPCION_REVISION_PROPONER, OPCION_RUTA, OPCION_VERSION,
+    OPCION_BANCO_INFORME, OPCION_COMPROBAR_MOTOR, OPCION_DESCARGAR_MODELO, OPCION_DIAGNOSTICO,
+    OPCION_MODELO, OPCION_MODELOS, OPCION_MOTOR_ANTERIOR, OPCION_REGISTRO_ANOTAR,
+    OPCION_RETIRAR_MODELO, OPCION_REVISION_BUSCAR, OPCION_REVISION_PROPONER, OPCION_RUTA,
+    OPCION_VERSION,
 };
 
 /// Columna en la que empieza la descripción de cada forma de uso.
@@ -90,6 +91,14 @@ pub fn texto_de_ayuda(version: &str) -> String {
         (
             format!("{programa} {OPCION_DESCARGAR_MODELO} <repositorio> <fichero>"),
             "Descarga un candidato de la última búsqueda o de la tabla y comprueba su huella.",
+        ),
+        (
+            format!("{programa} {OPCION_COMPROBAR_MOTOR} <binario> <modelo>"),
+            "Comprueba que un llama-server atiende todo lo que le pide Programator.",
+        ),
+        (
+            format!("{programa} {OPCION_MOTOR_ANTERIOR}"),
+            "Vuelve a la compilación del motor que había antes de la última puesta al día.",
         ),
         (
             format!("{programa} {OPCION_REVISION_PROPONER}"),

@@ -15,6 +15,7 @@ use crate::motor::hardware::{Gpu, Ram};
 use crate::motor::topes::tope_de_ram;
 use crate::registro::modelo::Registro;
 use crate::revision::eleccion::elegir_modelo;
+use crate::revision::motor_del_equipo::MotorDelEquipo;
 use crate::revision::proponer::ficheros_con_tamano;
 
 /// El encargo que busca modelos que quepan (`src/revision/encargo.rs`).
@@ -74,13 +75,15 @@ pub fn reunir(
     let en_modelos = ficheros_con_tamano(&carpeta).unwrap_or_default();
     // El mismo criterio que la elección y la carga: lo que se ofrece es lo que se podría cargar.
     let tope_ram = tope_de_ram(&config.motor, ram);
+    let motor = MotorDelEquipo::de_la_configuracion(config);
+    let lo_carga = |nombre: &str| motor.carga_el_modelo(&carpeta, &en_modelos, nombre);
     let modelos = en_modelos
         .iter()
         .filter(|(fichero, _)| es_modelo(fichero))
         .map(|(fichero, _)| ModeloDisponible {
             fichero: fichero.clone(),
             cabida: cabida_en_el_equipo(&config.motor, &carpeta.join(fichero), gpu, tope_ram),
-            clases: clases_que_atiende(registro, fichero, &gpu.nombre, &en_modelos),
+            clases: clases_que_atiende(registro, fichero, &gpu.nombre, &en_modelos, &lo_carga),
         })
         .collect();
     Some(Disponibles {
@@ -95,12 +98,14 @@ fn es_modelo(fichero: &str) -> bool {
     crate::motor::fichero_de_modelo::es_gguf(fichero)
 }
 
-/// Las clases cuyo modelo elegido, igual que en el ciclo, es este fichero.
+/// Las clases cuyo modelo elegido, igual que en el ciclo, es este fichero. `lo_carga`: si el
+/// motor instalado carga cada modelo, por su nombre sin extensión.
 fn clases_que_atiende(
     registro: &Registro,
     fichero: &str,
     tarjeta: &str,
     en_modelos: &[(String, u64)],
+    lo_carga: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
     let nombre = crate::motor::fichero_de_modelo::nombre_sin_extension(fichero).unwrap_or(fichero);
     FILAS_DE_DESEMPENO
@@ -111,6 +116,7 @@ fn clases_que_atiende(
                 &ClasePedida::Valida(*fila),
                 Some(tarjeta),
                 en_modelos,
+                lo_carga,
             )
             .modelo
             .as_deref()
@@ -269,7 +275,8 @@ mod pruebas {
     }
 
     /// La lista usa el tope de RAM, como la elección y la carga.
-    /// El modelo de juguete deja algo más de 2 MiB en la RAM con dos capas en 2,5 MiB de tarjeta.
+    /// El modelo de juguete deja algo más de 2 MiB en la RAM con dos capas y la salida en 2,75 MiB
+    /// de tarjeta.
     #[test]
     fn a4_a5_la_lista_de_disponibles_aplica_el_tope_de_ram() {
         let (dir, _ruta) = crate::motor::gguf::pruebas_apoyo::gguf_de_juguete();
@@ -280,8 +287,8 @@ mod pruebas {
         });
         let tarjeta = Gpu {
             nombre: "inventada".to_string(),
-            vram_total: 5 * 512 * 1024,
-            vram_libre: 5 * 512 * 1024,
+            vram_total: 11 * 256 * 1024,
+            vram_libre: 11 * 256 * 1024,
         };
         let cabida_con = |ram_maxima_mib: Option<u64>| {
             let mut config = toml::from_str::<Config>("[motor]\nmodelo = \"m.gguf\"\n").unwrap();
@@ -490,13 +497,18 @@ mod pruebas {
         };
         let en_modelos = vec![("a.gguf".to_string(), 1), ("b.gguf".to_string(), 1)];
 
-        let de_b = clases_que_atiende(&registro, "b.gguf", TARJETA, &en_modelos);
-        let de_a = clases_que_atiende(&registro, "a.gguf", TARJETA, &en_modelos);
+        let todo = &crate::revision::propuesta::lo_carga_todo;
+        let de_b = clases_que_atiende(&registro, "b.gguf", TARJETA, &en_modelos, todo);
+        let de_a = clases_que_atiende(&registro, "a.gguf", TARJETA, &en_modelos, todo);
 
         assert_eq!(de_b, ["diagnostico"]);
         assert_eq!(de_a.len(), FILAS_DE_DESEMPENO.len() - 1, "{de_a:?}");
         assert!(!de_a.contains(&"diagnostico".to_string()));
-        assert!(clases_que_atiende(&registro, "a.gguf", "otra", &en_modelos).is_empty());
+        assert!(clases_que_atiende(&registro, "a.gguf", "otra", &en_modelos, todo).is_empty());
+        // Si el motor instalado no carga «b», «a» atiende también su clase.
+        let sin_b = |nombre: &str| nombre != "b";
+        let de_a_sin_b = clases_que_atiende(&registro, "a.gguf", TARJETA, &en_modelos, &sin_b);
+        assert_eq!(de_a_sin_b.len(), FILAS_DE_DESEMPENO.len(), "{de_a_sin_b:?}");
     }
 
     #[test]

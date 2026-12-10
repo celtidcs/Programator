@@ -578,7 +578,53 @@ pub fn motivo_de_descarte(motivo: &MotivoDeDescarte) -> String {
         MotivoDeDescarte::SinCuantizacion => {
             "no tiene ningún fichero de las cuantizaciones de «[revision] cuantizaciones»".into()
         }
+        MotivoDeDescarte::ElMotorNoLoCarga { aviso } => {
+            no_evaluado_porque_el_motor_no_lo_carga(aviso)
+        }
     }
+}
+
+/// Lo que se anota de un modelo que el motor instalado no carga: no se evalúa ni se descarga.
+/// `aviso`: lo que falta y qué compilación lo reconoce.
+pub fn no_evaluado_porque_el_motor_no_lo_carga(aviso: &str) -> String {
+    format!("no evaluado: el motor instalado no lo carga, y no se descarga; {aviso}")
+}
+
+/// La pregunta antes de bajar `fichero`, que el motor instalado no carga.
+pub fn pregunta_antes_de_bajar(fichero: &str, aviso: &str) -> String {
+    format!(
+        "«{fichero}» no lo carga el motor instalado: {aviso}. Si lo bajas ahora, no podrás usarlo \
+         hasta poner el motor al día. ¿Lo descargas igualmente? Escribe «sí» para descargarlo; \
+         cualquier otra respuesta lo deja sin bajar:"
+    )
+}
+
+/// Por qué no se baja `fichero` cuando nadie puede contestar a la pregunta.
+pub fn no_se_baja_sin_terminal(fichero: &str, aviso: &str) -> String {
+    format!(
+        "no se descarga «{fichero}»: el motor instalado no lo carga ({aviso}), y bajarlo pide un \
+         «sí» que aquí nadie puede escribir, porque la entrada no es una terminal. Pon el motor al \
+         día con una compilación que lo reconozca, o lanza «--descargar-modelo» desde una \
+         terminal y contesta «sí» si quieres bajarlo de todos modos"
+    )
+}
+
+/// Por qué la revisión autónoma no baja `fichero`.
+pub fn la_revision_no_lo_baja(fichero: &str, aviso: &str) -> String {
+    format!(
+        "«{fichero}»: {}",
+        no_evaluado_porque_el_motor_no_lo_carga(aviso)
+    )
+}
+
+/// Lo que se dice cuando la persona no contestó que sí.
+pub fn no_se_baja_sin_un_si(fichero: &str) -> String {
+    format!("no se descarga «{fichero}»: no contestaste «sí»")
+}
+
+/// Cuando no se pudo leer la respuesta de la terminal.
+pub fn la_terminal_no_contesto(causa: &std::io::Error) -> String {
+    format!("no se pudo leer la respuesta de la terminal: {causa}")
 }
 
 /// Las tres formas de un pedido de revisión, para recordarlas cuando se escribe mal.
@@ -713,20 +759,20 @@ pub fn que_hacer_sin_modelos(
         format!("También puedes dejar tú un modelo que quepa en «{carpeta_de_modelos}».");
     match donde {
         Donde::Fuera { .. } => format!(
-            "Programator no descarga nada por su cuenta. La revisión de modelos, que busca, \
+            "Programator no descarga modelos por su cuenta. La revisión de modelos, que busca, \
              descarga y prueba los que caben, se hace en la carpeta donde está instalado \
              Programator: {como}.
 
 {o_a_mano}"
         ),
         Donde::EnLaInstalacion if permiso == PermisoDeRevision::Nadie => format!(
-            "Programator no descarga nada por su cuenta. Si quieres buscar, descargar y probar modelos \
+            "Programator no descarga modelos por su cuenta. Si quieres buscar, descargar y probar modelos \
              que quepan, {como}.
 
 {o_a_mano}"
         ),
         Donde::EnLaInstalacion => format!(
-            "Programator no descarga nada por su cuenta: {como}, que busca, descarga y prueba los \
+            "Programator no descarga modelos por su cuenta: {como}, que busca, descarga y prueba los \
              modelos que caben.
 
 {o_a_mano}"
@@ -1567,6 +1613,7 @@ También puedes dejar tú un modelo"
                 tarjeta: "NVIDIA de prueba",
                 en_modelos: &[],
                 modelo_en_uso: None,
+                lo_carga: &crate::revision::propuesta::lo_carga_todo,
             }),
         });
         assert!(

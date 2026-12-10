@@ -113,6 +113,7 @@ fn linea_de_probado(probado: &Probado) -> String {
              ({motivo}). Se vuelve a intentar al cerrar.{tanda}"
         ),
         Estado::Fallido => format!("- 🔴 {nombre}: no se llegó a pasar el banco: {motivo}."),
+        Estado::NoEvaluado => format!("- ⚪ {nombre}: {motivo}."),
     }
 }
 
@@ -345,6 +346,14 @@ mod pruebas {
         assert!(texto.contains("«otro/R r.gguf»"), "{texto}");
         assert!(texto.contains("t1/rubricas/E01-42.md"), "{texto}");
         assert!(texto.contains("revisión: cerrar"), "{texto}");
+    }
+
+    /// Uno que el motor no carga sale como no evaluado, con su motivo, no como un fallo.
+    #[test]
+    fn el_no_evaluado_se_dice_con_su_motivo() {
+        let motivo = "«m.gguf»: no evaluado: el motor instalado no lo carga";
+        let linea = linea_de_probado(&probado(Estado::NoEvaluado, Some(motivo)));
+        assert_eq!(linea, format!("- ⚪ «m.gguf» de «autor/M-GGUF»: {motivo}."));
     }
 
     #[test]

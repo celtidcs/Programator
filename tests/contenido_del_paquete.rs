@@ -147,3 +147,32 @@ fn cada_sistema_lleva_su_guion_de_preparacion() {
     assert!(lleva("linux", "preparar-portable.sh"));
     assert!(lleva("windows", "recursos/programator.ico"));
 }
+
+/// Los guiones de preparación leen la compilación del motor de `motor/compatibles.toml`, así que
+/// la lista va en el paquete de los dos sistemas, en la misma ruta relativa.
+#[test]
+fn la_lista_de_compilaciones_va_en_el_paquete_de_los_dos_sistemas() {
+    let lista = "motor/compatibles.toml";
+    assert!(entradas()
+        .iter()
+        .any(|e| e.marca.is_none() && e.origen == lista && e.destino == lista));
+}
+
+/// La compilación de fábrica se escribe en un solo sitio: ningún guion de preparación la lleva
+/// escrita, y los dos leen la lista.
+#[test]
+fn los_guiones_de_preparacion_no_llevan_la_compilacion_escrita() {
+    let fabrica = programator::motor::compilacion::COMPILACION_DEL_MOTOR_DE_FABRICA;
+    for guion in ["preparar-portable.ps1", "preparar-portable.sh"] {
+        let texto = std::fs::read_to_string(del_repositorio(guion)).expect("el guion existe");
+        assert!(!texto.contains(fabrica), "{guion} nombra {fabrica}");
+        assert!(
+            texto.contains("compatibles.toml"),
+            "{guion} no lee la lista"
+        );
+        assert!(
+            texto.contains("motor.toml"),
+            "{guion} no anota el motor que instala"
+        );
+    }
+}

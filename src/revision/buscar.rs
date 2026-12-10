@@ -23,6 +23,7 @@ use super::catalogo::{CatalogoDeModelos, DetalleDeRepositorio};
 use super::config::ConfigRevision;
 use super::descarga::Fuente;
 use super::lista::{self, EntradaDeLaLista, ListaDeCandidatos, NOMBRE_DE_LA_LISTA};
+use super::motor_del_equipo::MotorDelEquipo;
 use super::proponer::ficheros_con_tamano;
 use super::reponer::{self, AvisoDeReposicion, Reposicion};
 use super::tabla::lista::{ListaDeModelos, ModeloGuardado};
@@ -55,6 +56,8 @@ pub struct Entorno<'a> {
     pub carpeta_de_modelos: PathBuf,
     pub ahora: FechaHora,
     pub para_reponer: ParaReponer<'a>,
+    /// El motor instalado: lo que no carga no se propone probar, y la tabla lo dice.
+    pub motor: &'a MotorDelEquipo,
 }
 
 /// Lo que hace falta, además, para reponer los modelos que faltan.
@@ -168,6 +171,7 @@ fn clasificar_y_escribir(
         huellas: &huellas,
         ficheros_en_modelos: &sin_medir,
         hoy: entorno.ahora.date(),
+        motor: entorno.motor,
     };
     let clasificacion = clasificar_la_tabla(&consultas.modelos, &criterios);
     let lista = componer_la_lista(&clasificacion, &criterios, tarjeta, config, entorno);
@@ -208,8 +212,10 @@ fn consultar(config: &ConfigRevision, entorno: &Entorno, tarjeta: &Gpu) -> Resul
             registro: &registro,
             equipo,
             en_modelos,
+            carpeta_de_modelos: entorno.carpeta_de_modelos.clone(),
             modelo_en_uso: entorno.para_reponer.modelo_en_uso.clone(),
             ahora: entorno.ahora,
+            motor: entorno.motor,
         },
     )
     .map_err(|fallo| en_la_consulta(&super::mensajes::la_tabla_de_modelos(), fallo))?;
@@ -437,6 +443,8 @@ mod pruebas {
                 avisar_cada_mib: 512,
                 modelo_en_uso: None,
             },
+            // Sin motor que preguntar; se suelta para toda la prueba, que termina enseguida.
+            motor: Box::leak(Box::new(MotorDelEquipo::del_binario(None))),
         }
     }
 
@@ -635,8 +643,10 @@ mod pruebas {
                 registro: &registro,
                 equipo: tabla::Equipo::default(),
                 en_modelos: Vec::new(),
+                carpeta_de_modelos: en_el_mundo.carpeta_de_modelos.clone(),
                 modelo_en_uso: None,
                 ahora: en_el_mundo.ahora,
+                motor: en_el_mundo.motor,
             },
         )
         .unwrap();

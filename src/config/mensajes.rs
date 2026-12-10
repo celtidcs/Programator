@@ -13,6 +13,16 @@ pub(super) fn aviso_de_techo(clave: &str, valor: u64) -> String {
     )
 }
 
+/// El error de un `[actualizaciones] motor` que no se conoce, con los valores que valen. Va dentro
+/// del envoltorio de [`crate::error::Error::Configuracion`], que ya pone «configuración inválida:»
+/// delante, y del arranque, que pone el punto final: por eso no lleva ni dos puntos ni punto.
+pub(super) fn modo_del_motor_desconocido(escrito: &str) -> String {
+    format!(
+        "«[actualizaciones] motor = \"{escrito}\"» no vale; escribe uno de {}",
+        super::motor_al_dia::ModoDelMotor::palabras()
+    )
+}
+
 /// El aviso de un envoltorio de preparación vacío, que se cambia por el de fábrica.
 pub(super) fn aviso_de_envoltorio_vacio() -> String {
     "⚠️ «[preparacion] envoltorio = []» dejaría sin aislar las órdenes de preparar: se usa el \

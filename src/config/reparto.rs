@@ -1,7 +1,7 @@
 //! Cómo se reparte el modelo entre la tarjeta y la memoria del equipo: las claves de `[motor]`
 //! que deciden qué va a la CPU. Los nombres de las opciones de `llama-server` se comprobaron el
-//! 25/11/2026 en `common/arg.cpp` de b10993
-//! (https://raw.githubusercontent.com/ggml-org/llama.cpp/b10993/common/arg.cpp).
+//! 25/11/2026 en `common/arg.cpp` de b10993, y otra vez el 07/12/2026 en el de b12977
+//! (https://raw.githubusercontent.com/ggml-org/llama.cpp/b12977/common/arg.cpp).
 //!
 //! Todas valen por defecto lo que hacía la 1.1.0, que no pasaba ninguna de estas opciones: con los
 //! valores por defecto la línea de arranque no cambia.
@@ -23,7 +23,7 @@ impl Default for CapasEnCpu {
     }
 }
 
-/// Los modos de carga de `--load-mode` en b10993 (`common/arg.cpp:2687`).
+/// Los modos de carga de `--load-mode` en b12977 (`common/arg.cpp:2678`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModoDeCarga {
     /// `auto`: el del motor si no se dice nada. No se pasa la opción.
@@ -82,7 +82,7 @@ fn mensaje_de_modo_desconocido(palabra: &str) -> String {
 }
 
 /// Los caracteres que `--override-tensor` usa para separar: `,` entre reglas y `=` entre el patrón
-/// y el tipo de búfer (`parse_tensor_buffer_overrides`, `common/arg.cpp:252` de b10993). Un patrón
+/// y el tipo de búfer (`parse_tensor_buffer_overrides`, `common/arg.cpp:229` de b12977). Un patrón
 /// que los lleve se partiría por donde no debe.
 const SEPARADORES_DE_OVERRIDE: [char; 2] = [',', '='];
 
@@ -206,7 +206,8 @@ mod pruebas {
 
     #[test]
     fn un_modo_de_carga_que_no_existe_se_rechaza_con_las_palabras_que_valen() {
-        // `--no-mmap` y `--mlock` ya no existen en b10993: quien venga de ellos escribirá algo así.
+        // `--no-mmap` y `--mlock` ya no existen en b10993 ni en b12977: quien venga de ellos
+        // escribirá algo así.
         let fallo = leer("modo_de_carga = \"no-mmap\"").unwrap_err();
         assert!(
             fallo.contains("«no-mmap» no vale para modo_de_carga"),

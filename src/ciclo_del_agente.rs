@@ -8,6 +8,7 @@ mod guia_del_equipo;
 mod historial_de_encaje;
 mod informe_de_arranque;
 mod modelos_que_faltan;
+mod motor_al_dia;
 mod ninguno_cabe;
 mod preparacion;
 mod recordatorio_de_la_tabla;
@@ -32,7 +33,13 @@ pub(crate) fn ejecutar(orden: Orden) -> Resultado<()> {
     // dejarlo huérfano con el modelo cargado en VRAM.
     proceso::registrar_cierre_ordenado()?;
 
-    let aviso_de_version = version_nueva::arrancar_el_aviso_de_version(&config);
+    // La compilación del motor descargada en una sesión anterior se adopta aquí, antes de lanzar
+    // el motor y antes de que el hilo del aviso mire la lista con el motor ya cambiado.
+    let es_el_ciclo = !matches!(orden, Orden::Diagnostico { .. });
+    let adopcion = es_el_ciclo
+        .then(|| motor_al_dia::adoptar_la_descargada(&config))
+        .flatten();
+    let aviso_de_version = version_nueva::arrancar_el_aviso_de_version(&config, es_el_ciclo);
     let encaje = informe_de_arranque::informar_del_arranque(&config, &orden);
     let registro = guia_del_equipo::leer_el_registro_de_modelos(&config);
     guia_del_equipo::avisar_de_las_notas_de_un_banco_anterior(&registro);
@@ -65,6 +72,9 @@ pub(crate) fn ejecutar(orden: Orden) -> Resultado<()> {
         &encaje,
         &programator::terminal::TerminalReal,
     );
+    if let Some(evento) = adopcion.and_then(|adopcion| adopcion.evento()) {
+        registro_tecnico.anotar(evento);
+    }
     // Fuera del bucle no se sabe de ningún encargo ni del motor: solo la ventana.
     let estado_al_cerrar = registro_de_la_sesion::estado_fuera_de_un_encargo(&config, None);
     historial_de_encaje::registrar_el_encaje(&carpeta, &config, &encaje);

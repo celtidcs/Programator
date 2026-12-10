@@ -4,7 +4,10 @@
 
 use crate::error::{Error, Resultado};
 use claves_retiradas::interpretar_sin_claves_retiradas;
-use mensajes::{aviso_de_envoltorio_vacio, aviso_de_techo, falta_el_modelo, toml_ininteligible};
+use mensajes::{
+    aviso_de_envoltorio_vacio, aviso_de_techo, falta_el_modelo, modo_del_motor_desconocido,
+    toml_ininteligible,
+};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +17,7 @@ pub mod clave_del_motor;
 mod claves_retiradas;
 mod mensajes;
 pub mod modelo_por_defecto;
+pub mod motor_al_dia;
 pub mod preparacion;
 pub mod reparto;
 pub mod soltar_modelo;
@@ -21,6 +25,7 @@ pub mod ventana;
 
 pub use atencion_rapida::AtencionRapida;
 pub use clave_del_motor::ClaveConfigurada;
+pub use motor_al_dia::ModoDelMotor;
 pub use preparacion::Preparacion;
 pub use reparto::{CapasEnCpu, ModoDeCarga, RepartoDeMemoria};
 pub use soltar_modelo::SoltarModelo;
@@ -766,8 +771,9 @@ impl Default for Muestreo {
 
 /// Comprobación, puramente informativa, de si hay una versión más nueva publicada en GitHub.
 ///
-/// No descarga nada, no actualiza nada y no puede fallar el arranque: solo avisa en consola si hay
-/// una versión más nueva que la instalada.
+/// La comprobación de la versión no descarga ni actualiza Programator y no puede fallar el
+/// arranque: solo avisa en consola si hay una versión más nueva que la instalada. La puesta al día
+/// del motor, `motor`, va aparte y no depende de `comprobar`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Actualizaciones {
     /// Si Programator comprueba, al arrancar, si hay una versión más nueva en GitHub. Por
@@ -784,6 +790,14 @@ pub struct Actualizaciones {
     /// minutos en atender un encargo. No tiene sentido que el arranque se note más lento por ella.
     #[serde(default = "tiempo_espera_actualizaciones_por_defecto")]
     pub tiempo_espera_segundos: u64,
+    /// Si Programator pone al día su motor (`motor`): `"automatico"` (por defecto), `"avisar"` o
+    /// `"nunca"`. Lo deja aquí la carga, a partir de lo escrito; un valor desconocido se avisa y
+    /// vale `"automatico"`.
+    #[serde(skip)]
+    pub motor: ModoDelMotor,
+    /// Lo que dice el TOML en `motor`, tal cual, hasta que la carga lo interpreta.
+    #[serde(rename = "motor", default)]
+    pub(crate) motor_escrito: Option<String>,
 }
 
 fn comprobar_actualizaciones_por_defecto() -> bool {
@@ -805,6 +819,8 @@ impl Default for Actualizaciones {
             comprobar: comprobar_actualizaciones_por_defecto(),
             repositorio: repositorio_actualizaciones_por_defecto(),
             tiempo_espera_segundos: tiempo_espera_actualizaciones_por_defecto(),
+            motor: ModoDelMotor::default(),
+            motor_escrito: None,
         }
     }
 }
@@ -929,6 +945,10 @@ impl Config {
             config.preparacion.envoltorio = None;
             avisos.push(aviso_de_envoltorio_vacio());
         }
+
+        config.actualizaciones.motor =
+            motor_al_dia::leer(config.actualizaciones.motor_escrito.as_deref())
+                .map_err(|escrito| Error::Configuracion(modo_del_motor_desconocido(&escrito)))?;
 
         // Un `0` dejaría al modelo sin saber por qué se rechazó su propuesta: se vuelve al de
         // fábrica.
@@ -1816,6 +1836,51 @@ soltar_modelo = "nunca"
         );
 
         assert!(Config::cargar(&ruta).is_err());
+    }
+
+    /// `[actualizaciones] motor` es «automatico» si no se dice; una palabra que vale se respeta y
+    /// una que no se conoce es un error que dice cuáles valen.
+    #[test]
+    fn el_modo_del_motor_se_lee_y_lo_desconocido_es_un_error() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let base = "[motor]\nmodelo = \"m.gguf\"\n";
+        let ruta = escribir(carpeta.path(), base);
+        let config = Config::cargar(&ruta).unwrap();
+        assert_eq!(config.actualizaciones.motor, ModoDelMotor::Automatico);
+        assert!(config.avisos().is_empty(), "{:?}", config.avisos());
+
+        let ruta = escribir(
+            carpeta.path(),
+            &format!("{base}[actualizaciones]\nmotor = \"nunca\"\n"),
+        );
+        let config = Config::cargar(&ruta).unwrap();
+        assert_eq!(config.actualizaciones.motor, ModoDelMotor::Nunca);
+        assert!(config.avisos().is_empty(), "{:?}", config.avisos());
+
+        let ruta = escribir(
+            carpeta.path(),
+            &format!("{base}[actualizaciones]\nmotor = \"siempre\"\n"),
+        );
+        let fallo = Config::cargar(&ruta).unwrap_err();
+        assert!(matches!(fallo, Error::Configuracion(_)), "{fallo:?}");
+        // Como lo ve la persona: el arranque lo envuelve y le pone el punto final.
+        let al_arrancar = crate::arranque::mensaje_fallo_arranque(&fallo);
+        assert!(!al_arrancar.contains(".."), "{al_arrancar}");
+        assert!(
+            al_arrancar.contains("configuración inválida: «[actualizaciones] motor"),
+            "{al_arrancar}"
+        );
+        let fallo = fallo.to_string();
+        assert!(
+            fallo.contains("«[actualizaciones] motor = \"siempre\"» no vale"),
+            "{fallo}"
+        );
+        assert!(fallo.contains("«automatico», «avisar», «nunca»"), "{fallo}");
+        assert_eq!(
+            fallo.matches(':').count(),
+            1,
+            "solo los dos puntos del envoltorio: {fallo}"
+        );
     }
 
     #[test]

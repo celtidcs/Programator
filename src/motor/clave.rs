@@ -2,8 +2,9 @@
 //!
 //! El motor la recibe en `LLAMA_API_KEY` y exige que cada petición la traiga en
 //! `Authorization: Bearer <clave>`, salvo `/health`, que es pública
-//! (https://raw.githubusercontent.com/ggml-org/llama.cpp/b10993/tools/server/server-http.cpp,
-//! `middleware_validate_api_key`). Así ninguna página web abierta en el navegador puede usarlo.
+//! (`middleware_validate_api_key`,
+//! https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-http.cpp#L347; las rutas
+//! públicas, #L338-L342). Así ninguna página web abierta en el navegador puede usarlo.
 
 mod guardada;
 
@@ -15,8 +16,8 @@ use crate::error::{Error, Resultado};
 /// Bytes al azar de una clave inventada: 256 bits, que nadie adivina probando.
 const BYTES_DE_UNA_CLAVE: usize = 32;
 
-/// La variable de entorno de la que `llama-server` lee la clave (`common/arg.cpp` de b10993,
-/// opción `--api-key`).
+/// La variable de entorno de la que `llama-server` lee la clave (`common/arg.cpp:3561-3570` de
+/// b12977, opción `--api-key`).
 pub const VARIABLE_DE_LA_CLAVE: &str = "LLAMA_API_KEY";
 
 /// La clave del motor. No se imprime nunca: su `Debug` la oculta y no tiene `Display`.
@@ -70,9 +71,9 @@ impl ClaveDelMotor {
 mod pruebas {
     use super::*;
 
-    /// El nombre que lee `llama-server` b10993 para `--api-key`, escrito a mano: si la constante
+    /// El nombre que lee `llama-server` b12977 para `--api-key`, escrito a mano: si la constante
     /// cambiara, el motor arrancaría sin clave. Fuente: la fila de `--api-key` en
-    /// https://github.com/ggml-org/llama.cpp/blob/b10993/tools/server/README.md
+    /// https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/README.md#L219
     #[test]
     fn la_variable_de_la_clave_es_la_que_lee_llama_server() {
         assert_eq!(VARIABLE_DE_LA_CLAVE, "LLAMA_API_KEY");

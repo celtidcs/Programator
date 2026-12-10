@@ -5,10 +5,11 @@
 //!
 //! Desde la 1.3.0 la respuesta se pide en streaming y la lee un hilo aparte (`motor::escucha`), para
 //! poder cortarla a mitad si cancelan el encargo. Cortar es cerrar la conexión, y `llama-server`
-//! b10993 cancela entonces la generación: `server_response_reader::next` (`server-queue.cpp`) mira
-//! cada `HTTP_POLLING_SECONDS` (1 s, `server-context.cpp`) si se cerró la conexión, y al
-//! destruirse el lector manda `SERVER_TASK_TYPE_CANCEL` para la tarea
-//! (https://github.com/ggml-org/llama.cpp/tree/b10993/tools/server). La conexión se cierra con
+//! b12977, como la b10993, cancela entonces la generación: `server_response_reader::next`
+//! (`server-queue.cpp:568`) mira cada `HTTP_POLLING_SECONDS` (1 s, `server-context.cpp:48`) si se
+//! cerró la conexión, y al destruirse el lector manda `SERVER_TASK_TYPE_CANCEL` para la tarea
+//! (`server-queue.cpp:629`, https://github.com/ggml-org/llama.cpp/tree/b12977/tools/server). La
+//! conexión se cierra con
 //! `Agent::shutdown` de `ureq` 3, que corta también un cuerpo de respuesta que se está leyendo
 //! (https://docs.rs/ureq/3.5.2/ureq/struct.Agent.html#method.shutdown).
 
@@ -270,9 +271,9 @@ pub fn cuerpo_peticion(
         // Explícita, como el muestreo: el valor por defecto del servidor reutiliza siempre.
         "cache_prompt": cache.reutiliza(),
         // En streaming, para poder cortar la respuesta a mitad (`motor::flujo`). Sin
-        // `include_usage`, llama-server b10993 no manda `usage` en el flujo
-        // (`to_json_oaicompat_chat_stream`, `server-task.cpp`; la clave la lee
-        // `make_llama_cmpl_schema`, `server-schema.cpp`).
+        // `include_usage`, llama-server b12977 no manda `usage` en el flujo
+        // (`to_json_oaicompat_chat_stream`, `server-task.cpp:494`; la clave la lee
+        // `make_llama_cmpl_schema`, `server-schema.cpp:29`).
         "stream": true,
         "stream_options": { "include_usage": true },
     })
@@ -405,9 +406,11 @@ fn es_rechazo_por_contexto(estado: u16, cuerpo: &str) -> bool {
     estado == HTTP_PETICION_INCORRECTA && SENALES_DE_CONTEXTO.iter().any(|s| minusculas.contains(s))
 }
 
-/// El `type` con que `llama-server` b10993 marca el rechazo por ventana, junto con
-/// `n_prompt_tokens` y `n_ctx` (`format_error_response` en `tools/server/server-common.cpp` y
-/// `send_error` en `tools/server/server-context.cpp`, etiqueta `b10993` de ggml-org/llama.cpp).
+/// El `type` con que `llama-server` b12977 marca el rechazo por ventana, junto con
+/// `n_prompt_tokens` y `n_ctx` (`format_error_response` en `tools/server/server-common.cpp:131`,
+/// `server_task_result_error::to_json` en `tools/server/server-task.cpp:1563-1564` y `send_error`
+/// en `tools/server/server-context.cpp`, etiqueta `b12977` de ggml-org/llama.cpp; igual en
+/// b10993).
 const TIPO_DEL_DESBORDAMIENTO: &str = "exceed_context_size_error";
 
 /// Los tokens pedidos y la ventana de un rechazo por ventana, si el motor los dio.

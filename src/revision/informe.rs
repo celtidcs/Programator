@@ -209,9 +209,11 @@ enum Grupo {
     RegistradoSinFichero,
     Partido,
     SinCuantizacion,
+    ElMotorNoLoCarga,
 }
 
-const GRUPOS: [Grupo; 7] = [
+const GRUPOS: [Grupo; 8] = [
+    Grupo::ElMotorNoLoCarga,
     Grupo::NoCabe,
     Grupo::SinTamano,
     Grupo::FueraDePlazo,
@@ -230,6 +232,7 @@ fn grupo_de(motivo: &MotivoDeDescarte) -> Grupo {
         MotivoDeDescarte::RegistradoSinFichero => Grupo::RegistradoSinFichero,
         MotivoDeDescarte::Partido { .. } => Grupo::Partido,
         MotivoDeDescarte::SinCuantizacion => Grupo::SinCuantizacion,
+        MotivoDeDescarte::ElMotorNoLoCarga { .. } => Grupo::ElMotorNoLoCarga,
     }
 }
 
@@ -242,6 +245,7 @@ fn titulo_del_grupo(grupo: Grupo) -> &'static str {
         Grupo::RegistradoSinFichero => "En el registro, sin fichero",
         Grupo::Partido => "Partidos en varios ficheros",
         Grupo::SinCuantizacion => "Sin ninguna de las cuantizaciones",
+        Grupo::ElMotorNoLoCarga => "No evaluados: el motor instalado no los carga",
     }
 }
 

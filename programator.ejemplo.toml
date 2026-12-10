@@ -131,9 +131,9 @@ empezar_en_frio = true
 # momento, así que si quieres que el mismo encargo dé lo mismo de un día para otro, fija el número.
 capas_gpu = "auto"
 
-# VRAM que no se reparte en capas: contexto de CUDA, búferes de cómputo y el margen de seguridad
-# entre lo que mide Programator y lo que reserva llama-server. Solo se usa con "auto". Por defecto:
-# 512. Con 16 GiB y 32768 de contexto, 512 da 34 capas del Devstral; 1024 daba 32.
+# VRAM que no se reparte en capas: contexto de CUDA, lo que los búferes de cómputo pasan de lo que
+# ya cuenta el cálculo (los logits de un lote) y el margen de seguridad entre lo que mide
+# Programator y lo que reserva llama-server. Solo se usa con "auto". Por defecto: 512.
 margen_vram_mib = 512
 # Formato de la caché de claves/valores del modelo. Por defecto: "q8_0".
 cache_kv = "q8_0"
@@ -454,7 +454,9 @@ mirar_cancelacion_cada_ms = 500
 # Si Programator comprueba, al arrancar, si hay una versión más nueva publicada en GitHub. Por
 # defecto: true.
 #
-# Solo avisa: no descarga nada, no reemplaza el ejecutable y no decide nada por ti. Y nunca puede
+# Solo avisa: no descarga ninguna versión de Programator, no reemplaza el ejecutable y no decide
+# nada por ti. La puesta al día del motor no depende de esta clave sino de la clave motor, más
+# abajo: con comprobar = false el motor se sigue poniendo al día si motor lo dice. Y nunca puede
 # impedir que Programator arranque — sin red, con GitHub caído o fuera del tiempo de espera, la
 # comprobación se calla sin más y el arranque sigue exactamente igual que si esto no existiera.
 comprobar = true
@@ -471,6 +473,30 @@ repositorio = "celtidcs/Programator"
 # el de las opciones de internet. Detrás de un proxy con configuración automática (PAC) define
 # HTTPS_PROXY antes de abrir Programator.
 tiempo_espera_segundos = 3
+# Si Programator pone al día su motor, llama-server. Por defecto: "automatico".
+#
+# - "automatico": al arrancar mira en GitHub la lista de compilaciones de llama.cpp comprobadas con
+#   esta versión de Programator (motor/compatibles.toml) y, si hay una más nueva que la tuya, la
+#   descarga en segundo plano a herramientas/motor-bNNNNN/ y comprueba la huella de cada paquete. Al
+#   arrancar la vez siguiente, antes de lanzar el motor, la comprueba con tu tarjeta y tu modelo
+#   (lo mismo que «programator --comprobar-motor»): si pasa, la usa y deja la anterior en
+#   herramientas/motor-anterior/; si no, sigue con la tuya y no la vuelve a probar. Nunca cambia el
+#   motor con la sesión en marcha. «programator --motor-anterior» vuelve a la anterior.
+# - "avisar": solo dice que hay una compilación comprobada más nueva y dónde está.
+# - "nunca": no consulta nada.
+#
+# Solo cambia un motor que instaló Programator o sus guiones: el de la carpeta herramientas, con su
+# ficha herramientas/motor.toml. Con un motor puesto a mano, o con [motor] binario apuntando a otro
+# sitio, solo avisa. La lista se pide con el mismo proxy y el mismo tiempo de espera que la versión;
+# la descarga usa el tiempo de espera de [revision]. Un valor que no sea uno de los tres es un
+# error de configuración que dice cuáles valen, y Programator no arranca hasta corregirlo.
+# Si no se pudo comprobar una compilación descargada por algo del equipo (sin el fichero del
+# modelo, otro servidor en el puerto, un motor que no termina de cargar o que se cierra sin decir
+# por qué, como con la tarjeta ocupada), no se rechaza: se vuelve a probar al arrancar otra vez.
+# Pero si la misma compilación se cierra sin decir por qué en tres comprobaciones seguidas, con el
+# modelo en su sitio, se rechaza como un fallo del motor. Esas veces se cuentan en
+# herramientas/motor-sin-arrancar.toml, que vuelve a cero con otra compilación.
+motor = "automatico"
 
 [entregas]
 # Programator anota cada propuesta que escribe en .gestor/programator/entregas.toml y deduce en qué

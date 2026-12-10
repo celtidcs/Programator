@@ -15,8 +15,7 @@ use crate::arnes::espacio::ruta_del_encaje_historico;
 use crate::arnes::sesion::{Espera, EstadoMotor, ModeloPedido, Motores, Preparacion};
 use crate::config::Config;
 use crate::error::Resultado;
-use crate::motor::cabida::{por_que_no_se_puede_usar, FicheroDelModelo};
-use crate::motor::encaje::cabida_en_el_equipo;
+use crate::motor::encaje::por_que_no_se_atiende;
 use crate::motor::encaje_historico::{self, Memoria};
 use crate::motor::fichero_de_modelo;
 use crate::motor::gguf;
@@ -30,6 +29,7 @@ use crate::protocolo::Encargo;
 use crate::registro::{mensajes, modelo};
 use crate::reloj::RelojReal;
 use crate::revision::eleccion::{elegir_modelo, Eleccion, Motivo};
+use crate::revision::motor_del_equipo::MotorDelEquipo;
 use crate::revision::proponer::ficheros_con_tamano;
 use crate::terminal::Terminal;
 use crate::unidades::BYTES_POR_MIB;
@@ -44,6 +44,9 @@ pub struct MotoresDelCiclo<'a> {
     registro: modelo::Registro,
     tarjeta: Option<String>,
     en_modelos: Vec<(String, u64)>,
+    /// El motor instalado: un modelo que no carga no se elige para ninguna clase. Se le pregunta
+    /// su compilación solo si hace falta elegir.
+    motor: MotorDelEquipo,
     /// Dónde se anota la línea de memoria de cada encargo.
     historial: PathBuf,
     /// Por dónde se avisa de lo que no impide atender: un registro ilegible, una memoria sin anotar.
@@ -74,6 +77,7 @@ impl<'a> MotoresDelCiclo<'a> {
             registro,
             tarjeta: describir_gpu().map(|gpu| gpu.nombre),
             en_modelos,
+            motor: MotorDelEquipo::de_la_configuracion(config),
             historial: ruta_del_encaje_historico(carpeta, &config.agente.nombre),
             terminal,
             registro_tecnico: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
@@ -94,15 +98,20 @@ impl<'a> MotoresDelCiclo<'a> {
 impl Motores for MotoresDelCiclo<'_> {
     fn modelo_para(&self, encargo: &Encargo) -> ModeloPedido {
         let clase = clase_pedida(&encargo.texto);
+        let carpeta = self
+            .config
+            .resolver(&self.config.revision.carpeta_de_modelos);
+        let lo_carga = |nombre: &str| {
+            self.motor
+                .carga_el_modelo(&carpeta, &self.en_modelos, nombre)
+        };
         let eleccion = elegir_modelo(
             &self.registro,
             &clase,
             self.tarjeta.as_deref(),
             &self.en_modelos,
+            &lo_carga,
         );
-        let carpeta = self
-            .config
-            .resolver(&self.config.revision.carpeta_de_modelos);
         let por_defecto = self
             .config
             .motor
@@ -146,18 +155,12 @@ impl Motores for MotoresDelCiclo<'_> {
         };
         let por_pesar = modelo.filter(|m| self.cargado().as_deref() != Some(*m));
         if let Some(ruta) = por_pesar.filter(|_| !ajeno_listo()) {
-            let ruta = Path::new(ruta);
-            // El mismo criterio que la lista de disponibles y la carga.
-            let cabida = || {
-                let tope_ram = tope_de_ram(&config.motor, describir_ram());
-                describir_gpu().map(|gpu| cabida_en_el_equipo(&config.motor, ruta, &gpu, tope_ram))
-            };
-            let (fichero, cabida) = if ruta.is_file() {
-                (FicheroDelModelo::Esta, cabida())
-            } else {
-                (FicheroDelModelo::Falta, None)
-            };
-            if let Some(motivo) = por_que_no_se_puede_usar(ruta, fichero, cabida.as_ref()) {
+            // El mismo criterio que la lista de disponibles, la carga y el aviso del arranque.
+            let tope_ram = tope_de_ram(&config.motor, describir_ram());
+            let gpu = describir_gpu();
+            if let Some(motivo) =
+                por_que_no_se_atiende(&config.motor, Path::new(ruta), gpu.as_ref(), tope_ram)
+            {
                 return Ok(Preparacion::SinModelo(motivo));
             }
         }

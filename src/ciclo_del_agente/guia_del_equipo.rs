@@ -9,6 +9,7 @@ use programator::config::Config;
 use programator::registro::modelo::Registro;
 use programator::registro::{mensajes, modelo, redaccion};
 use programator::revision::eleccion::{elegir_modelo, es_elegible};
+use programator::revision::motor_del_equipo::MotorDelEquipo;
 use std::path::Path;
 
 /// Lo medido que cuenta la guía: el registro de modelos, los modelos disponibles (si se midió la
@@ -125,22 +126,36 @@ fn desempeno_para_la_guia(
         .disponibles
         .map(|d| format!("\n{}", arranque::disponibles::componer(d)))
         .unwrap_or_default();
+    let motor = MotorDelEquipo::de_la_configuracion(config);
+    let carpeta = config.resolver(&config.revision.carpeta_de_modelos);
+    let lo_carga = |nombre: &str| motor.carga_el_modelo(&carpeta, en_modelos, nombre);
     format!(
         "{desempeno}\n{}{modelos}",
-        modelos_por_clase(medido.registro, medido.tarjeta, en_modelos)
+        modelos_por_clase(medido.registro, medido.tarjeta, en_modelos, &lo_carga)
     )
 }
 
 /// La tabla de la guía con los modelos aprobados por clase, elegidos igual que en el ciclo.
+/// `lo_carga`: si el motor instalado carga cada modelo, por su nombre sin extensión.
 fn modelos_por_clase(
     registro: &Registro,
     tarjeta: Option<&str>,
     en_modelos: &[(String, u64)],
+    lo_carga: &dyn Fn(&str) -> bool,
 ) -> String {
     redaccion::componer_modelos_por_clase(
         registro,
-        |entrada| tarjeta.is_some_and(|t| es_elegible(entrada, t, en_modelos)),
-        |fila| elegir_modelo(registro, &ClasePedida::Valida(fila), tarjeta, en_modelos).modelo,
+        |entrada| tarjeta.is_some_and(|t| es_elegible(entrada, t, en_modelos, lo_carga)),
+        |fila| {
+            elegir_modelo(
+                registro,
+                &ClasePedida::Valida(fila),
+                tarjeta,
+                en_modelos,
+                lo_carga,
+            )
+            .modelo
+        },
     )
 }
 

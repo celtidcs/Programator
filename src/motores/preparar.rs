@@ -16,6 +16,8 @@
 use crate::arnes::sesion::EstadoMotor;
 use crate::config::{Config, Muestreo};
 use crate::error::{Error, Resultado};
+use crate::motor::aviso_al_autor::{self, del_equipo};
+use crate::motor::compatibilidad::instalado;
 use crate::motor::fichero_de_modelo::nombre_de_modelo;
 use crate::motor::mensajes::{
     aviso_con_la_ram, mensaje_arranque_motor, mensaje_motor_terminado,
@@ -155,6 +157,17 @@ pub fn decidir_motor(propio: ServidorPropio, puerto: proceso::EstadoServidor) ->
     }
 }
 
+/// `mensaje` y, si lo hay, el enlace para avisar al autor debajo.
+fn con_el_aviso_al_autor(mensaje: String, enlace: Option<&str>) -> String {
+    match enlace {
+        Some(enlace) => format!(
+            "{mensaje}\n{}",
+            crate::motor::mensajes::enlace_del_aviso_al_autor(enlace)
+        ),
+        None => mensaje,
+    }
+}
+
 /// Prepara el motor para el modelo pedido. Consulta el puerto y el servidor propio, y hace lo
 /// que diga [`decidir_motor`]:
 /// - un ajeno listo se reutiliza y no se cierra nunca: puede ser del usuario;
@@ -182,9 +195,46 @@ pub fn asegurar_motor_para(
         proceso::hay_servidor(config.motor.puerto, clave_vigente(config).as_ref()),
     );
     if accion == AccionDelMotor::Terminado {
-        let modelo = servidor_local.take().map(|s| s.modelo().to_path_buf());
-        return Err(Error::MotorSinRespuesta(mensaje_motor_terminado(
-            modelo.as_deref(),
+        let muerto = servidor_local.take();
+        // Si el motor dijo al cargar que el modelo es más nuevo que él, eso es lo que se cuenta:
+        // remitir a su registro escondería la causa.
+        if let Some(falta) = muerto
+            .as_ref()
+            .and_then(proceso::ServidorLocal::modelo_mas_nuevo)
+        {
+            let binario = config.ruta_del_motor().map(|motor| motor.ruta);
+            let aviso = instalado::aviso_tras_lanzar(binario.as_deref(), &falta);
+            let enlace = del_equipo::enlace_del_equipo(
+                &config.actualizaciones.repositorio,
+                binario.as_deref(),
+                del_equipo::tarjeta_del_equipo().as_deref(),
+                aviso_al_autor::causa_del_modelo_mas_nuevo(&falta),
+                None,
+            );
+            return Err(Error::MotorSinRespuesta(con_el_aviso_al_autor(
+                aviso,
+                enlace.as_deref(),
+            )));
+        }
+        let causa = muerto
+            .as_ref()
+            .and_then(proceso::ServidorLocal::causa_de_la_lista);
+        let modelo = muerto.map(|s| s.modelo().to_path_buf());
+        let terminado = mensaje_motor_terminado(modelo.as_deref());
+        // Si se cerró por una causa de la lista (una opción que no acepta), se ofrece avisar.
+        let enlace = causa.and_then(|causa| {
+            let binario = config.ruta_del_motor().map(|motor| motor.ruta);
+            del_equipo::enlace_del_equipo(
+                &config.actualizaciones.repositorio,
+                binario.as_deref(),
+                del_equipo::tarjeta_del_equipo().as_deref(),
+                causa,
+                None,
+            )
+        });
+        return Err(Error::MotorSinRespuesta(con_el_aviso_al_autor(
+            terminado,
+            enlace.as_deref(),
         )));
     }
     if accion == AccionDelMotor::Cambiar {
@@ -311,6 +361,10 @@ fn arrancar(
         ));
     };
     let ruta_binario = motor.ruta;
+    // Un modelo más nuevo que el motor no carga: se dice sin lanzarlo, y con lo que falta.
+    if let Some(aviso) = instalado::aviso_antes_de_lanzar(&ruta_binario, ruta_modelo) {
+        return Err(Error::ConfiguracionDelMotor(aviso));
+    }
     // `resolver` mide con la GPU real; en las pruebas de `motor::encaje` es una tarjeta
     // inventada la que decide. Aquí, y no en `encaje`, es donde se pregunta al sistema
     // gráfico y donde se avisa: los módulos informan, `main` decide qué se cuenta.
@@ -400,6 +454,8 @@ pub struct Carga {
     /// Lo que el encaje calculaba que ocuparía esa misma carga, en MiB. Con `vram_mib`, da el
     /// margen que de verdad hace falta en esta máquina.
     pub vram_calculada_mib: Option<u64>,
+    /// La VRAM libre antes de cargar, en MiB: con `vram_mib`, dice si la carga llenó la tarjeta.
+    pub vram_libre_antes_mib: Option<u64>,
     pub duracion: Duration,
     pub tarjeta: Option<String>,
 }
@@ -459,6 +515,7 @@ pub fn cargar_midiendo(
         capas: propio.capas_gpu(),
         vram_mib,
         vram_calculada_mib,
+        vram_libre_antes_mib: libre_antes.map(|bytes| bytes / crate::unidades::BYTES_POR_MIB),
         duracion,
         tarjeta,
     }))
@@ -620,6 +677,249 @@ mod pruebas {
                 .any(|l| l.contains("motor terminado: codigo=3")),
             "{lineas:?}"
         );
+    }
+
+    /// Si el motor se cerró porque el modelo es más nuevo que él, el fallo lo dice y nombra lo que
+    /// no reconoce, en vez de remitir a su registro.
+    #[test]
+    fn el_motor_que_no_reconoce_el_modelo_lo_dice_al_fallar() {
+        let fallo = fallo_con_el_motor_caido(&|servidor| {
+            servidor.anotar_modelo_mas_nuevo(crate::motor::compatibilidad::ModeloMasNuevo {
+                que: crate::motor::compatibilidad::Desconocido::PreTokenizador,
+                nombre: "qwen4".into(),
+            });
+        });
+        assert!(fallo.contains("más nuevo que tu motor"), "{fallo}");
+        assert!(fallo.contains("«qwen4»"), "{fallo}");
+        // Y ofrece el aviso al autor, con la causa de la lista cerrada.
+        assert!(
+            fallo.contains("https://github.com/celtidcs/Programator/issues/new?title="),
+            "{fallo}"
+        );
+        assert!(fallo.contains("PreTokenizadorDesconocido"), "{fallo}");
+    }
+
+    /// Si el motor del ciclo se cerró por otra causa de la lista, como una opción que no acepta,
+    /// el fallo remite a su registro y ofrece el aviso al autor con esa causa; si no dijo ninguna,
+    /// no hay aviso que ofrecer.
+    #[test]
+    fn el_motor_que_se_cierra_por_una_causa_de_la_lista_ofrece_el_aviso() {
+        let fallo = fallo_con_el_motor_caido(&|servidor| {
+            servidor.anotar_causa(crate::motor::comprobacion::CausaDelFallo::OpcionRechazada);
+        });
+        assert!(fallo.contains("se cerró solo"), "{fallo}");
+        assert!(
+            fallo.contains("https://github.com/celtidcs/Programator/issues/new?title="),
+            "{fallo}"
+        );
+        assert!(fallo.contains("OpcionRechazada"), "{fallo}");
+
+        let fallo = fallo_con_el_motor_caido(&|_| {});
+        assert!(fallo.contains("se cerró solo"), "{fallo}");
+        assert!(!fallo.contains("issues/new"), "{fallo}");
+    }
+
+    /// Por dónde escribe la causa el motor de mentira.
+    #[derive(Debug, Clone, Copy)]
+    enum SalidaDelMotor {
+        Normal,
+        DeErrores,
+    }
+
+    /// Un motor de mentira que escribe `linea` por `salida` y se cierra con 1, sin mirar sus
+    /// argumentos, como llama-server con una opción que no tiene.
+    fn motor_que_se_cierra_diciendo(
+        carpeta: &Path,
+        linea: &str,
+        salida: SalidaDelMotor,
+    ) -> std::path::PathBuf {
+        #[cfg(windows)]
+        {
+            let redireccion = match salida {
+                SalidaDelMotor::Normal => "",
+                SalidaDelMotor::DeErrores => " 1>&2",
+            };
+            let ruta = carpeta.join("motor.cmd");
+            std::fs::write(
+                &ruta,
+                format!("@echo {linea}{redireccion}\r\n@exit /b 1\r\n"),
+            )
+            .unwrap();
+            ruta
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let redireccion = match salida {
+                SalidaDelMotor::Normal => "",
+                SalidaDelMotor::DeErrores => " >&2",
+            };
+            let ruta = carpeta.join("motor.sh");
+            std::fs::write(
+                &ruta,
+                format!("#!/bin/sh\necho '{linea}'{redireccion}\nexit 1\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&ruta, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ruta
+        }
+    }
+
+    /// De punta a punta, con un proceso de verdad: el motor del ciclo escribe una línea con una
+    /// causa de la lista cerrada, por su salida normal o por la de errores, y se cierra; los hilos
+    /// que leen su salida la reconocen y el fallo de la pasada siguiente ofrece el aviso al autor
+    /// con esa causa.
+    #[test]
+    fn la_causa_que_escribe_el_motor_llega_al_aviso_por_las_dos_salidas() {
+        for salida in [SalidaDelMotor::Normal, SalidaDelMotor::DeErrores] {
+            let carpeta = tempfile::tempdir().unwrap();
+            let motor = motor_que_se_cierra_diciendo(
+                carpeta.path(),
+                "error: invalid argument: --jinja",
+                salida,
+            );
+            let puerto = {
+                let libre = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                libre.local_addr().unwrap().port()
+            };
+            let ruta_config = carpeta.path().join("programator.toml");
+            std::fs::write(
+                &ruta_config,
+                format!(
+                    "[motor]\nmodelo = \"m.gguf\"\nbinario = {:?}\npuerto = {puerto}\n",
+                    motor.display().to_string()
+                ),
+            )
+            .unwrap();
+            let config = Config::cargar(&ruta_config).unwrap();
+            let servidor = proceso::ServidorLocal::arrancar(
+                &config.motor,
+                &motor,
+                &config.resolver("m.gguf"),
+                proceso::Reparto {
+                    capas_gpu: 0,
+                    en_cpu: crate::motor::encaje::EnCpu::default(),
+                    vram_libre_antes: None,
+                    capas_del_modelo: None,
+                },
+                &crate::motor::clave::ClaveDelMotor::de_texto("k"),
+                std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
+            )
+            .unwrap();
+            // Se espera a que se cierre y a que los hilos que leen su salida terminen de leerla.
+            let limite = std::time::Instant::now() + Duration::from_secs(10);
+            while (servidor.sigue_vivo() || servidor.causa_de_la_lista().is_none())
+                && std::time::Instant::now() < limite
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut servidor_local = Some(servidor);
+            let muestreo = Muestreo::default();
+            let terminal = TerminalDeMentira::default();
+            let pedido = PedidoDeMotor {
+                modelo: None,
+                muestreo: &muestreo,
+                medida: &|_, _| None,
+                terminal: &terminal,
+                registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
+            };
+
+            let fallo = asegurar_motor_para(&config, &pedido, &mut servidor_local)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+
+            assert!(fallo.contains("se cerró solo"), "{salida:?}: {fallo}");
+            assert!(
+                fallo.contains("https://github.com/celtidcs/Programator/issues/new?title="),
+                "{salida:?}: {fallo}"
+            );
+            assert!(fallo.contains("OpcionRechazada"), "{salida:?}: {fallo}");
+        }
+    }
+
+    /// El fallo de [`asegurar_motor_para`] con un motor propio que ya terminó, tras `anotar` en él
+    /// lo que dijo al cerrarse.
+    fn fallo_con_el_motor_caido(anotar: &dyn Fn(&proceso::ServidorLocal)) -> String {
+        let carpeta = tempfile::tempdir().unwrap();
+        let puerto = {
+            let libre = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            libre.local_addr().unwrap().port()
+        };
+        let ruta_config = carpeta.path().join("programator.toml");
+        std::fs::write(
+            &ruta_config,
+            format!("[motor]\nmodelo = \"m.gguf\"\npuerto = {puerto}\n"),
+        )
+        .unwrap();
+        let config = Config::cargar(&ruta_config).unwrap();
+        let orden = crate::plataforma::ordenes_de_prueba::eco_y_codigo("caido", 1);
+        let mut hijo = std::process::Command::new(&orden[0])
+            .args(&orden[1..])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let limite = std::time::Instant::now() + Duration::from_secs(10);
+        while hijo.try_wait().unwrap().is_none() && std::time::Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let servidor = proceso::ServidorLocal::de_prueba(hijo, &config.resolver("m.gguf"));
+        anotar(&servidor);
+        let mut servidor_local = Some(servidor);
+        let muestreo = Muestreo::default();
+        let terminal = TerminalDeMentira::default();
+        let pedido = PedidoDeMotor {
+            modelo: None,
+            muestreo: &muestreo,
+            medida: &|_, _| None,
+            terminal: &terminal,
+            registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
+        };
+
+        asegurar_motor_para(&config, &pedido, &mut servidor_local)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Un modelo que el motor instalado no reconoce no se lanza: el arranque falla antes, con lo
+    /// que falta.
+    #[test]
+    fn un_modelo_mas_nuevo_que_el_motor_no_se_lanza() {
+        use crate::motor::compatibilidad::instalado::pruebas_apoyo::{
+            modelo, motor_anterior_a_qwen4,
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let motor = motor_anterior_a_qwen4(carpeta.path());
+        let (_d, gguf) = modelo("qwen4exp", "qwen4");
+        let ruta_config = carpeta.path().join("programator.toml");
+        std::fs::write(
+            &ruta_config,
+            format!(
+                "[motor]\nbinario = {:?}\nmodelo = {:?}\n",
+                motor.display().to_string(),
+                gguf.display().to_string()
+            ),
+        )
+        .unwrap();
+        let config = Config::cargar(&ruta_config).unwrap();
+        let muestreo = Muestreo::default();
+        let terminal = TerminalDeMentira::default();
+        let pedido = PedidoDeMotor {
+            modelo: None,
+            muestreo: &muestreo,
+            medida: &|_, _| None,
+            terminal: &terminal,
+            registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
+        };
+
+        let fallo = arrancar(&config, Some(&gguf), &pedido)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+
+        assert!(fallo.contains("«qwen4»"), "{fallo}");
+        assert!(fallo.contains("(b10993)"), "{fallo}");
     }
 
     /// Un motor que no acepta la clave no se usa ni se tapa con otro, sea o no el propio; el propio

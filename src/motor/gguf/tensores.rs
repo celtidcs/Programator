@@ -23,14 +23,15 @@ pub(super) const LIMITE_NUMERO_TENSORES: u64 = 100_000;
 const ALINEACION_POR_DEFECTO: u64 = 32;
 
 /// Proyecciones de las FFN que llama.cpp reconoce en los expertos: `LLM_FFN_EXPS_REGEX`,
-/// `\.ffn_(up|down|gate|gate_up)_(ch|)exps`, en `common/common.h:1131` de b10993.
+/// `\.ffn_(up|down|gate|gate_up)_(ch|)exps`, en `common/common.h:1296` de b12977 (igual que en
+/// b10993).
 const PROYECCIONES_DE_EXPERTOS: [&str; 4] = ["up", "down", "gate", "gate_up"];
 
 /// Finales que admite ese mismo patrón tras la proyección: `_(ch|)exps`.
 const FINALES_DE_EXPERTOS: [&str; 2] = ["_exps", "_chexps"];
 
 /// Proyecciones de las FFN densas: `LLM_FFN_DENSE_REGEX`, `\.ffn_(up|down|gate)\.`, en
-/// `common/common.h:1133` de b10993.
+/// `common/common.h:1298` de b12977 (igual que en b10993).
 const PROYECCIONES_DENSAS: [&str; 3] = ["up", "down", "gate"];
 
 /// Qué opción de llama.cpp puede mandar un tensor a la CPU por capas.
@@ -77,6 +78,67 @@ pub struct PesoDelModelo {
     pub inicio_datos: u64,
     /// Byte siguiente al último tensor, medido desde `inicio_datos`.
     pub fin_datos: u64,
+}
+
+/// Los tensores de la capa de entrada, que llama.cpp deja siempre en la memoria del equipo: los de
+/// `LLM_TENSOR_LAYER_INPUT` en `src/llama-arch.cpp`
+/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-arch.cpp#L987, nombres en
+/// #L550-927), que `load_tensors` asigna a la CPU «porque subirlos aporta muy poco»
+/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-model.cpp#L1942-1944).
+const TENSORES_DE_LA_ENTRADA: [&str; 8] = [
+    "token_embd",
+    "position_embd",
+    "token_types",
+    "value_embd",
+    "per_layer_token_embd",
+    "masked_embd_centroids",
+    "masked_embd_ordering",
+    "mask_embd",
+];
+
+/// El tensor de la salida. Si el modelo no lo trae, llama.cpp usa una copia de `token_embd` en su
+/// lugar, en el dispositivo de la salida (`TENSOR_DUPLICATED` en `load_tensors`).
+const TENSOR_DE_LA_SALIDA: &str = "output.weight";
+
+/// El tensor de los embeddings de entrada, que hace de salida cuando no hay `output.weight`.
+const TENSOR_DE_LOS_EMBEDDINGS: &str = "token_embd.weight";
+
+impl PesoDelModelo {
+    /// Bytes de la capa de entrada, que se queda siempre en la memoria del equipo.
+    pub fn bytes_de_la_entrada(&self) -> u64 {
+        self.tensores
+            .iter()
+            .filter(|tensor| tensor.capa.is_none() && es_de_la_entrada(&tensor.nombre))
+            .fold(0u64, |suma, tensor| suma.saturating_add(tensor.bytes))
+    }
+
+    /// Bytes que suben a la tarjeta con la capa de salida, en cuanto `--n-gpu-layers` pasa de cero:
+    /// lo que no es de ninguna capa ni de la entrada, más la copia de `token_embd` si el modelo no
+    /// trae `output.weight`.
+    pub fn bytes_de_la_salida(&self) -> u64 {
+        let propia = self
+            .fuera_de_capa
+            .saturating_sub(self.bytes_de_la_entrada());
+        let tiene_salida = self
+            .tensores
+            .iter()
+            .any(|tensor| tensor.nombre == TENSOR_DE_LA_SALIDA);
+        if tiene_salida {
+            return propia;
+        }
+        let copia = self
+            .tensores
+            .iter()
+            .filter(|tensor| tensor.nombre == TENSOR_DE_LOS_EMBEDDINGS)
+            .fold(0u64, |suma, tensor| suma.saturating_add(tensor.bytes));
+        propia.saturating_add(copia)
+    }
+}
+
+/// Si el tensor `nombre`, de fuera de las capas, es de la capa de entrada.
+fn es_de_la_entrada(nombre: &str) -> bool {
+    let base = nombre.split_once('.').map_or(nombre, |(base, _)| base);
+    TENSORES_DE_LA_ENTRADA.contains(&base)
 }
 
 /// A qué capa pertenece un tensor, si es que pertenece a alguna. Los tensores de capa se llaman
@@ -276,6 +338,9 @@ pub(crate) mod pruebas_apoyo {
         I64(i64),
         F64(f64),
         ListaU32(Vec<u32>),
+        ListaI32(Vec<i32>),
+        ListaLogica(Vec<bool>),
+        ListaDeCadenas(Vec<String>),
     }
 
     pub(crate) fn codigo_tipo(valor: &ValorPrueba) -> u32 {
@@ -289,7 +354,10 @@ pub(crate) mod pruebas_apoyo {
             ValorPrueba::F32(_) => 6,
             ValorPrueba::Logico(_) => 7,
             ValorPrueba::Cadena(_) => 8,
-            ValorPrueba::ListaU32(_) => 9,
+            ValorPrueba::ListaU32(_)
+            | ValorPrueba::ListaI32(_)
+            | ValorPrueba::ListaLogica(_)
+            | ValorPrueba::ListaDeCadenas(_) => 9,
             ValorPrueba::U64(_) => 10,
             ValorPrueba::I64(_) => 11,
             ValorPrueba::F64(_) => 12,
@@ -320,6 +388,27 @@ pub(crate) mod pruebas_apoyo {
                 contenido.extend_from_slice(&(elementos.len() as u64).to_le_bytes());
                 for elemento in elementos {
                     contenido.extend_from_slice(&elemento.to_le_bytes());
+                }
+            }
+            ValorPrueba::ListaI32(elementos) => {
+                contenido.extend_from_slice(&5u32.to_le_bytes()); // tipo de elemento: I32
+                contenido.extend_from_slice(&(elementos.len() as u64).to_le_bytes());
+                for elemento in elementos {
+                    contenido.extend_from_slice(&elemento.to_le_bytes());
+                }
+            }
+            ValorPrueba::ListaLogica(elementos) => {
+                contenido.extend_from_slice(&7u32.to_le_bytes()); // tipo de elemento: BOOL
+                contenido.extend_from_slice(&(elementos.len() as u64).to_le_bytes());
+                for elemento in elementos {
+                    contenido.push(u8::from(*elemento));
+                }
+            }
+            ValorPrueba::ListaDeCadenas(elementos) => {
+                contenido.extend_from_slice(&8u32.to_le_bytes()); // tipo de elemento: STRING
+                contenido.extend_from_slice(&(elementos.len() as u64).to_le_bytes());
+                for elemento in elementos {
+                    escribir_cadena(contenido, elemento);
                 }
             }
         }
@@ -456,7 +545,7 @@ pub(crate) mod pruebas_apoyo {
 mod pruebas {
     use super::super::leer_modelo;
     use super::pruebas_apoyo::*;
-    use super::{clase_de, ClaseDeTensor};
+    use super::{clase_de, ClaseDeTensor, PesoDelModelo, TensorDelModelo};
     use crate::error::Error;
 
     fn tensor(nombre: &str, dimensiones: &[u64], tipo: u32) -> TensorPrueba {
@@ -465,6 +554,54 @@ mod pruebas {
             dimensiones: dimensiones.to_vec(),
             tipo,
         }
+    }
+
+    /// Un modelo ya pesado con estos tensores: los de nombre `blk.<n>.` son de la capa `n`.
+    fn pesado(tensores: &[(&str, u64)]) -> PesoDelModelo {
+        let tensores: Vec<TensorDelModelo> = tensores
+            .iter()
+            .map(|(nombre, bytes)| TensorDelModelo {
+                nombre: nombre.to_string(),
+                bytes: *bytes,
+                capa: super::capa_de(nombre),
+            })
+            .collect();
+        let (por_capa, fuera_de_capa) = super::agregar_por_capa(&tensores);
+        PesoDelModelo {
+            tensores,
+            por_capa,
+            fuera_de_capa,
+            inicio_datos: 0,
+            fin_datos: 0,
+        }
+    }
+
+    /// La entrada (embeddings de tokens y por capa) se queda en el equipo; lo demás de fuera de las
+    /// capas sube con la salida.
+    #[test]
+    fn la_entrada_se_queda_en_el_equipo_y_la_salida_sube_a_la_tarjeta() {
+        let pesos = pesado(&[
+            ("token_embd.weight", 100),
+            ("per_layer_token_embd.weight", 1_000),
+            ("output.weight", 50),
+            ("output_norm.weight", 5),
+            ("blk.0.attn_q.weight", 10),
+        ]);
+        assert_eq!(pesos.fuera_de_capa, 1_155);
+        assert_eq!(pesos.bytes_de_la_entrada(), 1_100);
+        assert_eq!(pesos.bytes_de_la_salida(), 55);
+    }
+
+    /// Sin `output.weight`, la salida es una copia de `token_embd`, que además sigue en la entrada.
+    #[test]
+    fn sin_tensor_de_salida_sube_una_copia_de_los_embeddings() {
+        let pesos = pesado(&[
+            ("token_embd.weight", 100),
+            ("output_norm.weight", 5),
+            ("blk.0.attn_q.weight", 10),
+        ]);
+        assert_eq!(pesos.bytes_de_la_entrada(), 100);
+        assert_eq!(pesos.bytes_de_la_salida(), 105);
     }
 
     #[test]
@@ -743,7 +880,7 @@ mod pruebas {
 
     #[test]
     fn los_expertos_se_reconocen_como_los_reconoce_llama() {
-        // `LLM_FFN_EXPS_REGEX` de b10993: `\.ffn_(up|down|gate|gate_up)_(ch|)exps`, tras `blk\.<n>`.
+        // `LLM_FFN_EXPS_REGEX` de b12977: `\.ffn_(up|down|gate|gate_up)_(ch|)exps`, tras `blk\.<n>`.
         for nombre in [
             "blk.0.ffn_up_exps.weight",
             "blk.7.ffn_down_exps.weight",
@@ -766,7 +903,7 @@ mod pruebas {
 
     #[test]
     fn las_ffn_densas_se_reconocen_como_las_reconoce_llama() {
-        // `LLM_FFN_DENSE_REGEX` de b10993: `\.ffn_(up|down|gate)\.`, tras `blk\.<n>`.
+        // `LLM_FFN_DENSE_REGEX` de b12977: `\.ffn_(up|down|gate)\.`, tras `blk\.<n>`.
         for nombre in [
             "blk.0.ffn_up.weight",
             "blk.39.ffn_down.weight",

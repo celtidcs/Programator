@@ -6,12 +6,16 @@
 //! los desenlaces del informe sin GPU, sin motor y sin modelo, y es la misma frontera que hay
 //! entre `encaje/reparto.rs` —aritmética pura— y `encaje::resolver`, que orquesta.
 
-use crate::config::Config;
+use crate::config::{Config, MotorConfig};
 use crate::informe::{
     linea_de_encaje, modelo_sin_pesar, ResumenModelo, ENCAJE_SIN_FICHERO, ENCAJE_SIN_MODELO,
 };
+use crate::motor::compatibilidad::instalado;
+use crate::motor::encaje::MedidaDelBanco;
 use crate::motor::hardware::{Gpu, Ram};
-use crate::motor::mensajes::aviso_con_la_ram;
+use crate::motor::mensajes::{
+    aviso_con_la_ram, como_aviso_del_arranque, el_ciclo_no_atendera, encaje_que_el_ciclo_no_carga,
+};
 use crate::motor::proceso::MotorInstalado;
 use crate::motor::topes::{avisos_de_los_topes, tope_de_ram, veredicto_de_ram, VeredictoDeRam};
 use crate::motor::{encaje, gguf, hardware, proceso};
@@ -94,17 +98,25 @@ pub fn reunir_datos_de_arranque(config: &Config, terminal: &dyn Terminal) -> Dat
                     capas_en_gpu: None,
                 };
             }
-            let resolucion =
-                encaje::resolver(&config.motor, &ruta_modelo, gpu.as_ref(), medida.as_ref());
-            let en_ram = encaje::ram_calculada(
+            if let Some(aviso) = config
+                .ruta_del_motor()
+                .and_then(|motor| instalado::aviso_antes_de_lanzar(&motor.ruta, &ruta_modelo))
+            {
+                terminal.avisar(&como_aviso_del_arranque(&aviso));
+            }
+            let memoria = MemoriaDelEquipo {
+                gpu: gpu.as_ref(),
+                ram,
+                tope_ram,
+            };
+            let (encaje, capas) = encaje_del_modelo(
                 &config.motor,
                 &ruta_modelo,
-                resolucion.capas,
-                resolucion.en_cpu,
+                memoria,
+                medida.as_ref(),
+                terminal,
             );
-            let encaje =
-                encaje_con_la_ram(resolucion.aviso, resolucion.capas, en_ram, tope_ram, ram);
-            (modelo, encaje, Some(resolucion.capas))
+            (modelo, encaje, Some(capas))
         }
     };
 
@@ -119,9 +131,57 @@ pub fn reunir_datos_de_arranque(config: &Config, terminal: &dyn Terminal) -> Dat
     }
 }
 
+/// Lo medido de la memoria del equipo que pesa en el encaje: la tarjeta, la RAM y el tope de RAM
+/// ya recortado.
+#[derive(Clone, Copy)]
+struct MemoriaDelEquipo<'a> {
+    gpu: Option<&'a Gpu>,
+    ram: Option<Ram>,
+    tope_ram: Option<u64>,
+}
+
+/// La línea «Encaje:» de un modelo cuyo fichero está, y las capas que se pedirían. Si el ciclo no
+/// lo atendería, con la misma decisión que toma antes de cargarlo, lo avisa ya por `terminal`, y
+/// la línea no promete ninguna carga.
+fn encaje_del_modelo(
+    config: &MotorConfig,
+    ruta_modelo: &Path,
+    memoria: MemoriaDelEquipo,
+    medida: Option<&MedidaDelBanco>,
+    terminal: &dyn Terminal,
+) -> (String, u32) {
+    let resolucion = encaje::resolver(config, ruta_modelo, memoria.gpu, medida);
+    let en_ram = encaje::ram_calculada(config, ruta_modelo, resolucion.capas, resolucion.en_cpu);
+    let no_se_atiende =
+        encaje::por_que_no_se_atiende(config, ruta_modelo, memoria.gpu, memoria.tope_ram);
+    let encaje = match no_se_atiende {
+        Some(motivo) => {
+            terminal.avisar(&el_ciclo_no_atendera(&motivo));
+            encaje_que_el_ciclo_no_carga(&con_lo_de_la_ram(resolucion.aviso, en_ram))
+        }
+        None => encaje_con_la_ram(
+            resolucion.aviso,
+            resolucion.capas,
+            en_ram,
+            memoria.tope_ram,
+            memoria.ram,
+        ),
+    };
+    (encaje, resolucion.capas)
+}
+
+/// El aviso del encaje con lo que va a la RAM, si va algo.
+fn con_lo_de_la_ram(aviso: String, en_ram: Option<u64>) -> String {
+    match en_ram {
+        Some(bytes) if bytes > 0 => aviso_con_la_ram(&aviso, bytes / BYTES_POR_MIB),
+        _ => aviso,
+    }
+}
+
 /// La línea «Encaje:» con lo que va a la RAM y, si no cabe, por qué. Si no cabe en el tope no se
 /// carga, así que no dice cuántas capas se pedirán (en las pruebas manuales: «no se carga…; se
-/// pedirán 18 capas»).
+/// pedirán 18 capas»). El aviso de que la RAM disponible no llega es una frase entera, y va
+/// después de las capas (en las pruebas manuales: «… ram_maxima_mib.; se pedirán 25 capas»).
 fn encaje_con_la_ram(
     aviso: String,
     capas: u32,
@@ -129,14 +189,11 @@ fn encaje_con_la_ram(
     tope_ram: Option<u64>,
     ram: Option<Ram>,
 ) -> String {
-    let aviso = match en_ram {
-        Some(bytes) if bytes > 0 => aviso_con_la_ram(&aviso, bytes / BYTES_POR_MIB),
-        _ => aviso,
-    };
+    let aviso = con_lo_de_la_ram(aviso, en_ram);
     match veredicto_de_ram(en_ram, tope_ram, ram) {
         VeredictoDeRam::Cabe => linea_de_encaje(aviso, capas),
         VeredictoDeRam::CabeConAviso(motivo) => {
-            linea_de_encaje(format!("{aviso}; {motivo}"), capas)
+            format!("{}. {motivo}", linea_de_encaje(aviso, capas))
         }
         VeredictoDeRam::NoCabe(motivo) => format!("{aviso}; {motivo}"),
     }
@@ -202,6 +259,131 @@ mod pruebas {
         assert_eq!(datos.encaje, ENCAJE_SIN_FICHERO);
         assert!(!datos.encaje.contains("capas"), "{}", datos.encaje);
         assert_eq!(datos.capas_en_gpu, None);
+    }
+
+    /// El diagnóstico avisa de un modelo más nuevo que el motor instalado, con lo que no reconoce.
+    #[test]
+    fn avisa_del_modelo_mas_nuevo_que_el_motor() {
+        use crate::motor::compatibilidad::instalado::pruebas_apoyo::{
+            modelo, motor_anterior_a_qwen4,
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let motor = motor_anterior_a_qwen4(carpeta.path());
+        let (_d, gguf) = modelo("qwen4exp", "qwen4");
+        let ruta = carpeta.path().join("programator.toml");
+        std::fs::write(
+            &ruta,
+            format!(
+                "[motor]\nbinario = {:?}\nmodelo = {:?}\n",
+                motor.display().to_string(),
+                gguf.display().to_string()
+            ),
+        )
+        .unwrap();
+        let config = Config::cargar(&ruta).unwrap();
+        let terminal = crate::terminal::TerminalDeMentira::default();
+
+        reunir_datos_de_arranque(&config, &terminal);
+
+        let avisos = terminal.avisos();
+        assert!(avisos.iter().any(|a| a.contains("«qwen4»")), "{avisos:?}");
+        // Visto en las pruebas manuales: salía en minúscula y sin el icono de los demás avisos.
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.starts_with("⚠️ Este modelo es más nuevo que tu motor (b10993)")),
+            "{avisos:?}"
+        );
+    }
+
+    /// El modelo de juguete (cuatro capas de 1 MiB) con contexto 512 y sin margen, en una
+    /// configuración cargada del TOML como la del usuario.
+    fn config_del_juguete(ruta: &Path) -> (tempfile::TempDir, Config) {
+        let carpeta = tempfile::tempdir().unwrap();
+        let toml = carpeta.path().join("programator.toml");
+        std::fs::write(
+            &toml,
+            format!(
+                "[motor]\nmodelo = {:?}\ncontexto = 512\nmargen_vram_mib = 0\n",
+                ruta.display().to_string()
+            ),
+        )
+        .unwrap();
+        let config = Config::cargar(&toml).unwrap();
+        (carpeta, config)
+    }
+
+    /// Visto con Qwen4 en una tarjeta de 16 GiB: el arranque decía «se pedirán 25 capas» y el ciclo
+    /// rechazaba después todos los encargos. Con 2,75 MiB de tarjeta caben dos de las cuatro capas
+    /// del juguete, por debajo de los tres cuartos: el arranque avisa ya, con el motivo del ciclo,
+    /// y la línea no promete capas.
+    #[test]
+    fn si_el_ciclo_no_atenderia_el_modelo_el_arranque_lo_avisa() {
+        use crate::motor::gguf::pruebas_apoyo::gguf_de_juguete;
+        let (_d, gguf) = gguf_de_juguete();
+        let (_c, config) = config_del_juguete(&gguf);
+        let tarjeta = Gpu {
+            nombre: "inventada".to_string(),
+            vram_total: 11 * 256 * 1024,
+            vram_libre: 11 * 256 * 1024,
+        };
+        let memoria = MemoriaDelEquipo {
+            gpu: Some(&tarjeta),
+            ram: None,
+            tope_ram: None,
+        };
+        let terminal = crate::terminal::TerminalDeMentira::default();
+
+        let (encaje, _) = encaje_del_modelo(&config.motor, &gguf, memoria, None, &terminal);
+
+        let avisos = terminal.avisos();
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(avisos[0].starts_with("⛔ "), "{avisos:?}");
+        assert!(avisos[0].contains("no atenderá"), "{avisos:?}");
+        assert!(avisos[0].contains("2 de sus 4 capas"), "{avisos:?}");
+        assert!(!encaje.contains("se pedirán"), "{encaje}");
+        assert!(encaje.contains("no cargará"), "{encaje}");
+
+        // Con un tope de RAM en el que cabe lo que no va a la tarjeta, el ciclo sí lo atiende: ni
+        // aviso ni línea sin carga.
+        let terminal = crate::terminal::TerminalDeMentira::default();
+        let con_tope = MemoriaDelEquipo {
+            tope_ram: Some(3 * 1024 * 1024),
+            ..memoria
+        };
+        let (encaje, capas) = encaje_del_modelo(&config.motor, &gguf, con_tope, None, &terminal);
+        assert!(terminal.avisos().is_empty(), "{:?}", terminal.avisos());
+        assert!(
+            encaje.ends_with(&format!("se pedirán {capas} capas")),
+            "{encaje}"
+        );
+
+        // Sin tarjeta medida no se sabe: en la duda se intenta, como en el ciclo.
+        let terminal = crate::terminal::TerminalDeMentira::default();
+        let sin_tarjeta = MemoriaDelEquipo {
+            gpu: None,
+            ..memoria
+        };
+        encaje_del_modelo(&config.motor, &gguf, sin_tarjeta, None, &terminal);
+        assert!(terminal.avisos().is_empty(), "{:?}", terminal.avisos());
+    }
+
+    /// Visto en las pruebas manuales: «… pon un tope con ram_maxima_mib.; se pedirán 25 capas».
+    /// El aviso de la RAM es una frase entera y va detrás de las capas, no en medio con «;».
+    #[test]
+    fn el_aviso_de_la_ram_disponible_cierra_la_linea_sin_punto_y_coma() {
+        let ram = Some(Ram {
+            total: 32 * GIB,
+            disponible: 4 * GIB,
+        });
+        let linea = encaje_con_la_ram("caben 24 de 40 capas".into(), 25, Some(9 * GIB), None, ram);
+        assert!(!linea.contains(".;"), "{linea}");
+        assert!(!linea.contains("; Este"), "{linea}");
+        assert!(
+            linea.contains("se pedirán 25 capas. Este modelo deja 9216 MiB en la RAM"),
+            "{linea}"
+        );
+        assert!(linea.ends_with("ram_maxima_mib."), "{linea}");
     }
 
     const GIB: u64 = 1 << 30;

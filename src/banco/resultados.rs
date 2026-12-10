@@ -66,6 +66,11 @@ pub struct DatosDeTanda {
     /// margen que hace falta en esta máquina. Las tandas anteriores a la 1.2.0 no lo guardan.
     #[serde(default)]
     pub vram_calculada_mib: Option<u64>,
+    /// La VRAM libre antes de cargar, en MiB. Si la carga se comió casi toda, el controlador pudo
+    /// llevar parte a la memoria del equipo y lo ocupado no es una medida: ver
+    /// [`DatosDeTanda::medida_saturada`]. Las tandas anteriores a la 1.6.0 no la guardan.
+    #[serde(default)]
+    pub vram_libre_antes_mib: Option<u64>,
     pub segundos_de_carga: Option<f64>,
     /// Lo del motor que cambia la respuesta. Las tandas pasadas antes del 12/11/2026 no lo
     /// guardan.
@@ -263,6 +268,7 @@ pub(crate) mod pruebas {
             capas_en_gpu: Some(41),
             vram_ocupada_mib: Some(13_100),
             vram_calculada_mib: None,
+            vram_libre_antes_mib: None,
             segundos_de_carga: Some(21.5),
             tarjeta: None,
             sistema_de_comprobacion: None,

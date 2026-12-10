@@ -81,6 +81,8 @@ impl Taller for Mundo<'_> {
             &self.config,
             &candidato.repositorio,
             &candidato.fichero,
+            // La revisión autónoma no baja lo que el motor instalado no carga.
+            super::traer::QuienDescarga::LaRevision,
             &mut |aviso| terminal.decir(&mensajes::aviso_de_descarga(&aviso)),
         )?;
         Ok(match traido {

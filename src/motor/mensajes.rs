@@ -7,6 +7,9 @@
 
 use std::path::Path;
 
+use super::compatibilidad::{Desconocido, ModeloMasNuevo};
+use super::compilacion::NumeroDeCompilacion;
+use super::comprobacion::{Estado, Punto};
 use super::encaje::{Encaje, MedidaDelBanco, CAPAS_SI_NO_SE_SABE};
 use super::hardware::Gpu;
 
@@ -51,15 +54,39 @@ pub(crate) fn falta_el_fichero_del_modelo(modelo: &Path) -> String {
     format!("falta el fichero del modelo «{}»", modelo.display())
 }
 
-/// El modelo no cabe lo bastante en la tarjeta: con `capas`, cuántas quedarían de cuántas.
-pub(crate) fn modelo_que_no_cabe(nombre: &str, capas: Option<(u32, u32)>) -> String {
-    match capas {
-        Some((en_tarjeta, total)) => format!(
-            "el modelo «{nombre}» no cabe en esta tarjeta: quedarían en ella {en_tarjeta} de sus \
-             {total} capas, menos de lo mínimo para trabajar a buena velocidad"
+/// Cuántas capas de un modelo quedarían en la tarjeta entera y cuántas hacen falta como mínimo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CapasQueQuedarian {
+    pub en_tarjeta: u32,
+    pub total: u32,
+    pub minimo: u32,
+}
+
+/// El modelo no cabe lo bastante en la tarjeta: con `capas`, cuántas quedarían de cuántas; sin
+/// ellas, que no cabe ni una. Dice que cuenta con la tarjeta entera, porque el arranque cuenta la
+/// memoria libre y da otra cifra, y las dos salidas que hay en `[motor]`: el tope de RAM, con el
+/// que la regla del mínimo deja de aplicarse (`encaje::cabida_en_el_equipo`), y los expertos en la
+/// CPU, con los que «auto» busca cuántas capas dejan sus expertos fuera para que quepa el resto
+/// (`encaje::en_cpu::resolver`). Va sin punto final: se escribe dentro de otra frase.
+pub(crate) fn modelo_que_no_cabe(nombre: &str, capas: Option<CapasQueQuedarian>) -> String {
+    let cuanto = match capas {
+        Some(capas) => format!(
+            "contando con la tarjeta entera, no con la memoria libre de ahora, quedarían en ella \
+             {} de sus {} capas, y hacen falta al menos {} para trabajar a buena velocidad",
+            capas.en_tarjeta, capas.total, capas.minimo
         ),
-        None => format!("el modelo «{nombre}» no cabe en esta tarjeta: no le cabe ni una capa"),
-    }
+        None => "contando con la tarjeta entera, no con la memoria libre de ahora, no le cabe ni \
+                 una capa"
+            .to_string(),
+    };
+    format!(
+        "el modelo «{nombre}» no cabe en esta tarjeta: {cuanto}. Para usarlo aunque vaya más \
+         lento, pon un tope de RAM con ram_maxima_mib en [motor]: con él se usa si lo que deja en \
+         la memoria del equipo cabe en el tope. Si es un modelo de mezcla de expertos (MoE), \
+         prueba también expertos_en_cpu = \"auto\" en [motor], que deja en la memoria del equipo \
+         los expertos de las primeras capas para que el resto quepa en la tarjeta, si con eso \
+         cabe"
+    )
 }
 
 /// El binario de `llama-server` configurado no existe.
@@ -126,9 +153,9 @@ pub(crate) fn cache_desconocida(tipo: &str) -> String {
     format!("«{tipo}» no es un tipo de caché que llama-server admita")
 }
 
-/// El caché de todas las conversaciones en paralelo no cabe ni en un `u64`.
-pub(crate) fn cache_paralela_desbordada(paralelo: u32) -> String {
-    format!("el caché de {paralelo} conversaciones en paralelo no cabe ni en un u64")
+/// La lista de cabezas de KV por capa de la cabecera no llega a la capa `capa`.
+pub(crate) fn cabezas_kv_sin_la_capa(capa: usize) -> String {
+    format!("la lista «attention.head_count_kv» de la cabecera del GGUF no llega a la capa {capa}")
 }
 
 /// El encaje cuando se usan las capas que midió el banco con este modelo en esta tarjeta.
@@ -233,6 +260,24 @@ pub(crate) fn aviso_con_en_cpu(aviso: &str, expertos: Option<u32>, ffn: Option<u
     )
 }
 
+/// Lo que se dice de las capas fijadas en `capas_gpu`, que son las que se piden.
+fn las_fijadas(fijadas: u32) -> String {
+    format!("se piden {fijadas} capas, las que fija capas_gpu en la configuración")
+}
+
+/// El aviso del cálculo, con las capas fijadas en `capas_gpu` que de verdad se piden.
+pub(crate) fn aviso_con_las_fijadas(aviso: &str, fijadas: u32) -> String {
+    format!("{aviso}; {}", las_fijadas(fijadas))
+}
+
+/// No se pudo calcular el encaje, y se piden las capas fijadas en `capas_gpu`.
+pub(crate) fn fijadas_sin_calculo(motivo: &str, fijadas: u32) -> String {
+    format!(
+        "no se ha podido calcular el encaje ({motivo}); {}",
+        las_fijadas(fijadas)
+    )
+}
+
 /// El aviso, con las capas fijadas en `capas_gpu` bajadas para caber en el tope.
 pub(crate) fn aviso_capas_bajadas(aviso: &str, tope_mib: u64, fijadas: u32, caben: u32) -> String {
     format!(
@@ -261,12 +306,8 @@ pub(crate) fn redactar_aviso(encaje: &Encaje, coste: Option<u64>, gpu: Option<&G
         Encaje::Completo { total } => {
             format!("sus {total} capas caben en {donde}: piden {pide} y van a la GPU")
         }
-        // Todas las capas caben, pero no junto con los embeddings y la salida: sin esta rama
-        // diría «las 0 restantes irán por CPU».
-        Encaje::Parcial { en_gpu, total } if en_gpu >= total => format!(
-            "en {donde} caben las {total} capas (piden {pide}), pero no junto con los embeddings y \
-             la salida, que irán por CPU; el ciclo será algo más lento"
-        ),
+        // Un parcial deja siempre alguna capa fuera (`0 < en_gpu < total`): solo lo construye el
+        // reparto del encaje, que con todas las capas dentro da `Completo`.
         Encaje::Parcial { en_gpu, total } => {
             let fuera = total.saturating_sub(*en_gpu);
             // Concordancia: con una sola capa fuera saldría «las 1 restantes irán», que es lo que
@@ -303,6 +344,59 @@ pub fn mensaje_motor_terminado(modelo: Option<&Path>) -> String {
         "el motor local se cerró solo con el modelo «{modelo}» (su registro, en la ventana de \
          Programator, dice por qué)"
     )
+}
+
+/// Por qué el motor no carga un modelo más nuevo que él: qué no reconoce, de qué compilación es
+/// el motor si se sabe, y qué compilación comprobada con Programator lo reconoce, si alguna.
+pub fn modelo_mas_nuevo_que_el_motor(
+    motor: Option<NumeroDeCompilacion>,
+    falta: &ModeloMasNuevo,
+    reconoce: Option<NumeroDeCompilacion>,
+) -> String {
+    let de_que = motor.map(|b| format!(" ({b})")).unwrap_or_default();
+    let (que, pronombre) = match falta.que {
+        Desconocido::Arquitectura => ("su arquitectura", "la"),
+        Desconocido::PreTokenizador => ("su pre-tokenizador", "lo"),
+    };
+    let nombre = &falta.nombre;
+    let quien = match reconoce {
+        Some(b) => format!(
+            "la {b}, comprobada con Programator, {pronombre} reconoce: pon el motor al día con \
+             ella"
+        ),
+        None => {
+            format!("ninguna compilación comprobada con Programator {pronombre} reconoce todavía")
+        }
+    };
+    format!(
+        "este modelo es más nuevo que tu motor{de_que}: necesita una compilación que reconozca \
+         {que} «{nombre}»; {quien}"
+    )
+}
+
+/// Un aviso de los módulos del motor, que va en minúscula para poder ir dentro de otra frase,
+/// puesto como los demás avisos del arranque: con su icono y empezando en mayúscula.
+pub(crate) fn como_aviso_del_arranque(texto: &str) -> String {
+    let mut letras = texto.chars();
+    let primera: String = letras
+        .next()
+        .map(|letra| letra.to_uppercase().collect())
+        .unwrap_or_default();
+    format!("⚠️ {primera}{}", letras.as_str())
+}
+
+/// El aviso del arranque cuando el ciclo no atenderá ningún encargo con el modelo de la
+/// configuración, con el motivo que daría el ciclo.
+pub(crate) fn el_ciclo_no_atendera(motivo: &str) -> String {
+    let punto = if motivo.ends_with('.') { "" } else { "." };
+    format!(
+        "⛔ Con el modelo de la configuración, el ciclo no atenderá ningún encargo: {motivo}{punto}"
+    )
+}
+
+/// La línea «Encaje:» de un modelo que el ciclo no cargará: el cálculo, sin prometer capas.
+pub(crate) fn encaje_que_el_ciclo_no_carga(aviso: &str) -> String {
+    format!("{aviso}; el ciclo no cargará este modelo (el aviso ⛔ dice por qué)")
 }
 
 /// El error cuando en el puerto hay un `llama-server` que no acepta la clave de Programator.
@@ -384,6 +478,66 @@ pub(crate) fn manejador_de_ctrl_c_sin_instalar(causa: &dyn std::fmt::Display) ->
     format!("no se pudo instalar el manejador de Ctrl+C: {causa}")
 }
 
+/// Lo que se escribe en la tabla de la comprobación de un punto que pasó.
+pub(crate) const ESTADO_BIEN: &str = "bien";
+
+/// Lo que se escribe de un punto al que no se llegó porque falló uno anterior.
+pub(crate) const ESTADO_SIN_MIRAR: &str = "sin mirar";
+
+/// Qué mira cada punto de la comprobación del motor, como se lee en su tabla.
+pub(crate) fn nombre_del_punto(punto: Punto) -> &'static str {
+    match punto {
+        Punto::Opciones => "acepta las opciones",
+        Punto::Salud => "queda listo",
+        Punto::Tokenizacion => "cuenta tokens",
+        Punto::Ventana => "reparte la ventana",
+        Punto::Chat => "responde con herramientas",
+        Punto::Desbordamiento => "rechaza lo que no cabe",
+        Punto::Registro => "líneas del registro",
+    }
+}
+
+/// La tabla de la comprobación del motor: una línea por punto, con «bien», la causa del fallo o
+/// del aviso, o «sin mirar». Solo nombres fijos: nada de lo que escribe el motor.
+pub(crate) fn tabla_de_la_comprobacion(puntos: &[(Punto, Estado)]) -> String {
+    let ancho = Punto::TODOS
+        .iter()
+        .map(|punto| nombre_del_punto(*punto).chars().count())
+        .max()
+        .unwrap_or(0);
+    puntos
+        .iter()
+        .map(|(punto, estado)| {
+            let estado = match estado {
+                Estado::Bien => ESTADO_BIEN.to_string(),
+                Estado::Falla(causa) => format!("falla: {}", causa.nombre()),
+                Estado::Aviso(causa) => format!("aviso: {}", causa.nombre()),
+                Estado::SinMirar => ESTADO_SIN_MIRAR.to_string(),
+            };
+            format!("{:<ancho$}  {estado}\n", nombre_del_punto(*punto))
+        })
+        .collect()
+}
+
+/// La línea que ofrece el aviso al autor cuando el motor falla en este equipo.
+pub fn enlace_del_aviso_al_autor(direccion: &str) -> String {
+    format!(
+        "📨 Si quieres contárselo al autor, este enlace abre en GitHub un aviso ya escrito, solo \
+         con datos técnicos (versiones, sistema, tarjeta y la causa). Léelo antes de enviarlo: \
+         Programator no envía nada. {direccion}"
+    )
+}
+
+/// La comprobación no pudo ni empezar: falta el binario, el modelo o la configuración.
+pub fn comprobacion_sin_empezar(fallo: &dyn std::fmt::Display) -> String {
+    format!("no se ha podido comprobar el motor: {fallo}")
+}
+
+/// `--listas-del-motor` no pudo sacar las listas de las fuentes de llama.cpp.
+pub fn listas_sin_sacar(fallo: &dyn std::fmt::Display) -> String {
+    format!("no se han podido sacar las listas del motor de sus fuentes: {fallo}")
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
@@ -398,7 +552,7 @@ mod pruebas {
             cache_desconocida("q9_0"),
             "«q9_0» no es un tipo de caché que llama-server admita"
         );
-        assert!(cache_paralela_desbordada(4).contains("de 4 conversaciones"));
+        assert!(cabezas_kv_sin_la_capa(7).contains("no llega a la capa 7"));
         assert_eq!(aviso_con_en_cpu("cabe", None, Some(0)), "cabe");
         assert_eq!(
             aviso_con_en_cpu("cabe", Some(2), Some(5)),
@@ -408,22 +562,36 @@ mod pruebas {
         assert!(capas_increibles(5_000_000_000).contains("5000000000 capas"));
     }
 
-    /// Con todas las capas en la tarjeta pero no la salida, el aviso no dice «las 0 restantes irán
-    /// por CPU».
+    /// El aviso del modelo más nuevo dice qué no reconoce el motor, de qué compilación es y qué
+    /// compilación comprobada lo reconoce, o que ninguna.
     #[test]
-    fn con_todas_las_capas_dentro_el_aviso_no_habla_de_cero_restantes() {
-        let todas = redactar_aviso(
-            &Encaje::Parcial {
-                en_gpu: 40,
-                total: 40,
-            },
-            Some(1 << 30),
-            None,
+    fn el_modelo_mas_nuevo_dice_que_falta_y_que_compilacion_lo_reconoce() {
+        let b = |t| NumeroDeCompilacion::desde_texto(t);
+        let pre = ModeloMasNuevo {
+            que: Desconocido::PreTokenizador,
+            nombre: "qwen4".into(),
+        };
+        let arquitectura = ModeloMasNuevo {
+            que: Desconocido::Arquitectura,
+            nombre: "qwen5".into(),
+        };
+        assert_eq!(
+            modelo_mas_nuevo_que_el_motor(b("b10993"), &pre, b("b12977")),
+            "este modelo es más nuevo que tu motor (b10993): necesita una compilación que \
+             reconozca su pre-tokenizador «qwen4»; la b12977, comprobada con Programator, lo \
+             reconoce: pon el motor al día con ella"
         );
-        assert!(!todas.contains("las 0"), "{todas}");
-        assert!(todas.contains("caben las 40 capas"), "{todas}");
-        assert!(todas.contains("la salida"), "{todas}");
+        assert_eq!(
+            modelo_mas_nuevo_que_el_motor(None, &arquitectura, None),
+            "este modelo es más nuevo que tu motor: necesita una compilación que reconozca su \
+             arquitectura «qwen5»; ninguna compilación comprobada con Programator la reconoce \
+             todavía"
+        );
+    }
 
+    /// Con una sola capa fuera, el aviso concuerda en singular; con varias, dice cuántas.
+    #[test]
+    fn el_aviso_parcial_cuenta_las_capas_que_quedan_fuera() {
         let una = redactar_aviso(
             &Encaje::Parcial {
                 en_gpu: 39,

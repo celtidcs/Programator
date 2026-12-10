@@ -24,6 +24,8 @@ programator.ejemplo.toml -> programator.ejemplo.toml
 [windows] preparar-portable.ps1 -> preparar-portable.ps1
 [windows] recursos/programator.ico -> programator.ico
 [linux] preparar-portable.sh -> preparar-portable.sh
+# La lista de compilaciones del motor, que leen los dos guiones de preparación
+motor/compatibles.toml -> motor/compatibles.toml
 
 # Plantillas que se componen y se copian al proyecto anfitrión (LEEME-portable.md ya va arriba)
 plantillas/auditoria-solid.md -> plantillas/auditoria-solid.md

@@ -31,6 +31,49 @@ impl Fuente for FuenteFija {
             lector: Box::new(CONTENIDO_DE_LA_FUENTE_FIJA),
         })
     }
+
+    fn principio(&self, bytes: u64) -> Resultado<Box<dyn std::io::Read>> {
+        use std::io::Read;
+        Ok(Box::new(CONTENIDO_DE_LA_FUENTE_FIJA.take(bytes)))
+    }
+}
+
+/// Una fuente que da siempre `contenido` (en las pruebas, la cabecera de un GGUF de juguete) y
+/// cuenta cuántas veces se le pidió el principio y cuántas el contenido entero. Sus copias
+/// comparten la cuenta.
+#[derive(Clone)]
+pub struct FuenteDeCabecera {
+    pub contenido: Vec<u8>,
+    pub principios: std::rc::Rc<std::cell::Cell<u32>>,
+    pub aperturas: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl FuenteDeCabecera {
+    pub fn nueva(contenido: Vec<u8>) -> Self {
+        Self {
+            contenido,
+            principios: std::rc::Rc::default(),
+            aperturas: std::rc::Rc::default(),
+        }
+    }
+}
+
+impl Fuente for FuenteDeCabecera {
+    fn abrir(&self, _: u64) -> Resultado<Apertura> {
+        self.aperturas.set(self.aperturas.get() + 1);
+        Ok(Apertura {
+            reanuda: false,
+            lector: Box::new(std::io::Cursor::new(self.contenido.clone())),
+        })
+    }
+
+    fn principio(&self, bytes: u64) -> Resultado<Box<dyn std::io::Read>> {
+        use std::io::Read;
+        self.principios.set(self.principios.get() + 1);
+        Ok(Box::new(
+            std::io::Cursor::new(self.contenido.clone()).take(bytes),
+        ))
+    }
 }
 
 /// Un disco que nunca se llena.

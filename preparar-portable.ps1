@@ -29,26 +29,23 @@ $ErrorActionPreference = "Stop"
 # cambia aqui y en ningun otro sitio.
 # ---------------------------------------------------------------------------------------------
 
-# La compilacion de llama.cpp con la que se ha desarrollado y medido Programator. No es la mas
-# reciente a proposito: es la que esta verificada. La 0.11.0 hara configurable este numero.
-$VersionDelMotor = "b10993"
+# La compilacion de llama.cpp que se instala no se escribe aqui: es la que nombra «fabrica» en
+# «motor/compatibles.toml», la lista de compilaciones comprobadas con Programator, junto con sus
+# paquetes, sus sumas y sus tamanos. Programator lee el mismo fichero, asi que los dos no pueden
+# discrepar.
+$ListaDeCompilaciones = Join-Path $PSScriptRoot "motor\compatibles.toml"
 
-# El motor en si: «llama-server.exe» y sus bibliotecas.
-$Motor = @{
-    Nombre = "llama-$VersionDelMotor-bin-win-cuda-12.4-x64.zip"
-    Url    = "https://github.com/ggml-org/llama.cpp/releases/download/$VersionDelMotor/llama-$VersionDelMotor-bin-win-cuda-12.4-x64.zip"
-    Sha256 = "525111b022813aca68e8a16dfdb95b26f113dc232348bcab621211dff73efaf3"
-    Bytes  = 254197825
-}
+# La variante que instala este guion: la que publica llama.cpp para Windows, contra CUDA 12.4. Es
+# el nombre con que aparece en la lista. Son dos paquetes: el motor y la biblioteca de calculo de
+# NVIDIA que necesita para usar la tarjeta, que llama.cpp publica aparte.
+$VarianteDelMotor = "windows-cuda-12.4-x64"
 
-# La biblioteca de calculo de NVIDIA que el motor necesita para usar la tarjeta. Va aparte porque
-# asi la publica llama.cpp, y porque es mas de la mitad del peso.
-$Cudart = @{
-    Nombre = "cudart-llama-bin-win-cuda-12.4-x64.zip"
-    Url    = "https://github.com/ggml-org/llama.cpp/releases/download/$VersionDelMotor/cudart-llama-bin-win-cuda-12.4-x64.zip"
-    Sha256 = "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
-    Bytes  = 391443627
-}
+# Donde se publican los paquetes de cada compilacion de llama.cpp.
+$PublicacionesDeLlama = "https://github.com/ggml-org/llama.cpp/releases/download"
+
+# Lo que se anota junto al motor instalado: que compilacion y que variante son. Programator lo lee
+# para saber si el motor es suyo y si hay otro mas nuevo.
+$NombreDeLaFichaDelMotor = "motor.toml"
 
 # El modelo con el que se ha medido todo lo que dice la carpeta «evaluacion». Programator no esta
 # atado a el: cualquier GGUF vale, y se elige en «[motor] modelo» del TOML.
@@ -72,6 +69,62 @@ $MargenDeDiscoGiB = 3
 function Escribir-Titulo($texto) {
     Write-Host ""
     Write-Host "=== $texto ===" -ForegroundColor Cyan
+}
+
+# Lee de la lista de compilaciones la de fabrica y sus paquetes de esta variante.
+#
+# La lista es TOML, pero escrita a proposito para poder leerla linea a linea sin un lector de TOML,
+# que Windows PowerShell 5.1 no trae: cada clave que importa va en su linea, como
+# «clave = "valor"» o «clave = numero». Devuelve $null si falta algo, para que el guion se pare
+# en vez de descargar a ciegas.
+function Leer-Compilacion-De-Fabrica($ruta, $variante) {
+    if (-not (Test-Path $ruta)) { return $null }
+    $fabrica = $null
+    $version = $null
+    $seccion = "raiz"
+    $paquetes = @()
+    $paquete = $null
+    foreach ($linea in Get-Content -Encoding UTF8 -Path $ruta) {
+        $limpia = $linea.Trim()
+        if ($limpia -eq "[[compilacion]]") {
+            if ($paquete) { $paquetes += $paquete; $paquete = $null }
+            $seccion = "compilacion"
+            $version = $null
+            continue
+        }
+        if ($limpia -eq "[[compilacion.paquete]]") {
+            if ($paquete) { $paquetes += $paquete }
+            $paquete = @{ Version = $version }
+            $seccion = "paquete"
+            continue
+        }
+        if ($limpia -notmatch '^([a-z0-9_]+)\s*=\s*(?:"([^"]*)"|([0-9]+))\s*$') { continue }
+        $clave = $Matches[1]
+        $valor = if ($Matches[2] -ne $null) { $Matches[2] } else { $Matches[3] }
+        switch ($seccion) {
+            "raiz" { if ($clave -eq "fabrica") { $fabrica = $valor } }
+            "compilacion" { if ($clave -eq "version") { $version = $valor } }
+            "paquete" { $paquete[$clave] = $valor }
+        }
+    }
+    if ($paquete) { $paquetes += $paquete }
+    if (-not $fabrica) { return $null }
+
+    $elegidos = @()
+    foreach ($p in $paquetes) {
+        if ($p.Version -ne $fabrica -or $p.variante -ne $variante) { continue }
+        if ($p.sha256 -notmatch '^[0-9a-fA-F]{64}$') { return $null }
+        if (-not ($p.bytes -match '^[0-9]+$') -or [int64]$p.bytes -le 0) { return $null }
+        if (-not $p.nombre -or $p.nombre -match '[\\/]' -or $p.nombre -match '\.\.') { return $null }
+        $elegidos += @{
+            Nombre = $p.nombre
+            Url    = "$PublicacionesDeLlama/$fabrica/$($p.nombre)"
+            Sha256 = $p.sha256.ToLower()
+            Bytes  = [int64]$p.bytes
+        }
+    }
+    if ($elegidos.Count -eq 0) { return $null }
+    return @{ Version = $fabrica; Paquetes = $elegidos }
 }
 
 function Escribir-Bien($texto) { Write-Host "  $texto" -ForegroundColor Green }
@@ -220,8 +273,18 @@ if (-not (Test-Path (Join-Path $Aqui "programator.ejemplo.toml"))) {
     exit 1
 }
 
+$Compilacion = Leer-Compilacion-De-Fabrica $ListaDeCompilaciones $VarianteDelMotor
+if (-not $Compilacion) {
+    Write-Host "ALTO: no se ha podido leer la compilacion del motor de «motor/compatibles.toml»." -ForegroundColor Red
+    Write-Host "      Tiene que estar junto a este script, nombrar la de fabrica y traer sus paquetes" -ForegroundColor Red
+    Write-Host "      para «$VarianteDelMotor». Vuelve a descargar el paquete de Programator." -ForegroundColor Red
+    exit 1
+}
+$VersionDelMotor = $Compilacion.Version
+$PesoDelMotor = ($Compilacion.Paquetes | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum
+
 # El espacio necesario: las descargas mas lo que ocupan al descomprimirse, mas un margen.
-$NecesarioGiB = [math]::Round(($Motor.Bytes + $Cudart.Bytes) * 2 / 1GB, 1)
+$NecesarioGiB = [math]::Round($PesoDelMotor * 2 / 1GB, 1)
 if (-not $SinModelo) { $NecesarioGiB = $NecesarioGiB + [math]::Round($Modelo.Bytes / 1GB, 1) }
 $NecesarioGiB = $NecesarioGiB + $MargenDeDiscoGiB
 
@@ -258,12 +321,14 @@ $servidor = Join-Path $Herramientas "llama-server.exe"
 if ((Test-Path $servidor) -and (-not $Rehacer)) {
     Escribir-Bien "«herramientas/llama-server.exe» ya esta. Se salta el motor entero."
 } else {
-    if (-not (Asegurar-Pieza $Motor $Descargas)) { exit 1 }
-    if (-not (Asegurar-Pieza $Cudart $Descargas)) { exit 1 }
+    foreach ($pieza in $Compilacion.Paquetes) {
+        if (-not (Asegurar-Pieza $pieza $Descargas)) { exit 1 }
+    }
 
     Write-Host "  Descomprimiendo en «herramientas/»..."
-    Expand-Archive -Path (Join-Path $Descargas $Motor.Nombre) -DestinationPath $Herramientas -Force
-    Expand-Archive -Path (Join-Path $Descargas $Cudart.Nombre) -DestinationPath $Herramientas -Force
+    foreach ($pieza in $Compilacion.Paquetes) {
+        Expand-Archive -Path (Join-Path $Descargas $pieza.Nombre) -DestinationPath $Herramientas -Force
+    }
 
     if (-not (Test-Path $servidor)) {
         Write-Host "ALTO: los dos paquetes se han descomprimido pero no aparece «llama-server.exe»." -ForegroundColor Red
@@ -272,6 +337,10 @@ if ((Test-Path $servidor) -and (-not $Rehacer)) {
         Write-Host "      «herramientas/» y vuelve a lanzar el script." -ForegroundColor Red
         exit 1
     }
+    # Sin BOM y con saltos de linea de Unix, como el resto de ficheros TOML de Programator.
+    $ficha = "# Lo escribe el guion de preparacion al instalar el motor en esta carpeta.`n" +
+        "compilacion = `"$VersionDelMotor`"`nvariante = `"$VarianteDelMotor`"`n"
+    [System.IO.File]::WriteAllText((Join-Path $Herramientas $NombreDeLaFichaDelMotor), $ficha)
     Escribir-Bien "Motor colocado en «herramientas/»."
 }
 

@@ -7,14 +7,16 @@ use super::medido::Medido;
 use super::{DeDonde, Equipo, FilaDeLaTabla};
 use crate::banco::resultados::decimal;
 use crate::concordancia::juntar_con_y;
+use crate::motor::compilacion::NumeroDeCompilacion;
 use crate::revision::config::ConfigRevision;
 use crate::revision::lista::enlace_del_repositorio;
+use crate::revision::motor_del_equipo::Reconocimiento;
 use crate::revision::{BYTES_POR_MIB, DECIMALES_DE_LA_NOTA, LARGO_DE_LA_FECHA};
 use crate::unidades::en_gib;
 
-const CABECERA_DE_LA_TABLA: &str = "| Repositorio | Fichero | Tamaño | Dónde cabe | Parámetros | \
-     Contexto | Destaca en | Licencia | Likes | Descargas | Modificado | Lo que midió el banco aquí \
-     |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+const CABECERA_DE_LA_TABLA: &str = "| Repositorio | Fichero | Tamaño | Dónde cabe | Motor | \
+     Parámetros | Contexto | Destaca en | Licencia | Likes | Descargas | Modificado | Lo que midió \
+     el banco aquí |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
 /// Lo que sale en una celda cuando Hugging Face no dio el dato.
 const SIN_DATO: &str = "?";
 /// Los parámetros se dicen en miles de millones, con un decimal.
@@ -25,17 +27,19 @@ const DECIMALES_DEL_MUESTREO: usize = 2;
 /// Los tokens por segundo, con uno.
 const DECIMALES_DE_LA_VELOCIDAD: usize = 1;
 
-/// El documento entero.
+/// El documento entero. `motor`: la compilación del motor instalado, si se sabe.
 pub fn componer(
     grupos: &[(String, Vec<FilaDeLaTabla>)],
     lista: &ListaDeModelos,
     de_donde: &DeDonde,
     equipo: &Equipo,
+    motor: Option<NumeroDeCompilacion>,
     config: &ConfigRevision,
 ) -> String {
     let mut texto = String::from("# Modelos para este equipo\n\n");
     texto += &procedencia_de_la_tabla(lista, de_donde, config);
     texto += &lo_que_cabe(equipo);
+    texto += &lo_que_dice_la_columna_del_motor(motor);
     texto += &el_elegido(grupos);
     texto += "\n";
     if grupos.is_empty() {
@@ -119,6 +123,23 @@ fn lo_que_cabe(equipo: &Equipo) -> String {
     )
 }
 
+/// Qué dice la columna «Motor» y de qué compilación.
+fn lo_que_dice_la_columna_del_motor(motor: Option<NumeroDeCompilacion>) -> String {
+    match motor {
+        Some(compilacion) => format!(
+            "La columna «Motor» dice si el motor instalado ({compilacion}) reconoce la \
+             arquitectura que da Hugging Face del modelo, según la lista de compilaciones \
+             comprobadas con Programator; si no, qué compilación comprobada la reconoce, o que \
+             ninguna todavía. Lo que el motor instalado no carga no se elige nunca. El \
+             pre-tokenizador solo se sabe con el fichero: se mira antes de descargarlo.\n\n"
+        ),
+        None => "No se sabe la compilación del motor instalado (sin `[motor] binario`, un motor \
+                 que no la dice o una que la lista de compilaciones comprobadas no trae), así que \
+                 la columna «Motor» no dice nada.\n\n"
+            .to_string(),
+    }
+}
+
 fn el_elegido(grupos: &[(String, Vec<FilaDeLaTabla>)]) -> String {
     let elegido = grupos
         .iter()
@@ -175,12 +196,13 @@ fn fila_de_la_tabla(fila: &FilaDeLaTabla, config: &ConfigRevision) -> String {
     let modelo = fila.modelo;
     let elegido = if fila.elegido { " (elegido)" } else { "" };
     format!(
-        "| [{}]({}) | {}{elegido} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+        "| [{}]({}) | {}{elegido} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
         modelo.repositorio,
         enlace_del_repositorio(&config.sitio, &modelo.repositorio),
         fila.fichero.nombre,
         fila.fichero.tamano.map_or(SIN_DATO.to_string(), en_gib),
         donde(fila),
+        motor(fila.motor),
         parametros(modelo.parametros, modelo.arquitectura.as_deref()),
         modelo
             .contexto
@@ -217,6 +239,18 @@ pub fn donde(fila: &FilaDeLaTabla) -> String {
             format!("en parte en la RAM ({}, sin tope)", mib(en_ram_mib))
         }
         Some(DondeCabe::NoCabe { falta_mib }) => format!("no cabe: faltan {}", mib(falta_mib)),
+    }
+}
+
+/// Lo que dice la celda «Motor».
+pub fn motor(reconocimiento: Option<Reconocimiento>) -> String {
+    match reconocimiento {
+        None => SIN_DATO.to_string(),
+        Some(Reconocimiento::ElInstalado) => "lo carga".to_string(),
+        Some(Reconocimiento::OtraCompilacion(compilacion)) => {
+            format!("no lo carga; sí la {compilacion}")
+        }
+        Some(Reconocimiento::Ninguna) => "no lo carga ninguna compilación comprobada".to_string(),
     }
 }
 
@@ -335,8 +369,61 @@ mod pruebas {
             licencia: ClaseDeLicencia::Libre,
             nota: None,
             medido: None,
+            motor: None,
             elegido: false,
         }
+    }
+
+    #[test]
+    fn la_celda_del_motor_dice_quien_reconoce_la_arquitectura() {
+        let b2 = crate::revision::motor_del_equipo::pruebas_apoyo::numero("b2");
+        assert_eq!(motor(Some(Reconocimiento::ElInstalado)), "lo carga");
+        assert_eq!(
+            motor(Some(Reconocimiento::OtraCompilacion(b2))),
+            "no lo carga; sí la b2"
+        );
+        assert_eq!(
+            motor(Some(Reconocimiento::Ninguna)),
+            "no lo carga ninguna compilación comprobada"
+        );
+        assert_eq!(motor(None), "?");
+    }
+
+    /// La tabla lleva la columna «Motor» en cada fila y explica qué dice, con la compilación
+    /// instalada, o que no se sabe.
+    #[test]
+    fn la_tabla_explica_la_columna_del_motor_y_la_rellena() {
+        let m = modelo("a/b", vec![fichero("b-Q4_K_M.gguf", Some("ab"), Some(1))]);
+        let mut con_motor = fila(&m, Some(DondeCabe::EnteroEnLaTarjeta));
+        con_motor.motor = Some(Reconocimiento::Ninguna);
+        let lista = ListaDeModelos::default();
+        let b1 = crate::revision::motor_del_equipo::pruebas_apoyo::numero("b1");
+        let texto = componer(
+            &[("base/modelo".to_string(), vec![con_motor])],
+            &lista,
+            &DeDonde::Nueva,
+            &Equipo::default(),
+            Some(b1),
+            &ConfigRevision::default(),
+        );
+        assert!(texto.contains("| Dónde cabe | Motor |"), "{texto}");
+        assert!(texto.contains("motor instalado (b1)"), "{texto}");
+        assert!(
+            texto.contains("| entero en la tarjeta | no lo carga ninguna compilación comprobada |"),
+            "{texto}"
+        );
+        let sin_motor = componer(
+            &[],
+            &lista,
+            &DeDonde::Nueva,
+            &Equipo::default(),
+            None,
+            &ConfigRevision::default(),
+        );
+        assert!(
+            sin_motor.contains("No se sabe la compilación del motor instalado"),
+            "{sin_motor}"
+        );
     }
 
     #[test]
@@ -433,6 +520,7 @@ mod pruebas {
             &lista,
             &DeDonde::Nueva,
             &Equipo::default(),
+            None,
             &ConfigRevision::default(),
         );
         assert!(texto.contains("## base/modelo"), "{texto}");
@@ -464,6 +552,7 @@ mod pruebas {
             &lista,
             &DeDonde::AnteriorPorFallo("sin red".into()),
             &Equipo::default(),
+            None,
             &ConfigRevision::default(),
         );
         assert!(texto.contains("no se ha podido (sin red)"), "{texto}");

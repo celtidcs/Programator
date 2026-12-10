@@ -35,13 +35,15 @@ pub enum Motivo {
 
 /// Elige el modelo de un encargo.
 ///
-/// Solo cuentan los modelos aprobados: los del registro medidos en esta tarjeta, sin retirar y
-/// con su fichero en la carpeta de modelos (`en_modelos`, con su tamaño en bytes).
+/// Solo cuentan los modelos aprobados: los del registro medidos en esta tarjeta, sin retirar,
+/// con su fichero en la carpeta de modelos (`en_modelos`, con su tamaño en bytes) y que el motor
+/// instalado carga (`lo_carga`, por el nombre sin extensión).
 pub fn elegir_modelo(
     registro: &Registro,
     clase: &ClasePedida,
     tarjeta: Option<&str>,
     en_modelos: &[(String, u64)],
+    lo_carga: &dyn Fn(&str) -> bool,
 ) -> Eleccion {
     let fila = match clase {
         ClasePedida::Ninguna => return por_defecto(Motivo::SinClase),
@@ -53,12 +55,13 @@ pub fn elegir_modelo(
     let Some(tarjeta) = tarjeta else {
         return por_defecto(Motivo::SinTarjeta);
     };
-    // `ganadores` ya deja fuera a los que no tienen fichero: no se pueden cargar.
+    // `ganadores` ya deja fuera a los que no tienen fichero o el motor no carga.
     let (ganadores, _) = ganadores(&Entrada {
         registro,
         tarjeta,
         en_modelos,
         modelo_en_uso: None,
+        lo_carga,
     });
     let vencedor = ganadores
         .into_iter()
@@ -80,10 +83,18 @@ fn por_defecto(motivo: Motivo) -> Eleccion {
     }
 }
 
-/// Si una entrada cuenta como aprobada para elegir: medida en esta tarjeta y con su fichero en la
-/// carpeta de modelos. La retirada la mira quien llama.
-pub fn es_elegible(entrada: &EntradaDeModelo, tarjeta: &str, en_modelos: &[(String, u64)]) -> bool {
-    entrada.tarjeta == tarjeta && tiene_fichero(&entrada.nombre, en_modelos)
+/// Si una entrada cuenta como aprobada para elegir: medida en esta tarjeta, con su fichero en la
+/// carpeta de modelos y que el motor instalado carga (`lo_carga`, por el nombre sin extensión).
+/// La retirada la mira quien llama.
+pub fn es_elegible(
+    entrada: &EntradaDeModelo,
+    tarjeta: &str,
+    en_modelos: &[(String, u64)],
+    lo_carga: &dyn Fn(&str) -> bool,
+) -> bool {
+    entrada.tarjeta == tarjeta
+        && tiene_fichero(&entrada.nombre, en_modelos)
+        && lo_carga(&entrada.nombre)
 }
 
 #[cfg(test)]
@@ -93,6 +104,7 @@ mod pruebas {
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
     use crate::registro::modelo::{CodigoPuntuadoCon, EntradaDeModelo, NotaDeClase};
 
+    use crate::revision::propuesta::lo_carga_todo;
     use crate::revision::pruebas_comunes::TARJETA;
     const FILA: FilaDeDesempeno = FilaDeDesempeno::Diagnostico;
 
@@ -133,6 +145,7 @@ mod pruebas {
             &ClasePedida::Valida(FILA),
             Some(TARJETA),
             &ficheros(presentes),
+            &lo_carga_todo,
         )
     }
 
@@ -216,7 +229,13 @@ mod pruebas {
         };
         let presentes = ficheros(&["a"]);
         assert_eq!(
-            elegir_modelo(&registro, &ClasePedida::Ninguna, Some(TARJETA), &presentes),
+            elegir_modelo(
+                &registro,
+                &ClasePedida::Ninguna,
+                Some(TARJETA),
+                &presentes,
+                &lo_carga_todo
+            ),
             por_defecto(Motivo::SinClase)
         );
         assert_eq!(
@@ -224,12 +243,19 @@ mod pruebas {
                 &registro,
                 &ClasePedida::Desconocida("traducir".into()),
                 Some(TARJETA),
-                &presentes
+                &presentes,
+                &lo_carga_todo
             ),
             por_defecto(Motivo::ClaseDesconocida("traducir".into()))
         );
         assert_eq!(
-            elegir_modelo(&registro, &ClasePedida::Valida(FILA), None, &presentes),
+            elegir_modelo(
+                &registro,
+                &ClasePedida::Valida(FILA),
+                None,
+                &presentes,
+                &lo_carga_todo
+            ),
             por_defecto(Motivo::SinTarjeta)
         );
     }
@@ -240,9 +266,42 @@ mod pruebas {
         let fichero = vec![(format!("{}.gguf", entrada.nombre), 1)];
         let tarjeta = entrada.tarjeta.clone();
 
-        assert!(es_elegible(&entrada, &tarjeta, &fichero));
-        assert!(!es_elegible(&entrada, "otra tarjeta", &fichero));
-        assert!(!es_elegible(&entrada, &tarjeta, &[("otro.gguf".into(), 1)]));
-        assert!(!es_elegible(&entrada, &tarjeta, &[]));
+        let todo = &lo_carga_todo;
+        assert!(es_elegible(&entrada, &tarjeta, &fichero, todo));
+        assert!(!es_elegible(&entrada, "otra tarjeta", &fichero, todo));
+        assert!(!es_elegible(
+            &entrada,
+            &tarjeta,
+            &[("otro.gguf".into(), 1)],
+            todo
+        ));
+        assert!(!es_elegible(&entrada, &tarjeta, &[], todo));
+    }
+
+    /// Lo que el motor instalado no carga nunca es elegible, aunque esté medido aquí y tenga su
+    /// fichero.
+    #[test]
+    fn lo_que_el_motor_instalado_no_carga_no_es_elegible() {
+        let entrada = entrada_de_ejemplo();
+        let fichero = vec![(format!("{}.gguf", entrada.nombre), 1)];
+        let tarjeta = entrada.tarjeta.clone();
+        let nombre = entrada.nombre.clone();
+        let no_lo_carga = move |n: &str| n != nombre;
+        assert!(!es_elegible(&entrada, &tarjeta, &fichero, &no_lo_carga));
+    }
+
+    /// Para una clase, el mejor que el motor no carga no se elige: va el siguiente.
+    #[test]
+    fn el_mejor_que_el_motor_no_carga_no_se_elige() {
+        let eleccion = elegir_modelo(
+            &Registro {
+                modelo: vec![modelo("a", 3.0), modelo("nuevo", 5.0)],
+            },
+            &ClasePedida::Valida(FILA),
+            Some(TARJETA),
+            &ficheros(&["a", "nuevo"]),
+            &|nombre: &str| nombre != "nuevo",
+        );
+        assert_eq!(eleccion.modelo.as_deref(), Some("a"));
     }
 }

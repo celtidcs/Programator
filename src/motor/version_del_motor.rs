@@ -1,9 +1,11 @@
-//! La compilación de `llama-server` que se guarda con la tanda: la pregunta con `--version` y saca
-//! de lo que contesta la línea que la dice.
+//! La compilación de un `llama-server`: la pregunta con `--version` y saca de lo que contesta la
+//! línea que la dice. El banco la guarda con cada tanda, y el arranque la usa para saber qué
+//! reconoce el motor instalado.
 
 use std::path::Path;
 use std::time::Duration;
 
+use crate::motor::compilacion::NumeroDeCompilacion;
 use crate::orden_acotada::{ejecutar_con_tope, DesenlaceDeOrden};
 
 /// Lo que puede tardar `llama-server --version`. En el equipo de desarrollo (b10993 CUDA 12.4,
@@ -12,10 +14,15 @@ use crate::orden_acotada::{ejecutar_con_tope, DesenlaceDeOrden};
 /// un tope de seguridad, no un ajuste: por eso no está en el TOML.
 const TIEMPO_MAXIMO_VERSION_MOTOR: Duration = Duration::from_secs(30);
 /// Lo que se guarda como compilación del motor si no se puede preguntar.
-pub(super) const COMPILACION_DESCONOCIDA: &str = "desconocida";
+pub const COMPILACION_DESCONOCIDA: &str = "desconocida";
+
+/// El número de la compilación del motor `binario`; `None` si no contesta o no lo dice.
+pub fn compilacion_instalada(binario: &Path) -> Option<NumeroDeCompilacion> {
+    NumeroDeCompilacion::de_la_version(&compilacion_del_motor(Some(binario)))
+}
 
 /// La compilación de `llama-server`, tal como la cuenta `--version`.
-pub(super) fn compilacion_del_motor(binario: Option<&Path>) -> String {
+pub fn compilacion_del_motor(binario: Option<&Path>) -> String {
     let Some(binario) = binario else {
         return COMPILACION_DESCONOCIDA.into();
     };

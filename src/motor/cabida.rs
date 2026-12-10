@@ -5,6 +5,7 @@
 use std::num::NonZeroU32;
 
 use super::encaje::Encaje;
+use super::mensajes::CapasQueQuedarian;
 
 /// Lo mínimo de las capas de un modelo que tiene que quedar en la tarjeta para que cuente como que
 /// cabe: tres cuartos. Origen: el Manual de uso, medido con Devstral en una tarjeta de 16 GB: con
@@ -111,9 +112,14 @@ pub fn por_que_no_se_puede_usar(
         return Some(super::mensajes::falta_el_fichero_del_modelo(modelo));
     }
     match cabida {
-        Some(Cabida::Insuficiente { en_tarjeta, total }) => {
-            Some(motivo_no_cabe(modelo, Some((*en_tarjeta, *total))))
-        }
+        Some(Cabida::Insuficiente { en_tarjeta, total }) => Some(motivo_no_cabe(
+            modelo,
+            Some(CapasQueQuedarian {
+                en_tarjeta: *en_tarjeta,
+                total: *total,
+                minimo: PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA.minimo_de(*total),
+            }),
+        )),
         Some(Cabida::Nada) => Some(motivo_no_cabe(modelo, None)),
         Some(Cabida::NoCabeEnLaRam {
             necesita_mib,
@@ -126,7 +132,7 @@ pub fn por_que_no_se_puede_usar(
     }
 }
 
-fn motivo_no_cabe(modelo: &std::path::Path, capas: Option<(u32, u32)>) -> String {
+fn motivo_no_cabe(modelo: &std::path::Path, capas: Option<CapasQueQuedarian>) -> String {
     let nombre = modelo
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -177,6 +183,36 @@ mod pruebas {
         };
         assert!(con_ram.cabe());
         assert_eq!(por_que_no_se_puede_usar(ruta, ESTA, Some(&con_ram)), None);
+    }
+
+    /// Visto con Qwen4: el arranque decía «caben 24» con la memoria libre y el rechazo «quedarían
+    /// 29» sin decir que contaba con la tarjeta entera, ni qué hacer. Las dos salidas que existen
+    /// están en `[motor]`: el tope de RAM, que quita la regla de los tres cuartos
+    /// (`encaje::cabida_en_el_equipo`), y los expertos en la CPU.
+    #[test]
+    fn el_rechazo_dice_que_cuenta_la_tarjeta_entera_y_nombra_las_salidas() {
+        let ruta = std::path::Path::new("modelos/Qwen4.gguf");
+        let motivos = [
+            por_que_no_se_puede_usar(ruta, FicheroDelModelo::Esta, Some(&parcial(29, 40))),
+            por_que_no_se_puede_usar(ruta, FicheroDelModelo::Esta, Some(&Cabida::Nada)),
+        ];
+        for motivo in motivos {
+            let motivo = motivo.unwrap();
+            assert!(motivo.contains("«Qwen4.gguf»"), "{motivo}");
+            assert!(motivo.contains("la tarjeta entera"), "{motivo}");
+            assert!(motivo.contains("no con la memoria libre"), "{motivo}");
+            assert!(motivo.contains("ram_maxima_mib"), "{motivo}");
+            assert!(motivo.contains("expertos_en_cpu = \"auto\""), "{motivo}");
+            assert!(motivo.contains("[motor]"), "{motivo}");
+            assert!(!motivo.ends_with('.'), "va dentro de otra frase: {motivo}");
+        }
+        let insuficiente =
+            por_que_no_se_puede_usar(ruta, FicheroDelModelo::Esta, Some(&parcial(29, 40))).unwrap();
+        assert!(
+            insuficiente.contains("29 de sus 40 capas"),
+            "{insuficiente}"
+        );
+        assert!(insuficiente.contains("al menos 30"), "{insuficiente}");
     }
 
     fn parcial(en_gpu: u32, total: u32) -> Cabida {
