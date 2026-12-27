@@ -293,8 +293,12 @@ fn bus_de_la_sesion() -> Option<String> {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|estado| estado.success());
-    if !hay_systemd_run || !Path::new(&bus).exists() {
-        eprintln!("SALTA: sin systemd-run o sin bus de sesión en «{bus}»");
+    if !hay_systemd_run {
+        eprintln!("SALTA: sin systemd-run");
+        return None;
+    }
+    if !Path::new(&bus).exists() {
+        eprintln!("SALTA: sin el bus de sesión de este usuario en /run/user");
         return None;
     }
     Some(bus)

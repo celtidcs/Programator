@@ -260,8 +260,7 @@ buzon_que_encarga = "banco"
 # # bash de Git, que nunca corre en el AppContainer, así que con true el banco de Windows no
 # # ejecuta las órdenes de las fichas. Que la orden corra en su carpeta se exige siempre, y en
 # # Linux, que tenga el filtro de sockets o las carpetas tapadas: sin los dos, no se ejecuta
-# # nunca. Cada hueco y cómo cerrarlo están en DEFECTOS-CONOCIDOS.md
-# # (DEFECTOS-CONOCIDOS.md en el paquete):
+# # nunca. Cada hueco y cómo cerrarlo están en DEFECTOS-CONOCIDOS.md:
 # exigir_aislamiento_completo = false
 # # Solo en Linux: si el código del modelo puede crear sockets UNIX cuando las carpetas de
 # # carpetas_tapadas quedan tapadas. De fábrica, sí, para que funcionen el multiprocessing.Pool,

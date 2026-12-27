@@ -35,7 +35,7 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use super::concesiones::{entradas, mezclada, ya_concedido, Alcance, DaclLeida};
 use super::contenedor::sid_de_la_capacidad;
 use super::sid::SidPropio;
-use super::{fallo_de, mensaje_fallo_de_llamada, Local};
+use super::{fallo_de, mensaje_fallo_de_llamada};
 use crate::error::{Error, Resultado};
 
 /// `READ_CONTROL` de `winnt.h`: leer el descriptor de seguridad.
@@ -97,10 +97,9 @@ fn estacion_y_escritorio() -> Resultado<(HANDLE, HANDLE)> {
 /// Con `Some(mascara)`, da a `sid` esos derechos sobre el objeto de ventanas `asa`, si no los
 /// tiene; con `None`, le quita los que tenga.
 fn cambiar_en(asa: HANDLE, sid: &SidPropio, mascara: Option<u32>, que: &str) -> Resultado<()> {
-    let dacl = leer(asa, que)?;
-    if dacl.dacl.is_null() {
+    let Some(dacl) = leer(asa, que)? else {
         return Ok(());
-    }
+    };
     let suyas = entradas(&dacl, sid);
     let (modo, mascara) = match mascara {
         Some(mascara) if ya_concedido(&suyas, mascara, Alcance::SoloEsto) => return Ok(()),
@@ -129,12 +128,11 @@ fn cambiar_en(asa: HANDLE, sid: &SidPropio, mascara: Option<u32>, que: &str) -> 
     Ok(())
 }
 
-/// La DACL del objeto de ventanas `asa`.
-fn leer(asa: HANDLE, que: &str) -> Resultado<DaclLeida> {
+/// La DACL del objeto de ventanas `asa`; `None` si no tiene.
+fn leer(asa: HANDLE, que: &str) -> Resultado<Option<DaclLeida>> {
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor = ptr::null_mut();
-    // SEGURIDAD: `asa` es válida; `dacl` y `descriptor` son variables locales. `dacl` apunta
-    // dentro del descriptor, que se libera con `LocalFree` al soltar `Local`.
+    // SEGURIDAD: `asa` es válida; `dacl` y `descriptor` son variables locales.
     let codigo = unsafe {
         GetSecurityInfo(
             asa,
@@ -150,10 +148,9 @@ fn leer(asa: HANDLE, que: &str) -> Resultado<DaclLeida> {
     if codigo != ERROR_SUCCESS {
         return Err(fallo_con_codigo("GetSecurityInfo", que, codigo));
     }
-    Ok(DaclLeida {
-        dacl,
-        _descriptor: Local(descriptor),
-    })
+    // SEGURIDAD: la función terminó bien: `dacl` es nula o apunta dentro de `descriptor`, que pide
+    // liberarse con `LocalFree`.
+    Ok(unsafe { DaclLeida::de_windows(dacl, descriptor) })
 }
 
 /// El fallo de una función de seguridad sobre `que`, con el código que devolvió.

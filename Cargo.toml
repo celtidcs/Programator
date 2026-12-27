@@ -1,6 +1,6 @@
 [package]
 name = "programator"
-version = "1.7.0"
+version = "1.7.1"
 edition = "2021"
 # La versión mínima de Rust: la que pide rfd 0.18 en la rust-version de su manifiesto; el código
 # propio pide la 1.87 (is_multiple_of y cast_signed). Comprobado compilando y pasando las

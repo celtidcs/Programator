@@ -22,6 +22,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Los modulos de este PowerShell, delante: un 5.1 lanzado por un programa que se lanzo desde
+# PowerShell 7 hereda los del 7, y con ellos no tiene Get-FileHash y Expand-Archive falla.
+$env:PSModulePath = "$PSHOME/Modules" + [System.IO.Path]::PathSeparator + $env:PSModulePath
 $Raiz = Split-Path -Parent $PSScriptRoot
 $Repositorio = 'celtidcs/gestor-agentes'
 $Version = (Get-Content -Raw (Join-Path $PSScriptRoot 'version-del-vigilante.txt')).Trim()

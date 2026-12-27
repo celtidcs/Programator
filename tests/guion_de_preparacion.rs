@@ -196,10 +196,15 @@ impl Portable {
     /// hay, puede tardar un segundo en fallar.
     fn lanzar(&self, vez: &Vez) -> (bool, String) {
         let mut orden = sistema::orden(&self.raiz, vez);
+        self.terminar_con_tarjeta(&mut orden, vez.tarjeta)
+    }
+
+    /// Lanza `orden` como `terminar`, con un `nvidia-smi` que dice `tarjeta`.
+    fn terminar_con_tarjeta(&self, orden: &mut Command, tarjeta: (&str, i32)) -> (bool, String) {
         let carpeta = self.raiz.join("nvidia");
         std::fs::create_dir_all(&carpeta).unwrap();
-        sistema::escribir_nvidia_smi(&carpeta, vez.tarjeta);
-        self.terminar(&mut orden)
+        sistema::escribir_nvidia_smi(&carpeta, tarjeta);
+        self.terminar(orden)
     }
 
     /// Lanza `orden` con el `nvidia-smi` que haya en la carpeta `nvidia`, y devuelve si terminó bien y
@@ -825,6 +830,71 @@ fn con_corchetes_en_la_ruta_se_dice_que_son_ellos() {
         );
         assert!(!portable.herramientas().join(sistema::MOTOR).exists());
     }
+}
+
+/// Un PowerShell 5.1 que hereda por delante los módulos de un PowerShell 7, como le pasa al lanzarlo un
+/// programa lanzado desde el 7, prepara la carpeta igual.
+#[cfg(windows)]
+#[test]
+fn con_los_modulos_de_otro_powershell_delante_se_instala_igual() {
+    let portable = Portable::nueva();
+    let modulos = sistema::escribir_modulos_de_otro_powershell(&portable.raiz);
+    // Con ellos delante, las dos órdenes que usa el guion de esos módulos no sirven. La política de
+    // ejecución se fija porque decide si PowerShell carga el módulo, y sin «Stop» un error escrito
+    // sale con código 0.
+    let paquete = sistema::PAQUETES[0].nombre;
+    for sola in [
+        format!("Get-FileHash './{}' -ErrorAction Stop", sistema::GUION),
+        format!(
+            "Expand-Archive -LiteralPath './publicados/{paquete}' -DestinationPath abierto \
+             -ErrorAction Stop"
+        ),
+    ] {
+        let hecho = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &sola,
+            ])
+            .env("PSModulePath", &modulos)
+            .current_dir(&portable.raiz)
+            .output()
+            .unwrap();
+        assert!(!hecho.status.success(), "{sola}: {hecho:?}");
+    }
+    let mut orden = sistema::orden(&portable.raiz, &Vez::default());
+    let (bien, dicho) =
+        portable.terminar_con_tarjeta(orden.env("PSModulePath", modulos), (TARJETA, 0));
+    assert!(bien, "{dicho}");
+    portable.comprobar_el_de_fabrica("con los módulos de otro PowerShell");
+}
+
+/// Si los primeros módulos que encontraría PowerShell son los suyos, el guion no cambia la variable: la
+/// consola desde la que se lanza se queda como estaba, aunque delante haya carpetas con otros módulos.
+#[cfg(windows)]
+#[test]
+fn con_sus_modulos_los_primeros_la_variable_no_se_toca() {
+    let portable = Portable::nueva();
+    portable.poner_uno_de_antes("", true);
+    let texto = format!(
+        "$env:PSModulePath = (Get-Location).Path + ';' + $PSHOME + '\\Modules'; \
+         $antes = $env:PSModulePath; & './{}' {}; \
+         if ($env:PSModulePath -ne $antes) {{ $env:PSModulePath; exit 3 }}; exit $LASTEXITCODE",
+        sistema::GUION,
+        sistema::SIN_MODELO
+    );
+    let mut orden = Command::new("powershell");
+    orden.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        &texto,
+    ]);
+    let (bien, dicho) = portable.terminar_con_tarjeta(&mut orden, (TARJETA, 0));
+    assert!(bien && dicho.contains("ya esta"), "{dicho}");
 }
 
 /// Las bibliotecas de otra compilación que el motor nuevo no trae no se quedan a su lado, porque las
@@ -1475,6 +1545,31 @@ mod sistema {
             format!("@echo off\r\n{dice}{queja}exit /b {codigo}\r\n"),
         )
         .unwrap();
+    }
+
+    /// Escribe en `raiz` dos módulos que, para un PowerShell 5.1, hacen lo que los de PowerShell 7
+    /// (medido con el 7.7.1 en una máquina Windows de pruebas el 27/12/2026): el de utilidades anuncia
+    /// `Get-FileHash`, pero la busca en la biblioteca del 5.1, que no la trae, y `Expand-Archive` llama
+    /// a una función de .NET que el 5.1 no tiene. Devuelve el `PSModulePath` que los pone delante.
+    pub fn escribir_modulos_de_otro_powershell(raiz: &Path) -> std::ffi::OsString {
+        let modulos = raiz.join("modulos-de-otro");
+        let utilidades = "@{ ModuleVersion = '7.0.0.0'; \
+             NestedModules = 'Microsoft.PowerShell.Commands.Utility.dll'; FunctionsToExport = @(); \
+             CmdletsToExport = 'Get-FileHash', 'Write-Host', 'New-Object', 'Select-Object', \
+             'Measure-Object', 'Add-Type' }";
+        let de_archivar = "function Expand-Archive { [CmdletBinding()] param($LiteralPath, \
+             $DestinationPath, [switch]$Force) [IO.Compression.ZipFile]::ExtractToDirectory(1, 2, 3) }";
+        for (modulo, extension, texto) in [
+            ("Microsoft.PowerShell.Utility", "psd1", utilidades),
+            ("Microsoft.PowerShell.Archive", "psm1", de_archivar),
+        ] {
+            let carpeta = modulos.join(modulo);
+            std::fs::create_dir_all(&carpeta).unwrap();
+            std::fs::write(carpeta.join(format!("{modulo}.{extension}")), texto).unwrap();
+        }
+        let de_antes = std::env::var_os("PSModulePath").unwrap_or_default();
+        std::env::join_paths(std::iter::once(modulos).chain(std::env::split_paths(&de_antes)))
+            .unwrap()
     }
 
     /// Escribe en `carpeta` un `nvidia-smi` que nombra una tarjeta, llena sus dos salidas y no termina

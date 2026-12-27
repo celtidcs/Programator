@@ -82,6 +82,30 @@ $VecesElPesoDelMotor = 2
 $TopeDeNvidiaSmiS = 10
 
 # ---------------------------------------------------------------------------------------------
+# LOS MODULOS DE POWERSHELL
+# ---------------------------------------------------------------------------------------------
+
+# Pone delante los modulos de este PowerShell si antes estan los de otro.
+#
+# Windows PowerShell 5.1 y PowerShell 7 tienen modulos distintos con los mismos nombres y los buscan en
+# la misma variable, PSModulePath. Si desde PowerShell 7 se lanza un programa (una consola «cmd», un
+# editor) y desde el se lanza este script con el 5.1, la variable llega con los del 7 delante: el 5.1
+# los carga, se queda sin «Get-FileHash» y «Expand-Archive» falla. Solo cambia la variable de este
+# proceso, y solo si hace falta. Se escribe sin ordenes de PowerShell para no cargar antes ningun modulo.
+function Poner-Delante-Los-Modulos-Propios {
+    $propios = "$PSHOME\Modules"
+    $primeros = $null
+    foreach ($carpeta in $env:PSModulePath -split ";") {
+        if ($carpeta -and [System.IO.Directory]::Exists("$carpeta\Microsoft.PowerShell.Utility")) {
+            $primeros = $carpeta
+            break
+        }
+    }
+    if ($primeros -ne $propios) { $env:PSModulePath = "$propios;$env:PSModulePath" }
+}
+Poner-Delante-Los-Modulos-Propios
+
+# ---------------------------------------------------------------------------------------------
 # UTILIDADES
 # ---------------------------------------------------------------------------------------------
 

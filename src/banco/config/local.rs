@@ -1382,17 +1382,18 @@ mod pruebas {
         assert!(local
             .variables_heredadas_para_preparar
             .contains(&"HTTPS_PROXY".to_string()));
-        for secreto in [
+        let no_se_heredan = [
             "GH_TOKEN",
             "HF_TOKEN",
             "AWS_SECRET_ACCESS_KEY",
             "HTTPS_PROXY",
-        ] {
-            assert!(
-                !local.variables_heredadas.iter().any(|v| v == secreto),
-                "{secreto}"
-            );
-        }
+        ];
+        let de_mas: Vec<_> = local
+            .variables_heredadas
+            .iter()
+            .filter(|nombre| no_se_heredan.contains(&nombre.as_str()))
+            .collect();
+        assert!(de_mas.is_empty(), "{de_mas:?}");
         assert_eq!(
             local
                 .variables_heredadas

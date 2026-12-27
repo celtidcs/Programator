@@ -319,7 +319,7 @@ mod pruebas {
 
     #[test]
     fn la_etiqueta_con_los_casos_de_gestor() {
-        // Los de `crates/canal/tests/acuses.rs` de Gestor Agentes 3.7.0.
+        // Las formas que reconoce Gestor Agentes 3.7.0.
         assert_eq!(etiqueta("Para Codex 1: PING-1").as_deref(), Some("PING-1"));
         assert_eq!(
             etiqueta("Para Gemini 1. Petición LOTE-360D: revisa la portada").as_deref(),

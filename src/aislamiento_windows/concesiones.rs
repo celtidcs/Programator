@@ -14,8 +14,10 @@
 //!   «the system automatically propagates any inheritable access control entries (ACEs) to
 //!   existing child objects». Por eso conceder sobre una carpeta llena recorre todo lo de dentro.
 
+use std::ffi::c_void;
+use std::mem::offset_of;
 use std::path::Path;
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 use windows_sys::Win32::Security::Authorization::{
@@ -24,8 +26,9 @@ use windows_sys::Win32::Security::Authorization::{
     TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    GetAce, ACCESS_ALLOWED_ACE, ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
-    INHERIT_ONLY_ACE, NO_INHERITANCE, OBJECT_INHERIT_ACE, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    GetAce, ACCESS_ALLOWED_ACE, ACE_FLAGS, ACE_HEADER, ACL, CONTAINER_INHERIT_ACE,
+    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, NO_INHERITANCE, OBJECT_INHERIT_ACE,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
@@ -110,19 +113,36 @@ pub fn ya_concedido(entradas: &[EntradaLeida], mascara: u32, alcance: Alcance) -
     })
 }
 
-/// La DACL de un objeto, con el descriptor que la contiene. Nula si el objeto no tiene DACL: todo
-/// el mundo puede todo y no hay nada que conceder.
+/// La DACL de un objeto, con el descriptor que la contiene.
 pub(super) struct DaclLeida {
-    pub(super) dacl: *mut ACL,
-    pub(super) _descriptor: Local,
+    /// Apunta dentro de `_descriptor`.
+    dacl: NonNull<ACL>,
+    _descriptor: Local,
 }
 
-fn leer_la_dacl(ruta: &Path, ancha: &[u16]) -> Resultado<DaclLeida> {
+impl DaclLeida {
+    /// La que dejó Windows en `dacl`, dentro de `descriptor`. `None` si es nula, que es que el objeto
+    /// no tiene DACL: todo el mundo puede todo y no hay nada que conceder.
+    ///
+    /// # Seguridad
+    ///
+    /// `dacl` es nula o apunta a una DACL válida dentro de `descriptor`, que es memoria de
+    /// `LocalAlloc` que nadie más libera.
+    pub(super) unsafe fn de_windows(dacl: *mut ACL, descriptor: *mut c_void) -> Option<Self> {
+        let _descriptor = Local(descriptor);
+        Some(Self {
+            dacl: NonNull::new(dacl)?,
+            _descriptor,
+        })
+    }
+}
+
+/// La DACL de `ruta`; `None` si no tiene.
+fn leer_la_dacl(ruta: &Path, ancha: &[u16]) -> Resultado<Option<DaclLeida>> {
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor = ptr::null_mut();
     // SEGURIDAD: `ancha` termina en cero y vive durante la llamada; `dacl` y `descriptor` son
-    // variables locales. `dacl` apunta dentro del descriptor, que se libera con `LocalFree` al
-    // soltar `Local`.
+    // variables locales.
     let codigo = unsafe {
         GetNamedSecurityInfoW(
             ancha.as_ptr(),
@@ -136,32 +156,27 @@ fn leer_la_dacl(ruta: &Path, ancha: &[u16]) -> Resultado<DaclLeida> {
         )
     };
     sobre_la_carpeta(codigo, "GetNamedSecurityInfoW", ruta)?;
-    Ok(DaclLeida {
-        dacl,
-        _descriptor: Local(descriptor),
-    })
+    // SEGURIDAD: la función terminó bien: `dacl` es nula o apunta dentro de `descriptor`, que pide
+    // liberarse con `LocalFree`.
+    Ok(unsafe { DaclLeida::de_windows(dacl, descriptor) })
 }
 
 /// Las entradas de la DACL, vistas para `sid`.
 pub(super) fn entradas(dacl: &DaclLeida, sid: &SidPropio) -> Vec<EntradaLeida> {
-    if dacl.dacl.is_null() {
-        return Vec::new();
-    }
     // SEGURIDAD: `dacl.dacl` apunta a la DACL válida que devolvió Windows, dentro del descriptor
     // que vive lo que `dacl`.
-    let cuantas = unsafe { (*dacl.dacl).AceCount };
+    let cuantas = unsafe { dacl.dacl.as_ref() }.AceCount;
     (0..u32::from(cuantas))
         .filter_map(|indice| {
             let mut ace = ptr::null_mut();
             // SEGURIDAD: `indice` es menor que `AceCount`; `ace` es una variable local donde
             // Windows deja un puntero a la ACE, dentro de la DACL.
-            if unsafe { GetAce(dacl.dacl, indice, &mut ace) } == 0 {
+            if unsafe { GetAce(dacl.dacl.as_ptr(), indice, &mut ace) } == 0 {
                 return None;
             }
-            // SEGURIDAD: toda ACE empieza por `ACE_HEADER`, el primer campo de
-            // `ACCESS_ALLOWED_ACE`; solo se lee el resto si el tipo es de permitir, cuya forma es
-            // la de esa estructura, con el SID desde `SidStart`.
-            let cabecera = unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Header };
+            let ace = NonNull::new(ace)?;
+            // SEGURIDAD: toda ACE empieza por `ACE_HEADER`, y la DACL vive lo que `dacl`.
+            let cabecera = unsafe { ace.cast::<ACE_HEADER>().as_ref() };
             let de_permitir = u32::from(cabecera.AceType) == ACCESS_ALLOWED_ACE_TYPE;
             if !de_permitir {
                 return Some(EntradaLeida {
@@ -172,12 +187,11 @@ pub(super) fn entradas(dacl: &DaclLeida, sid: &SidPropio) -> Vec<EntradaLeida> {
                 });
             }
             let permitir = ace.cast::<ACCESS_ALLOWED_ACE>();
-            // SEGURIDAD: es una ACE de permitir: su máscara y su SID están dentro de ella.
+            // SEGURIDAD: es una ACE de permitir, con la forma de `ACCESS_ALLOWED_ACE`: su máscara está
+            // dentro de ella, y su SID, entero, desde `SidStart`.
             let (mascara, del_sid) = unsafe {
-                (
-                    (*permitir).Mask,
-                    sid.es(ptr::addr_of_mut!((*permitir).SidStart).cast()),
-                )
+                let su_sid = permitir.byte_add(offset_of!(ACCESS_ALLOWED_ACE, SidStart));
+                (permitir.as_ref().Mask, sid.es(su_sid.as_ptr().cast()))
             };
             Some(EntradaLeida {
                 de_permitir,
@@ -192,10 +206,9 @@ pub(super) fn entradas(dacl: &DaclLeida, sid: &SidPropio) -> Vec<EntradaLeida> {
 /// Si `sid` ya tiene `permiso` sobre `ruta`.
 pub fn tiene(ruta: &Path, sid: &SidPropio, permiso: Permiso) -> Resultado<bool> {
     let ancha = ancho(ruta.as_os_str());
-    let dacl = leer_la_dacl(ruta, &ancha)?;
-    if dacl.dacl.is_null() {
+    let Some(dacl) = leer_la_dacl(ruta, &ancha)? else {
         return Ok(true);
-    }
+    };
     Ok(ya_concedido(
         &entradas(&dacl, sid),
         permiso.mascara(),
@@ -208,10 +221,9 @@ pub fn tiene(ruta: &Path, sid: &SidPropio, permiso: Permiso) -> Resultado<bool> 
 /// ella y otra, solo para heredar, para lo de dentro.
 pub fn tiene_sin_heredar(ruta: &Path, sid: &SidPropio, permiso: Permiso) -> Resultado<bool> {
     let ancha = ancho(ruta.as_os_str());
-    let dacl = leer_la_dacl(ruta, &ancha)?;
-    if dacl.dacl.is_null() {
+    let Some(dacl) = leer_la_dacl(ruta, &ancha)? else {
         return Ok(true);
-    }
+    };
     Ok(ya_concedido(
         &entradas(&dacl, sid),
         permiso.mascara(),
@@ -249,11 +261,10 @@ fn cambiar(
     alcance: Alcance,
 ) -> Resultado<()> {
     let ancha = ancho(ruta.as_os_str());
-    let dacl = leer_la_dacl(ruta, &ancha)?;
-    if dacl.dacl.is_null() {
+    let Some(dacl) = leer_la_dacl(ruta, &ancha)? else {
         // Sin DACL todo el mundo puede todo; una con una sola entrada lo restringiría.
         return Ok(());
-    }
+    };
     let nueva = match mezclada(&dacl, sid, modo, mascara, alcance) {
         Ok(nueva) => nueva,
         Err(codigo) => return sobre_la_carpeta(codigo, "SetEntriesInAclW", ruta),
@@ -298,7 +309,7 @@ pub(super) fn mezclada(
     let mut nueva: *mut ACL = ptr::null_mut();
     // SEGURIDAD: `acceso` y el SID al que apunta viven durante la llamada; `dacl.dacl` sigue
     // dentro de su descriptor vivo; `nueva` es una variable local que se libera con `LocalFree`.
-    let codigo = unsafe { SetEntriesInAclW(1, &acceso, dacl.dacl, &mut nueva) };
+    let codigo = unsafe { SetEntriesInAclW(1, &acceso, dacl.dacl.as_ptr(), &mut nueva) };
     if codigo != ERROR_SUCCESS {
         return Err(codigo);
     }

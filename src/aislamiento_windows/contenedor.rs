@@ -26,7 +26,7 @@
 use std::collections::hash_map::RandomState;
 use std::ffi::OsStr;
 use std::hash::{BuildHasher, Hasher};
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::core::HRESULT;
@@ -194,11 +194,11 @@ fn sid_de_la_capacidad_llamada(nombre_de_la_capacidad: &str) -> Resultado<SidPro
     // Windows dejó en cada lista tantos SID como dice su cuenta, reservados con `LocalAlloc`:
     // `ListaDeSid` los libera al soltarse.
     let _grupos = ListaDeSid {
-        lista: grupos,
+        lista: NonNull::new(grupos),
         cuantos: cuantos_grupos,
     };
     let lista = ListaDeSid {
-        lista: capacidades,
+        lista: NonNull::new(capacidades),
         cuantos: cuantas_capacidades,
     };
     let primera = lista
@@ -209,34 +209,36 @@ fn sid_de_la_capacidad_llamada(nombre_de_la_capacidad: &str) -> Resultado<SidPro
 }
 
 /// Una lista de SID de `DeriveCapabilitySidsFromName`: al soltarse libera cada SID y la lista.
-/// `lista` es nula o tiene `cuantos` SID reservados por Windows con `LocalAlloc`.
+/// `lista`, si la hay, tiene `cuantos` SID reservados por Windows con `LocalAlloc`.
 struct ListaDeSid {
-    lista: *mut PSID,
+    lista: Option<NonNull<PSID>>,
     cuantos: u32,
 }
 
 impl ListaDeSid {
+    /// Los SID de la lista; ninguno si no hay lista.
+    fn sids(&self) -> &[PSID] {
+        self.lista.map_or(&[], |lista| {
+            // SEGURIDAD: la lista tiene `cuantos` SID seguidos y vive lo que `self`.
+            unsafe { std::slice::from_raw_parts(lista.as_ptr(), self.cuantos as usize) }
+        })
+    }
+
     /// El primer SID, si hay alguno.
     fn primera(&self) -> Option<PSID> {
-        if self.lista.is_null() || self.cuantos == 0 {
-            return None;
-        }
-        // SEGURIDAD: la lista tiene `cuantos` SID, al menos uno.
-        Some(unsafe { *self.lista })
+        self.sids().first().copied()
     }
 }
 
 impl Drop for ListaDeSid {
     fn drop(&mut self) {
-        if self.lista.is_null() {
-            return;
+        // Cada SID se reservó con `LocalAlloc`, igual que la lista, y se libera una sola vez, aquí.
+        for sid in self.sids() {
+            drop(Local(*sid));
         }
-        for indice in 0..self.cuantos as usize {
-            // SEGURIDAD: `indice` es menor que la cuenta; cada SID se reservó con `LocalAlloc` y
-            // se libera una sola vez, aquí.
-            drop(Local(unsafe { *self.lista.add(indice) }));
+        if let Some(lista) = self.lista {
+            drop(Local(lista.as_ptr().cast()));
         }
-        drop(Local(self.lista.cast()));
     }
 }
 
