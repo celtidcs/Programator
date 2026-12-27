@@ -23,6 +23,42 @@ pub(super) fn modo_del_motor_desconocido(escrito: &str) -> String {
     )
 }
 
+/// El error de un `[preparacion] carpeta` que no es una ruta relativa válida. Las copias de esa
+/// carpeta se borran solas, así que una que fuera la carpeta de trabajo (`.`), estuviera fuera
+/// de ella o no se pudiera escribir igual en todos los sistemas no se acepta. Sin punto final,
+/// como [`modo_del_motor_desconocido`].
+pub(super) fn carpeta_de_preparacion_no_valida(
+    escrita: &str,
+    motivo: &crate::plataforma::nombres::RutaRelativaNoValida,
+) -> String {
+    format!(
+        "«[preparacion] carpeta = \"{}\"» no vale: {motivo}. Escribe una ruta relativa a la \
+         carpeta de trabajo, sin «.» ni «..», o quita la clave para usar la de fábrica",
+        escrita.escape_debug()
+    )
+}
+
+/// El error de un `[agente] nombre` que no sirve de nombre de fichero: con él se nombran su buzón y
+/// su carpeta en `.gestor/`. Sin punto final, como [`modo_del_motor_desconocido`].
+pub(super) fn nombre_del_agente_no_valido(escrito: &str, motivo: &str) -> String {
+    format!(
+        "«[agente] nombre = \"{}\"» no vale: {motivo}. Con él se nombran el buzón y la carpeta \
+         del agente: usa un nombre sin barras que valga como nombre de fichero",
+        escrito.escape_debug()
+    )
+}
+
+/// El aviso de unas órdenes previas que no dicen que solo descargan.
+pub(super) fn aviso_de_previas_que_pueden_ejecutar(extension: &str) -> String {
+    format!(
+        "⚠️ Las órdenes previas de «[preparacion.ordenes.{extension}]» van sin aislar y con red. \
+         Cuando la propuesta sea un fichero que sus herramientas leen por su cuenta, como un \
+         package.json o un build.rs, no se lanzarán, porque ejecutarían lo que escribió el \
+         modelo. Si solo descargan sin ejecutar nada, como cargo fetch, pon \
+         previas_sin_ejecutar_codigo = true en esa sección y se lanzarán siempre."
+    )
+}
+
 /// El aviso de un envoltorio de preparación vacío, que se cambia por el de fábrica.
 pub(super) fn aviso_de_envoltorio_vacio() -> String {
     "⚠️ «[preparacion] envoltorio = []» dejaría sin aislar las órdenes de preparar: se usa el \

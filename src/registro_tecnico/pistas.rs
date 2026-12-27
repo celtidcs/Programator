@@ -72,6 +72,13 @@ pub fn pista_de(error: &Error) -> Pista {
             "el modelo pidió una ruta fuera de la carpeta de trabajo y el confinamiento la denegó",
             "`src/arnes/confinamiento.rs`; no es un defecto si la ruta estaba fuera",
         ),
+        Error::NombreNoValido { .. } => (
+            Componente::Herramienta,
+            "NombreNoValido",
+            "el modelo pidió un nombre de fichero que Windows leería como otro y el confinamiento \
+             lo denegó",
+            "`src/plataforma/nombres.rs`; no es un defecto si el nombre era de esos",
+        ),
         Error::MotorSinRespuesta(_) => (
             Componente::Motor,
             "MotorSinRespuesta",
@@ -161,6 +168,14 @@ pub fn pista_de(error: &Error) -> Pista {
              adoptarla o volver a la anterior: sin red, sin espacio o un fichero del motor en uso",
             "la carpeta «herramientas», `[actualizaciones] motor` y `src/motor/puesta_al_dia/`",
         ),
+        Error::MotorAMedias(_) => (
+            Componente::Motor,
+            "MotorAMedias",
+            "un cambio del motor no se pudo terminar ni deshacer: un fichero en uso, o faltan \
+             ficheros del motor en las dos carpetas",
+            "la marca `motor-cambio.toml` de la carpeta «herramientas» y \
+             `src/motor/puesta_al_dia/cambio.rs`",
+        ),
     };
     Pista {
         componente,
@@ -239,6 +254,12 @@ pub(crate) mod pruebas {
             Error::RegistroDeEncargos(texto()),
             Error::RegistroDeEntregas(texto()),
             Error::PuestaAlDiaDelMotor(texto()),
+            // Al final, para no mover el índice de las que la prueba toma por su posición.
+            Error::MotorAMedias(texto()),
+            Error::NombreNoValido {
+                ruta: ruta(),
+                motivo: texto(),
+            },
         ]
     }
 

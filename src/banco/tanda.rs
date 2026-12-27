@@ -34,6 +34,7 @@ mod rubricas;
 
 use std::path::{Path, PathBuf};
 
+use super::cerrojo::CerrojoDelBanco;
 use super::comprobacion::Comprobado;
 use super::config::ConfigBanco;
 use super::ejecucion::{Recogida, Reloj};
@@ -51,6 +52,7 @@ use crate::terminal::Terminal;
 use carga_del_banco::cargar_banco;
 pub(super) use carga_del_banco::carpeta_del_banco;
 use fase_de_comprobar::comprobar_y_puntuar;
+pub use fase_de_comprobar::ocultar_lo_que_resuelve;
 use fase_de_pasar::{pasar_con_el_motor, BancoCargado};
 use lugar_de_comprobacion::probar_el_lugar;
 
@@ -76,8 +78,9 @@ pub struct Pasado<'a> {
     pub recogida: Recogida,
 }
 
-/// Lanza las pruebas ocultas sobre una carpeta ya montada.
-pub type Pruebas<'p> = dyn FnMut(&Encargo, &Path) -> Comprobado + 'p;
+/// Lanza las pruebas ocultas sobre una carpeta ya montada, con la de la entrega de referencia si
+/// la ficha la necesita.
+pub type Pruebas<'p> = dyn FnMut(&Encargo, &Path, Option<&Path>) -> Comprobado + 'p;
 
 /// Lo que se hace antes de cargar el modelo al pasar el banco: leerlo y probar dónde se
 /// comprobará, para que lo que impida comprobar se sepa sin haber pasado la tanda.
@@ -90,18 +93,20 @@ fn cargar_y_probar(
     Ok((banco, encargos))
 }
 
-/// La fase 2 y los resultados en disco. La usan `--banco` y `--banco-comprobar`.
+/// La fase 2 y los resultados en disco. La usan `--banco` y `--banco-comprobar`, con el cerrojo
+/// del banco de la tanda tomado.
 ///
 /// Si algo falla aquí, la fase 1 ya está en `pasadas.toml`, y el error dice con qué orden se
 /// termina la tanda sin volver a pasar los encargos por el modelo.
 pub fn cerrar_tanda(
+    cerrojo: &CerrojoDelBanco,
     pasados: &[Pasado],
     datos: DatosDeTanda,
     lugar: LugarElegido,
     carpeta: &Path,
     terminal: &dyn Terminal,
 ) -> Resultado<ResultadosDeTanda> {
-    comprobar_y_puntuar(pasados, datos, lugar, carpeta, terminal)
+    comprobar_y_puntuar(cerrojo, pasados, datos, lugar, carpeta, terminal)
         .and_then(|resultados| {
             guardar(&resultados, carpeta)?;
             Ok(resultados)
@@ -117,7 +122,8 @@ fn contar_el_fin(resultados: &ResultadosDeTanda, carpeta: &Path, terminal: &dyn 
     ));
 }
 
-/// `programator --banco <carpeta>`: la tanda entera con el motor de verdad. `reloj` mide la carga
+/// `programator --banco <carpeta>`: la tanda entera con el motor de verdad, con el cerrojo del
+/// banco tomado de principio a fin ([`CerrojoDelBanco`]): si otra tanda lo tiene, no empieza. `reloj` mide la carga
 /// del motor y el tiempo máximo de cada encargo.
 pub fn ejecutar(
     config: &Config,
@@ -126,6 +132,7 @@ pub fn ejecutar(
     reloj: &mut dyn Reloj,
     terminal: &dyn Terminal,
 ) -> Resultado<()> {
+    let cerrojo = CerrojoDelBanco::tomar(carpeta_banco)?;
     let (banco, encargos) = cargar_y_probar(carpeta_banco, terminal)?;
     let lugar = elegir_lugar(&banco, &encargos);
     let pasada = pasar_con_el_motor(
@@ -141,6 +148,7 @@ pub fn ejecutar(
         terminal,
     )?;
     let resultados = cerrar_tanda(
+        &cerrojo,
         &pasada.pasados,
         pasada.datos,
         lugar,
@@ -151,7 +159,8 @@ pub fn ejecutar(
     Ok(())
 }
 
-/// Solo la fase 1 de una tanda: los encargos con el motor, guardados en disco. Devuelve la carpeta
+/// Solo la fase 1 de una tanda, con el cerrojo del banco tomado mientras dura: los encargos con el
+/// motor, guardados en disco. Devuelve la carpeta
 /// de la tanda, que la fase 2 retoma con [`comprobar_guardada`]. `reloj`, como en [`ejecutar`].
 pub fn pasar(
     config: &Config,
@@ -160,6 +169,7 @@ pub fn pasar(
     reloj: &mut dyn Reloj,
     terminal: &dyn Terminal,
 ) -> Resultado<PathBuf> {
+    let _cerrojo = CerrojoDelBanco::tomar(carpeta_banco)?;
     let (banco, encargos) = cargar_y_probar(carpeta_banco, terminal)?;
     let lugar = elegir_lugar(&banco, &encargos);
     pasar_con_el_motor(
@@ -177,14 +187,17 @@ pub fn pasar(
     .map(|pasada| pasada.carpeta)
 }
 
-/// La fase 2 de una tanda cuya fase 1 quedó en disco, sin motor ni modelo.
+/// La fase 2 de una tanda cuya fase 1 quedó en disco, sin motor ni modelo, con el cerrojo del banco
+/// tomado antes de leer nada.
 pub fn comprobar_guardada(
     carpeta_de_la_tanda: &Path,
     agente: &str,
     terminal: &dyn Terminal,
 ) -> Resultado<ResultadosDeTanda> {
+    let carpeta_banco = carpeta_del_banco(carpeta_de_la_tanda)?;
+    let cerrojo = CerrojoDelBanco::tomar(&carpeta_banco)?;
     let guardadas = pasadas::cargar(carpeta_de_la_tanda)?;
-    let (banco, encargos) = cargar_banco(&carpeta_del_banco(carpeta_de_la_tanda)?, terminal)?;
+    let (banco, encargos) = cargar_banco(&carpeta_banco, terminal)?;
     let lugar = elegir_lugar(&banco, &encargos);
     let pasados = pasadas::recuperar(
         &guardadas.pasadas,
@@ -202,7 +215,14 @@ pub fn comprobar_guardada(
         aislamiento: lugar.aislamiento(),
         ..guardadas.tanda
     };
-    cerrar_tanda(&pasados, datos, lugar, carpeta_de_la_tanda, terminal)
+    cerrar_tanda(
+        &cerrojo,
+        &pasados,
+        datos,
+        lugar,
+        carpeta_de_la_tanda,
+        terminal,
+    )
 }
 
 /// `programator --banco-comprobar <carpeta de la tanda>`: solo la fase 2.
@@ -262,7 +282,9 @@ mod pruebas {
             ],
         );
         let carpeta = carpeta_tanda(carpeta_temporal.path());
+        let cerrojo = CerrojoDelBanco::tomar(carpeta_temporal.path()).unwrap();
         let completa = cerrar_tanda(
+            &cerrojo,
             &pasados,
             datos(),
             LugarElegido::Ninguno,
@@ -270,6 +292,7 @@ mod pruebas {
             &TerminalDeMentira::default(),
         )
         .unwrap();
+        drop(cerrojo);
         std::fs::remove_file(carpeta.join(NOMBRE_RESULTADOS)).unwrap();
         // Como la tanda completa, sin ejecutar código: desde el 13/11/2026 las pruebas ocultas van
         // encendidas por defecto, y una prueba no puede lanzar nada de verdad.
@@ -298,7 +321,9 @@ mod pruebas {
             vec![vec![Respuesta::Texto("El protocolo dice esto.".into())]],
         );
         let carpeta = carpeta_tanda(carpeta_temporal.path());
+        let cerrojo = CerrojoDelBanco::tomar(carpeta_temporal.path()).unwrap();
         let primera = cerrar_tanda(
+            &cerrojo,
             &pasados,
             datos(),
             LugarElegido::Ninguno,
@@ -307,6 +332,7 @@ mod pruebas {
         )
         .unwrap();
         assert_eq!(primera.pendientes(), 1);
+        drop(cerrojo);
         let rubrica = carpeta
             .join(CARPETA_DE_RUBRICAS)
             .join(nombre_del_fichero("E01", 42));
@@ -338,7 +364,9 @@ mod pruebas {
         // Una carpeta donde va el fichero de resultados: guardarlos falla.
         std::fs::create_dir_all(carpeta.join(NOMBRE_RESULTADOS)).unwrap();
 
+        let cerrojo = CerrojoDelBanco::tomar(carpeta_temporal.path()).unwrap();
         let fallo = cerrar_tanda(
+            &cerrojo,
             &pasados,
             datos(),
             LugarElegido::Ninguno,
@@ -374,6 +402,175 @@ mod pruebas {
 
         assert!(cargar_banco(carpeta_temporal.path(), &TerminalDeMentira::default()).is_ok());
         assert!(cargar_y_probar(carpeta_temporal.path(), &TerminalDeMentira::default()).is_err());
+    }
+
+    /// Con otra tanda en marcha sobre el mismo banco (su cerrojo tomado), ni `--banco`, ni la fase
+    /// 1 sola, ni `--banco-comprobar` empiezan: dicen que hay otra tanda y no tocan nada, tampoco
+    /// la comprobación de la otra.
+    #[test]
+    fn con_otra_tanda_en_marcha_ninguna_tanda_empieza() {
+        let carpeta_temporal = tempfile::tempdir().unwrap();
+        let banco = carpeta_temporal.path();
+        oficio_en_php(banco);
+        std::fs::write(
+            banco.join(NOMBRE_BANCO_TOML),
+            "[comprobacion_local]\naislamiento = \"ninguno\"\n\
+             [comprobacion_local.herramientas]\nphp = \"php --version\"\n",
+        )
+        .unwrap();
+        let viva = banco
+            .join(CARPETA_DE_RESULTADOS)
+            .join("t0")
+            .join(crate::banco::comprobacion::local::CARPETA_DE_COMPROBACION);
+        std::fs::create_dir_all(viva.join("E05-semilla-42-referencia")).unwrap();
+        let guardada = banco.join(CARPETA_DE_RESULTADOS).join("t1");
+        std::fs::create_dir_all(&guardada).unwrap();
+        let _otra = CerrojoDelBanco::tomar(banco).unwrap();
+        let antes = contenido_del_arbol(banco);
+        let config: Config = toml::from_str("[motor]\n").unwrap();
+        let reloj = &mut crate::reloj::RelojDeMentira::default();
+        let terminal = TerminalDeMentira::default();
+
+        let fallos = [
+            super::pasar(&config, banco, "0.0.0", reloj, &terminal)
+                .unwrap_err()
+                .to_string(),
+            ejecutar(&config, banco, "0.0.0", reloj, &terminal)
+                .unwrap_err()
+                .to_string(),
+            comprobar_guardada(&guardada, "Programator", &terminal)
+                .unwrap_err()
+                .to_string(),
+        ];
+
+        for fallo in fallos {
+            assert!(fallo.contains("otra tanda en marcha"), "{fallo}");
+        }
+        assert_eq!(contenido_del_arbol(banco), antes);
+        assert!(terminal.avisos().is_empty());
+    }
+
+    /// Una terminal que, cada vez que la tanda dice algo, intenta tomar el cerrojo del banco y
+    /// apunta si lo consiguió: lo que dice la tanda mientras dura una fase tiene que encontrarlo
+    /// tomado.
+    struct TerminalQueMiraElCerrojo {
+        banco: PathBuf,
+        tomados: std::cell::RefCell<Vec<bool>>,
+    }
+
+    impl TerminalQueMiraElCerrojo {
+        fn nueva(banco: &Path) -> Self {
+            Self {
+                banco: banco.to_path_buf(),
+                tomados: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn mirar(&self) {
+            let tomado = CerrojoDelBanco::tomar(&self.banco).is_ok();
+            self.tomados.borrow_mut().push(tomado);
+        }
+
+        /// Cuántas veces miró, y cuántas consiguió el cerrojo.
+        fn cuentas(&self) -> (usize, usize) {
+            let tomados = self.tomados.borrow();
+            (tomados.len(), tomados.iter().filter(|t| **t).count())
+        }
+    }
+
+    impl crate::terminal::Terminal for TerminalQueMiraElCerrojo {
+        fn decir(&self, _texto: &str) {
+            self.mirar();
+        }
+
+        fn avisar(&self, _texto: &str) {
+            self.mirar();
+        }
+    }
+
+    /// `pasar` y `ejecutar` tienen el cerrojo del banco mientras dura la fase 1: lo que dicen
+    /// antes de fallar (el modelo es una carpeta y su huella no se puede calcular) lo encuentra
+    /// tomado. Si lo soltaran al tomarlo, otra tanda podría empezar con esta en marcha.
+    #[test]
+    fn pasar_y_ejecutar_tienen_el_cerrojo_mientras_dura_la_fase() {
+        let carpeta_temporal = tempfile::tempdir().unwrap();
+        let banco = carpeta_temporal.path().join("banco");
+        std::fs::create_dir_all(&banco).unwrap();
+        oficio_en_php(&banco);
+        std::fs::write(
+            banco.join(NOMBRE_BANCO_TOML),
+            "[comprobacion_local]\naislamiento = \"ninguno\"\n\
+             [comprobacion_local.herramientas]\nphp = \"php --version\"\n",
+        )
+        .unwrap();
+        let modelo = carpeta_temporal.path().join("modelo.gguf");
+        std::fs::create_dir_all(&modelo).unwrap();
+        let config: Config =
+            toml::from_str(&format!("[motor]\nmodelo = '{}'\n", modelo.display())).unwrap();
+        let reloj = &mut crate::reloj::RelojDeMentira::default();
+
+        let terminal = TerminalQueMiraElCerrojo::nueva(&banco);
+        assert!(super::pasar(&config, &banco, "0.0.0", reloj, &terminal).is_err());
+        let (miradas, tomados) = terminal.cuentas();
+        assert!(miradas > 0);
+        assert_eq!(tomados, 0, "pasar: {miradas} miradas");
+
+        let terminal = TerminalQueMiraElCerrojo::nueva(&banco);
+        assert!(ejecutar(&config, &banco, "0.0.0", reloj, &terminal).is_err());
+        let (miradas, tomados) = terminal.cuentas();
+        assert!(miradas > 0);
+        assert_eq!(tomados, 0, "ejecutar: {miradas} miradas");
+
+        assert!(CerrojoDelBanco::tomar(&banco).is_ok());
+    }
+
+    /// `comprobar_guardada` tiene el cerrojo del banco mientras comprueba: lo que dice lo
+    /// encuentra tomado.
+    #[test]
+    fn comprobar_guardada_tiene_el_cerrojo_mientras_comprueba() {
+        let carpeta_temporal = tempfile::tempdir().unwrap();
+        let encargos = vec![criterio(carpeta_temporal.path())];
+        let pasados = pasar(
+            carpeta_temporal.path(),
+            &encargos,
+            vec![vec![Respuesta::Texto("El protocolo dice esto.".into())]],
+        );
+        let carpeta = carpeta_tanda(carpeta_temporal.path());
+        let cerrojo = CerrojoDelBanco::tomar(carpeta_temporal.path()).unwrap();
+        cerrar_tanda(
+            &cerrojo,
+            &pasados,
+            datos(),
+            LugarElegido::Ninguno,
+            &carpeta,
+            &TerminalDeMentira::default(),
+        )
+        .unwrap();
+        drop(cerrojo);
+
+        let terminal = TerminalQueMiraElCerrojo::nueva(carpeta_temporal.path());
+        comprobar_guardada(&carpeta, "Programator", &terminal).unwrap();
+
+        let (miradas, tomados) = terminal.cuentas();
+        assert!(miradas > 0);
+        assert_eq!(tomados, 0, "{miradas} miradas");
+    }
+
+    /// Las rutas de todo lo que hay bajo `raiz`, ordenadas.
+    fn contenido_del_arbol(raiz: &Path) -> Vec<PathBuf> {
+        let mut rutas = Vec::new();
+        let mut pendientes = vec![raiz.to_path_buf()];
+        while let Some(carpeta) = pendientes.pop() {
+            for entrada in std::fs::read_dir(&carpeta).unwrap() {
+                let ruta = entrada.unwrap().path();
+                if ruta.is_dir() {
+                    pendientes.push(ruta.clone());
+                }
+                rutas.push(ruta);
+            }
+        }
+        rutas.sort();
+        rutas
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Las órdenes de `[preparacion]` en la copia: primero las previas, sin aislar, para bajar
 //! dependencias; luego la de formatear y las aisladas, con el mismo aislamiento que las
-//! comprobaciones del banco (integridad baja y un Job en Windows, un espacio de nombres sin red en
-//! Linux).
+//! comprobaciones del banco (un AppContainer sin red, con integridad baja y en un Job, en Windows;
+//! un espacio de nombres sin red en Linux).
 //!
 //! Qué se ejecuta y en qué orden se decide aquí; cómo se crea el proceso lo decide el lanzador
 //! (`banco::comprobacion::lanzador`), así que se prueba con uno de mentira. Una orden que falla se
@@ -50,8 +50,8 @@ pub struct ResultadoDeOrden {
     pub desenlace: Desenlace,
     /// Lo que escribió, salida y errores juntos.
     pub salida: String,
-    /// Lo que se vio de la red mientras corría (en Windows, con integridad baja). Las previas no
-    /// se vigilan: bajan dependencias.
+    /// Lo que se vio de la red mientras corría (en Windows; dentro del AppContainer no hay red y
+    /// normalmente no se ve nada). Las previas no se vigilan: bajan dependencias.
     pub vigilancia: Vigilancia,
 }
 
@@ -289,6 +289,7 @@ mod pruebas {
     fn rust() -> OrdenesDeLaExtension {
         OrdenesDeLaExtension {
             previas: vec![orden(&["cargo", "fetch"])],
+            previas_sin_ejecutar_codigo: true,
             formatear: orden(&["cargo", "fmt"]),
             aisladas: vec![
                 orden(&["cargo", "build", "--offline"]),
@@ -404,6 +405,7 @@ mod pruebas {
                 Vigilancia {
                     intentos_de_red: vec![ultima.join(" ")],
                     fallo: None,
+                    ..Default::default()
                 }
             }
         }

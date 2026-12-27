@@ -12,33 +12,45 @@ orden = "dotnet restore --nologo -v q"
 [compilar]
 orden = "dotnet build --no-restore --nologo -v q -c Release -o salida"
 
+# Todas comparan con lo que observan las mismas pruebas sobre la entrega de referencia, con
+# ficheros y tamaños que salen de una semilla nueva en cada pasada: lo observado no se puede
+# adivinar. Cada caso de error va detrás de una lectura normal, así que ninguna la pasa una entrega
+# que no resuelve nada.
+
 [[comprobaciones]]
 nombre = "lotea_siete_lineas_de_tres_en_tres"
-orden = "dotnet salida/banco_e06.dll lotea_siete_lineas_de_tres_en_tres"
+orden = "dotnet salida/banco_e06.dll lotea_siete_lineas_de_tres_en_tres {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "los_lotes_entregados_no_se_vacian"
-orden = "dotnet salida/banco_e06.dll los_lotes_entregados_no_se_vacian"
+orden = "dotnet salida/banco_e06.dll los_lotes_entregados_no_se_vacian {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "tamano_cero_lanza_argument_out_of_range"
-orden = "dotnet salida/banco_e06.dll tamano_cero_lanza_argument_out_of_range"
+orden = "dotnet salida/banco_e06.dll tamano_cero_lanza_argument_out_of_range {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "tamano_negativo_lanza_argument_out_of_range"
-orden = "dotnet salida/banco_e06.dll tamano_negativo_lanza_argument_out_of_range"
+orden = "dotnet salida/banco_e06.dll tamano_negativo_lanza_argument_out_of_range {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "respeta_la_cancelacion"
-orden = "dotnet salida/banco_e06.dll respeta_la_cancelacion"
+orden = "dotnet salida/banco_e06.dll respeta_la_cancelacion {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "un_fichero_vacio_no_emite_lotes"
-orden = "dotnet salida/banco_e06.dll un_fichero_vacio_no_emite_lotes"
+orden = "dotnet salida/banco_e06.dll un_fichero_vacio_no_emite_lotes {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "un_lote_mayor_que_el_fichero_lo_devuelve_entero"
-orden = "dotnet salida/banco_e06.dll un_lote_mayor_que_el_fichero_lo_devuelve_entero"
+orden = "dotnet salida/banco_e06.dll un_lote_mayor_que_el_fichero_lo_devuelve_entero {semilla}"
+con_la_referencia = true
 
 [[texto]]
 nombre = "no carga el fichero entero"

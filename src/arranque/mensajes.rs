@@ -75,6 +75,11 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
              trabajo del proyecto."
                 .to_string()
         }
+        Error::NombreNoValido { .. } => {
+            "Usa nombres de fichero que no acaben en punto ni en espacio, sin «:» ni «<>\"|?*» y \
+             que no sean dispositivos de Windows como NUL o CON."
+                .to_string()
+        }
         Error::PodaInvalida(_) => {
             "Revisa el formato del buzón o documento que se intentaba podar.".to_string()
         }
@@ -126,6 +131,12 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
         Error::PuestaAlDiaDelMotor(_) => {
             "Cierra los demás Programator y llama-server que usen la carpeta «herramientas» y \
              vuelve a intentarlo; «[actualizaciones] motor = \"nunca\"» la desactiva."
+                .to_string()
+        }
+        Error::MotorAMedias(_) => {
+            "Cierra los demás Programator y llama-server que usen la carpeta «herramientas» y \
+             vuelve a arrancar Programator, que lo termina o lo deshace. No borres nada de esa \
+             carpeta."
                 .to_string()
         }
     };

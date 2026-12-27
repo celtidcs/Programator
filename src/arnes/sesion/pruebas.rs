@@ -99,7 +99,7 @@ fn tras_fotografiar_un_canal_vacio_el_primer_encargo_se_atiende() {
     escribir_buzon(
         &carpeta,
         "claude-1.md",
-        "# Bandeja de Claude 1\n\nLATIDO: 2026-11-22 19:07:53\n\nPara Programator: revisa.\n",
+        "# Bandeja de Claude 1\n\nLATIDO: 2026-11-22 19:05:00\n\nPara Programator: revisa.\n",
     );
     let mut asegurar_motor = motor_con_guion(vec![
         pedir("publicar", serde_json::json!({"texto": "Revisado."})),
@@ -1197,6 +1197,47 @@ fn al_cerrar_encargo_se_genera_propuesta_de_poda_sin_dejar_reserva() {
     assert!(buzon.contains(".gestor/candidatos/poda/claude.md"));
 }
 
+/// Si la propuesta de poda no se puede dejar, la respuesta sale igual, sin ella, y se dice en la
+/// terminal (antes el fallo se callaba). Aquí la carpeta de la poda es un fichero.
+#[test]
+fn una_poda_que_no_se_puede_dejar_se_dice_en_la_terminal() {
+    let (_dir, carpeta) = carpeta_de_prueba();
+    sembrar_registro_no_vacio(&carpeta);
+    escribir_buzon(
+        &carpeta,
+        "claude.md",
+        "# Claude\n\n**LATIDO:** 10:00\n\n---\n\n## Para Programator\n\nImplementa el validador.\n",
+    );
+    std::fs::create_dir_all(carpeta.join(".gestor/candidatos")).unwrap();
+    std::fs::write(carpeta.join(".gestor/candidatos/poda"), "no es una carpeta").unwrap();
+    let mut motor = motor_con_guion(vec![
+        pedir("publicar", serde_json::json!({"texto": "Hecho."})),
+        Respuesta::Texto("Fin.".to_string()),
+    ]);
+    let terminal = crate::terminal::TerminalDeMentira::default();
+
+    let desenlace = ejecutar_pasada(
+        &carpeta,
+        "Programator",
+        &Ajustes::con_limites(&Limites::default(), &Verificacion::default(), &terminal),
+        &mut motor,
+    )
+    .unwrap();
+
+    assert!(matches!(desenlace, DesenlacePasada::Atendidos(_)));
+    let avisos = terminal.avisos();
+    assert!(
+        avisos
+            .iter()
+            .any(|aviso| aviso
+                .contains("No se pudo dejar la propuesta de poda del buzón «claude.md»")),
+        "{avisos:?}"
+    );
+    let buzon = std::fs::read_to_string(carpeta.join(".gestor/canal/programator.md")).unwrap();
+    assert!(buzon.contains("Hecho."), "{buzon}");
+    assert!(!buzon.contains("Propuesta de poda"), "{buzon}");
+}
+
 /// Con un buzón `Claude.MD`, la respuesta cita la ruta que se escribió, no `Claude.MD.md`.
 #[test]
 fn la_propuesta_de_poda_cita_las_rutas_que_se_escribieron() {
@@ -1636,7 +1677,7 @@ fn un_encargo_en_una_linea_para_programator_se_atiende_y_una_mencion_no() {
         &carpeta,
         "claude.md",
         "# Claude\n\nLATIDO: 2026-11-13 16:00:00\n\n\
-         Hablé con el Director. Se lo diré a Programator más tarde.\n\n\
+         Hablé con el cliente. Se lo diré a Programator más tarde.\n\n\
          LATIDO: 2026-11-13 16:05:00\n\n\
          Para Programator: revisa las puertas.\n\n\
          Para Gemini 1: verifica después.\n",

@@ -1,6 +1,7 @@
 //! Qué parte de las capas se queda en la memoria del equipo: los expertos de `--n-cpu-moe` y las
 //! FFN de `--n-cpu-ffn`, que llama.cpp deja en la CPU en las capas 0 a N-1
-//! (`llm_add_n_cpu_ffn_overrides`, `common/common.h:1308` de b12977, igual que en b10993).
+//! (`llm_add_n_cpu_ffn_overrides`, `common/common.h:1316` de b13368, igual que en b10993 y
+//! b12977).
 //! Aritmética pura sobre los tensores ya leídos.
 //!
 //! Los patrones de `tensores_en_cpu` no se restan: son expresiones regulares de C++ y Programator

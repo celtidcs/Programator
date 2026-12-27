@@ -407,9 +407,15 @@ pub fn leer_detalle(texto: &str) -> Resultado<DetalleDeRepositorio> {
         ultima_modificacion: leido.ultima_modificacion,
         descargas: leido.descargas,
         licencia,
+        // Un nombre que no es una ruta relativa válida (`..`, absoluta, un tramo que Windows lee
+        // de otra forma) no se ofrece: con él se compone la ruta de la descarga en la carpeta de
+        // los modelos.
         ficheros: leido
             .ficheros
             .into_iter()
+            .filter(|fichero| {
+                crate::plataforma::nombres::comprobar_ruta_relativa(&fichero.nombre).is_ok()
+            })
             .map(|fichero| FicheroDelRepositorio {
                 nombre: fichero.nombre,
                 tamano: fichero
@@ -508,6 +514,27 @@ mod pruebas {
     const CON_LICENCIA: &str = include_str!("pruebas/detalle-con-licencia.json");
     const SIN_LICENCIA: &str = include_str!("pruebas/detalle-sin-licencia.json");
     const PARTIDO: &str = include_str!("pruebas/detalle-partido.json");
+
+    /// Un `rfilename` que no es una ruta relativa válida no se ofrece: con él se compone la ruta
+    /// de la descarga.
+    #[test]
+    fn un_rfilename_que_no_vale_como_ruta_no_se_ofrece() {
+        let texto = r#"{"id": "a/b", "siblings": [
+            {"rfilename": "bueno-Q4_K_M.gguf", "size": 1},
+            {"rfilename": "Q4_K_M/parte-00001-of-00002.gguf", "size": 1},
+            {"rfilename": "../../fuera-Q4_K_M.gguf", "size": 1},
+            {"rfilename": "/etc/fuera-Q4_K_M.gguf", "size": 1},
+            {"rfilename": "C:\\fuera-Q4_K_M.gguf", "size": 1},
+            {"rfilename": "NUL.gguf", "size": 1},
+            {"rfilename": "a.gguf:flujo", "size": 1}
+        ]}"#;
+        let detalle = leer_detalle(texto).unwrap();
+        let nombres: Vec<&str> = detalle.ficheros.iter().map(|f| f.nombre.as_str()).collect();
+        assert_eq!(
+            nombres,
+            ["bueno-Q4_K_M.gguf", "Q4_K_M/parte-00001-of-00002.gguf"]
+        );
+    }
 
     #[test]
     fn el_detalle_da_la_licencia_y_cada_fichero_con_tamano_y_huella() {

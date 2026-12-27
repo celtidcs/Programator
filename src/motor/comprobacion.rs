@@ -9,7 +9,8 @@
 pub mod sondas;
 
 use crate::config::{ModoDeCarga, MotorConfig};
-use crate::motor::encaje::EnCpu;
+use crate::motor::encaje::{self, CapasPedidas, EnCpu};
+use crate::motor::hardware::Gpu;
 use crate::motor::mensajes;
 use crate::motor::ventana::ventana_de_cada_conversacion;
 use crate::registro_tecnico::eventos::TipoDeRechazo;
@@ -27,17 +28,17 @@ pub const LINEAS_NECESARIAS: [(&str, &str); 3] = [
 ];
 
 /// Lo que escribe llama-server cuando una opción no existe o su valor no vale
-/// (`common/arg.cpp`, https://github.com/ggml-org/llama.cpp/blob/b12977/common/arg.cpp#L851 y
+/// (`common/arg.cpp`, https://github.com/ggml-org/llama.cpp/blob/b13368/common/arg.cpp#L851 y
 /// #L897).
 const SENALES_DE_OPCION_RECHAZADA: [&str; 2] =
     ["error: invalid argument", "error while handling argument"];
 
 /// Lo que escribe llama-server cuando no conoce la arquitectura del modelo
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-model.cpp#L436).
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-model.cpp#L441).
 const SENAL_DE_ARQUITECTURA_DESCONOCIDA: &str = "unknown model architecture";
 
 /// Lo que escribe llama-server cuando no conoce el pre-tokenizador del modelo
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-vocab.cpp#L2787).
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-vocab.cpp#L2824).
 const SENAL_DE_PRE_TOKENIZADOR_DESCONOCIDO: &str = "unknown pre-tokenizer type";
 
 /// Los puntos de la comprobación, en el orden en que se miran.
@@ -156,7 +157,7 @@ pub fn causa_de_la_linea(linea: &str) -> Option<CausaDelFallo> {
 /// La opción que hace que llama-server lea todas las demás, con sus valores, y termine con 0 sin
 /// cargar el modelo; si una no existe o su valor no vale, termina con error antes de llegar ahí
 /// (`common_params_parse`,
-/// https://github.com/ggml-org/llama.cpp/blob/b12977/common/arg.cpp#L1288-L1294).
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/common/arg.cpp#L1288-L1294).
 pub const OPCION_DE_AYUDA: &str = "--help";
 
 /// El modo de carga con que se prueba `--load-mode` si la configuración no fija ninguno: `mmap` es
@@ -170,6 +171,24 @@ const PATRON_DE_PRUEBA: &str = "comprobacion-de-opciones";
 
 /// Las capas con que se prueban `--n-cpu-moe` y `--n-cpu-ffn` si la configuración no fija más.
 const CAPAS_EN_CPU_DE_PRUEBA: u32 = 1;
+
+/// Las capas con que se prueba la línea: las que ajusta `llama-server`, que es la forma con más
+/// opciones (`--n-gpu-layers auto`, `--fit on` y `--fit-target`). La otra, un número con
+/// `--fit off`, solo cambia el valor de dos de ellas. El margen da igual: con `--help` no se carga
+/// nada.
+pub const CAPAS_DE_LA_PRUEBA_DE_OPCIONES: CapasPedidas =
+    CapasPedidas::AjustaElMotor { margen_mib: 0 };
+
+/// Por qué no se puede ni empezar a comprobar el motor con `modelo` y la configuración `config`,
+/// en el equipo de la tarjeta `gpu`: si con ella no se cargaría el modelo con ninguna cifra de
+/// capas ([`encaje::resolver`]), lo que falla es la configuración, no el motor. `None` si se puede.
+pub fn por_que_no_se_puede_empezar(
+    config: &MotorConfig,
+    modelo: &std::path::Path,
+    gpu: Option<&Gpu>,
+) -> Option<String> {
+    encaje::resolver(config, modelo, gpu, None).err()
+}
 
 /// La configuración con que se prueba que el motor acepta las opciones del reparto: la del ciclo,
 /// con cada opción del reparto puesta aunque la configuración no la use, para que una compilación
@@ -588,6 +607,46 @@ mod pruebas {
                 ffn: 1
             }
         );
+    }
+
+    /// La línea de la prueba lleva las opciones del ajuste de llama-server, para que una
+    /// compilación que las quite o las cambie no pase la comprobación.
+    #[test]
+    fn la_prueba_de_opciones_lleva_las_del_ajuste_del_motor() {
+        let (probada, en_cpu) = con_todo_el_reparto(&motor_de(""));
+        let linea = crate::motor::proceso::linea_de_arranque(
+            &probada,
+            std::path::Path::new("llama-server"),
+            std::path::Path::new("m.gguf"),
+            CAPAS_DE_LA_PRUEBA_DE_OPCIONES,
+            en_cpu,
+        )
+        .join(" ");
+        assert!(
+            linea.contains("--n-gpu-layers auto --fit on --fit-target"),
+            "{linea}"
+        );
+    }
+
+    /// Con una configuración que no cargaría el modelo con ninguna cifra de capas, la comprobación
+    /// no empieza, con el mismo motivo que da la carga; con una que sí, empieza.
+    #[test]
+    fn no_se_empieza_con_una_configuracion_que_no_carga_el_modelo() {
+        let (_dir, kimi) =
+            crate::motor::gguf::tensores::pruebas_apoyo::gguf_de_juguete_de("kimi-linear");
+        let gpu = Gpu {
+            nombre: "inventada".into(),
+            vram_total: 1 << 30,
+            vram_libre: 1 << 30,
+        };
+        let con_reparto = motor_de("expertos_en_cpu = 1\n");
+        let motivo = por_que_no_se_puede_empezar(&con_reparto, &kimi, Some(&gpu)).unwrap();
+        assert_eq!(motivo, mensajes::necesita_capas_fijas("kimi-linear"));
+        assert_eq!(
+            por_que_no_se_puede_empezar(&motor_de(""), &kimi, Some(&gpu)),
+            None
+        );
+        assert_eq!(por_que_no_se_puede_empezar(&con_reparto, &kimi, None), None);
     }
 
     /// Lo que fija la configuración se prueba con su valor.

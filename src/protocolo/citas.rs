@@ -2,7 +2,7 @@
 //! entre acentos graves de código en línea.
 //!
 //! Por qué existe: los informes de los agentes citan a menudo encargos ajenos, como «…la primera
-//! línea «Para Programator: módulo de operaciones aritméticas…»». Si una cita contara como encargo,
+//! línea «Para Programator: ordena la lista…»». Si una cita contara como encargo,
 //! un solo informe que repasa encargos antiguos haría que Programator los atendiera todos de nuevo.
 //! Quien cita un encargo cuenta lo que otro pidió: no se lo pide a nadie.
 //!

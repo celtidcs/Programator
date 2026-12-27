@@ -20,6 +20,9 @@ pub(super) fn motivo_para_el_modelo(solicitada: &str, fallo: &Error) -> String {
         Error::FueraDeAmbito(_) => {
             format!("«{solicitada}» queda fuera del ámbito permitido")
         }
+        Error::NombreNoValido { motivo, .. } => {
+            format!("«{solicitada}» no vale como ruta: {motivo}; elige otro nombre")
+        }
         Error::Lectura { causa, .. } => {
             format!("no se pudo acceder a «{solicitada}»: {causa}")
         }

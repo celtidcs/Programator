@@ -11,7 +11,7 @@ use crate::informe::{
     linea_de_encaje, modelo_sin_pesar, ResumenModelo, ENCAJE_SIN_FICHERO, ENCAJE_SIN_MODELO,
 };
 use crate::motor::compatibilidad::instalado;
-use crate::motor::encaje::MedidaDelBanco;
+use crate::motor::encaje::{CapasPedidas, MedidaDelBanco};
 use crate::motor::hardware::{Gpu, Ram};
 use crate::motor::mensajes::{
     aviso_con_la_ram, como_aviso_del_arranque, el_ciclo_no_atendera, encaje_que_el_ciclo_no_carga,
@@ -116,7 +116,7 @@ pub fn reunir_datos_de_arranque(config: &Config, terminal: &dyn Terminal) -> Dat
                 medida.as_ref(),
                 terminal,
             );
-            (modelo, encaje, Some(capas))
+            (modelo, encaje, capas.and_then(CapasPedidas::numero))
         }
     };
 
@@ -140,18 +140,27 @@ struct MemoriaDelEquipo<'a> {
     tope_ram: Option<u64>,
 }
 
-/// La línea «Encaje:» de un modelo cuyo fichero está, y las capas que se pedirían. Si el ciclo no
-/// lo atendería, con la misma decisión que toma antes de cargarlo, lo avisa ya por `terminal`, y
-/// la línea no promete ninguna carga.
+/// La línea «Encaje:» de un modelo cuyo fichero está, y las capas que se pedirían (`None` si no
+/// se cargaría con ninguna). Si el ciclo no lo atendería, con la misma decisión que toma antes de
+/// cargarlo, lo avisa ya por `terminal`, y la línea no promete ninguna carga.
 fn encaje_del_modelo(
     config: &MotorConfig,
     ruta_modelo: &Path,
     memoria: MemoriaDelEquipo,
     medida: Option<&MedidaDelBanco>,
     terminal: &dyn Terminal,
-) -> (String, u32) {
-    let resolucion = encaje::resolver(config, ruta_modelo, memoria.gpu, medida);
-    let en_ram = encaje::ram_calculada(config, ruta_modelo, resolucion.capas, resolucion.en_cpu);
+) -> (String, Option<CapasPedidas>) {
+    let resolucion = match encaje::resolver(config, ruta_modelo, memoria.gpu, medida) {
+        Ok(resolucion) => resolucion,
+        Err(motivo) => {
+            terminal.avisar(&el_ciclo_no_atendera(&motivo));
+            return (encaje_que_el_ciclo_no_carga(&motivo), None);
+        }
+    };
+    let en_ram = resolucion
+        .capas
+        .numero()
+        .and_then(|capas| encaje::ram_calculada(config, ruta_modelo, capas, resolucion.en_cpu));
     let no_se_atiende =
         encaje::por_que_no_se_atiende(config, ruta_modelo, memoria.gpu, memoria.tope_ram);
     let encaje = match no_se_atiende {
@@ -167,7 +176,7 @@ fn encaje_del_modelo(
             memoria.ram,
         ),
     };
-    (encaje, resolucion.capas)
+    (encaje, Some(resolucion.capas))
 }
 
 /// El aviso del encaje con lo que va a la RAM, si va algo.
@@ -184,7 +193,7 @@ fn con_lo_de_la_ram(aviso: String, en_ram: Option<u64>) -> String {
 /// después de las capas (en las pruebas manuales: «… ram_maxima_mib.; se pedirán 25 capas»).
 fn encaje_con_la_ram(
     aviso: String,
-    capas: u32,
+    capas: CapasPedidas,
     en_ram: Option<u64>,
     tope_ram: Option<u64>,
     ram: Option<Ram>,
@@ -353,6 +362,7 @@ mod pruebas {
         };
         let (encaje, capas) = encaje_del_modelo(&config.motor, &gguf, con_tope, None, &terminal);
         assert!(terminal.avisos().is_empty(), "{:?}", terminal.avisos());
+        let capas = capas.unwrap().numero().unwrap();
         assert!(
             encaje.ends_with(&format!("se pedirán {capas} capas")),
             "{encaje}"
@@ -368,6 +378,37 @@ mod pruebas {
         assert!(terminal.avisos().is_empty(), "{:?}", terminal.avisos());
     }
 
+    /// Con `capas_gpu = "auto"`, una arquitectura cuya memoria no se calcula y algo fijado en la
+    /// CPU, no se carga con ninguna cifra: el arranque lo avisa una vez, la línea no promete capas
+    /// y no hay capas que contar.
+    #[test]
+    fn sin_cifra_de_capas_el_arranque_lo_avisa_y_no_promete_capas() {
+        use crate::motor::gguf::pruebas_apoyo::gguf_de_juguete_de;
+        let (_d, gguf) = gguf_de_juguete_de("kimi-linear");
+        let (_c, mut config) = config_del_juguete(&gguf);
+        config.motor.reparto.expertos_en_cpu = crate::config::CapasEnCpu::Fijas(1);
+        let tarjeta = Gpu {
+            nombre: "inventada".to_string(),
+            vram_total: 1 << 30,
+            vram_libre: 1 << 30,
+        };
+        let memoria = MemoriaDelEquipo {
+            gpu: Some(&tarjeta),
+            ram: None,
+            tope_ram: None,
+        };
+        let terminal = crate::terminal::TerminalDeMentira::default();
+
+        let (encaje, capas) = encaje_del_modelo(&config.motor, &gguf, memoria, None, &terminal);
+
+        let avisos = terminal.avisos();
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(avisos[0].contains("escribe en capas_gpu"), "{avisos:?}");
+        assert!(encaje.contains("no cargará"), "{encaje}");
+        assert!(!encaje.contains("se pedirán"), "{encaje}");
+        assert_eq!(capas, None);
+    }
+
     /// Visto en las pruebas manuales: «… pon un tope con ram_maxima_mib.; se pedirán 25 capas».
     /// El aviso de la RAM es una frase entera y va detrás de las capas, no en medio con «;».
     #[test]
@@ -376,7 +417,13 @@ mod pruebas {
             total: 32 * GIB,
             disponible: 4 * GIB,
         });
-        let linea = encaje_con_la_ram("caben 24 de 40 capas".into(), 25, Some(9 * GIB), None, ram);
+        let linea = encaje_con_la_ram(
+            "caben 24 de 40 capas".into(),
+            CapasPedidas::Fijas(25),
+            Some(9 * GIB),
+            None,
+            ram,
+        );
         assert!(!linea.contains(".;"), "{linea}");
         assert!(!linea.contains("; Este"), "{linea}");
         assert!(
@@ -396,13 +443,19 @@ mod pruebas {
             total: 32 * GIB,
             disponible: 20 * GIB,
         });
-        let no_cabe = encaje_con_la_ram("caben 18 de 40".into(), 18, Some(9 * GIB), Some(0), ram);
+        let no_cabe = encaje_con_la_ram(
+            "caben 18 de 40".into(),
+            CapasPedidas::Fijas(18),
+            Some(9 * GIB),
+            Some(0),
+            ram,
+        );
         assert!(no_cabe.contains("no se carga"), "{no_cabe}");
         assert!(!no_cabe.contains("se pedirán"), "{no_cabe}");
 
         let cabe = encaje_con_la_ram(
             "caben 18 de 40".into(),
-            18,
+            CapasPedidas::Fijas(18),
             Some(9 * GIB),
             Some(10 * GIB),
             ram,

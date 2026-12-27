@@ -47,15 +47,32 @@ pub const EJEMPLO_DE_RUTA: &str = "C:/ruta/a/tu/proyecto";
 #[cfg(not(windows))]
 pub const EJEMPLO_DE_RUTA: &str = "/ruta/a/tu/proyecto";
 
+pub mod alias_de_la_tienda;
+pub mod nombres;
+
 /// El prefijo con que `canonicalize` marca en Windows las rutas extendidas.
 const PREFIJO_EXTENDIDO: &str = r"\\?\";
+
+/// El prefijo extendido de una ruta de red: `\\?\UNC\servidor\recurso\…`. Sin el prefijo, la misma
+/// ruta es `\\servidor\recurso\…`: «To specify such a path using UNC, use the "\\?\UNC\" prefix.
+/// For example, "\\?\UNC\server\share"», y «These prefixes are not used as part of the path
+/// itself» (<https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation>).
+const PREFIJO_EXTENDIDO_DE_RED: &str = r"\\?\UNC\";
+
+/// Con lo que empieza una ruta de red sin el prefijo extendido.
+const PREFIJO_DE_RED: &str = r"\\";
 
 /// Una ruta sin el prefijo extendido `\\?\` que añade `canonicalize` en Windows.
 ///
 /// Sigue siendo absoluta y válida sin él, y muchos programas no lo digieren: `cmd` no acepta un
 /// directorio de trabajo así, y hay compiladores que no encuentran un fichero escrito de esa forma.
+/// Una ruta de red (`\\?\UNC\srv\rec\p`) queda `\\srv\rec\p`: quitando solo `\\?\` quedaría
+/// `UNC\srv\rec\p`, que es relativa.
 pub fn sin_prefijo_extendido(ruta: &std::path::Path) -> std::path::PathBuf {
     let texto = ruta.to_string_lossy();
+    if let Some(resto) = texto.strip_prefix(PREFIJO_EXTENDIDO_DE_RED) {
+        return std::path::PathBuf::from(format!("{PREFIJO_DE_RED}{resto}"));
+    }
     match texto.strip_prefix(PREFIJO_EXTENDIDO) {
         Some(resto) => std::path::PathBuf::from(resto),
         None => ruta.to_path_buf(),
@@ -161,6 +178,23 @@ pub mod ordenes_de_prueba {
         }
     }
 
+    /// Una orden que vuelca el fichero que se le pase y termina con 1, para que la puerta devuelva
+    /// lo que leyó: dice qué fichero recibió de verdad el comprobador.
+    pub fn volcar_fichero_y_rechazar() -> Vec<String> {
+        #[cfg(windows)]
+        {
+            ["cmd", "/C", "type", "{fichero}", "&", "exit", "1"]
+                .map(String::from)
+                .to_vec()
+        }
+        #[cfg(not(windows))]
+        {
+            ["sh", "-c", "cat \"$0\"; exit 1", "{fichero}"]
+                .map(String::from)
+                .to_vec()
+        }
+    }
+
     /// Mata sin contemplaciones el proceso con ese identificador.
     ///
     /// Se usa como red de seguridad: si una prueba entra en pánico a mitad, su proceso auxiliar
@@ -216,23 +250,140 @@ pub mod ordenes_de_prueba {
         }
     }
 
+    /// Espera, como mucho `plazo`, a que el proceso `identificador` deje de existir. Devuelve si
+    /// dejó de existir. Un proceso al que se acaba de matar puede tardar un momento en
+    /// desaparecer: en Linux, hasta que quien lo hereda lo recoge.
+    pub fn esperar_a_que_muera(identificador: u32, plazo: std::time::Duration) -> bool {
+        let limite = std::time::Instant::now() + plazo;
+        loop {
+            if !proceso_vive(identificador) {
+                return true;
+            }
+            if std::time::Instant::now() >= limite {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Una orden que lanza un proceso hijo que tarda mucho (el nieto de quien la lance), escribe
+    /// su identificador en `fichero` y espera a que termine. El fichero aparece entero de una
+    /// vez: se escribe al lado y se renombra.
+    ///
+    /// Sirve para ver si al cortar una orden queda vivo lo que ella lanzó.
+    pub fn lanzar_un_nieto_que_tarda(fichero: &std::path::Path) -> Vec<String> {
+        let ruta = fichero.display().to_string();
+        #[cfg(windows)]
+        {
+            vec![
+                "powershell".into(),
+                "-NoProfile".into(),
+                "-Command".into(),
+                format!(
+                    "$p = Start-Process -FilePath ping -ArgumentList '-n','30','127.0.0.1' \
+                     -NoNewWindow -PassThru; Set-Content -Path '{ruta}.tmp' -Value $p.Id; \
+                     Move-Item -Path '{ruta}.tmp' -Destination '{ruta}'; Wait-Process -Id $p.Id"
+                ),
+            ]
+        }
+        #[cfg(not(windows))]
+        {
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "sleep 30 & echo $! > \"$0.tmp\" && mv \"$0.tmp\" \"$0\"; wait".into(),
+                ruta,
+            ]
+        }
+    }
+
+    /// Un guion, en `carpeta`, que hace lo mismo que [`lanzar_un_nieto_que_tarda`]: para lanzarlo
+    /// como si fuera el binario del motor.
+    pub fn guion_que_lanza_un_nieto(
+        carpeta: &std::path::Path,
+        fichero: &std::path::Path,
+    ) -> std::path::PathBuf {
+        let orden = lanzar_un_nieto_que_tarda(fichero);
+        #[cfg(windows)]
+        let (ruta, guion) = (
+            carpeta.join("motor.cmd"),
+            format!(
+                "@{} {} {} \"{}\"\r\n",
+                orden[0], orden[1], orden[2], orden[3]
+            ),
+        );
+        #[cfg(not(windows))]
+        let (ruta, guion) = (
+            carpeta.join("motor.sh"),
+            format!(
+                "#!/bin/sh\nexec {} {} '{}' '{}'\n",
+                orden[0], orden[1], orden[2], orden[3]
+            ),
+        );
+        escribir_guion_ejecutable(&ruta, &guion);
+        ruta
+    }
+
+    /// El identificador que dejó en `fichero` [`lanzar_un_nieto_que_tarda`].
+    pub fn nieto_anotado(fichero: &std::path::Path) -> u32 {
+        std::fs::read_to_string(fichero)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
     /// Una orden que tarda mucho más de lo que ninguna prueba va a esperar.
     ///
     /// Es la que comprueba que el plazo de la puerta se respeta y que un comprobador colgado no
     /// deja el ciclo parado para siempre. También sirve para lanzar un proceso de mentira que
     /// siga vivo el rato suficiente: el primer elemento es el programa y el resto sus argumentos.
+    ///
+    /// Es un solo proceso, sin hijos, para que las pruebas que solo matan a lo que lanzaron no
+    /// dejen nada vivo: un `cmd /C ping` dejaba el `ping` corriendo al matar el `cmd`.
     pub fn tardar_mucho() -> Vec<String> {
         #[cfg(windows)]
         {
             vec![
-                "cmd".into(),
-                "/C".into(),
-                "ping -n 30 127.0.0.1 > NUL".into(),
+                "powershell".into(),
+                "-NoProfile".into(),
+                "-Command".into(),
+                "Start-Sleep -Seconds 30".into(),
             ]
         }
         #[cfg(not(windows))]
         {
             vec!["sleep".into(), "30".into()]
+        }
+    }
+
+    /// Escribe en `ruta` un guion que una prueba va a lanzar como programa: en Windows, un `.cmd`
+    /// tal cual; fuera de Windows, con permiso de ejecución.
+    ///
+    /// **Por qué fuera de Windows no lo escribe este proceso.** Linux no deja ejecutar un fichero
+    /// que alguien tiene abierto para escribir (`ETXTBSY`, «Text file busy»). Si este proceso lo
+    /// escribiera, otra prueba que lanza un programa a la vez podría heredar el descriptor en el
+    /// instante entre su `fork` y su `exec`, y el lanzamiento del guion fallaría. Se vio en Linux
+    /// con la suite en paralelo: «no se pudo lanzar «…/motor.sh»: Text file busy (os error
+    /// 26)». Lo escribe un `sh` aparte, que lo cierra al terminar, y este proceso nunca lo abre.
+    pub fn escribir_guion_ejecutable(ruta: &std::path::Path, contenido: &str) {
+        #[cfg(windows)]
+        {
+            std::fs::write(ruta, contenido).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            use std::io::Write;
+            let mut escritor = std::process::Command::new("sh")
+                .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+                .arg(ruta)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut entrada = escritor.stdin.take().unwrap();
+            entrada.write_all(contenido.as_bytes()).unwrap();
+            drop(entrada);
+            assert!(escritor.wait().unwrap().success(), "{}", ruta.display());
         }
     }
 }
@@ -247,6 +398,22 @@ mod pruebas {
         // instrucciones sin verbo, y uno con espacios las partiría en dos.
         assert!(!NOMBRE_DEL_EJECUTABLE.is_empty());
         assert!(!NOMBRE_DEL_EJECUTABLE.contains(' '));
+    }
+
+    /// El guion queda con lo que se le dio y se puede lanzar como programa.
+    #[test]
+    fn el_guion_escrito_se_lanza_y_lleva_lo_que_se_le_dio() {
+        let carpeta = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (ruta, contenido) = (carpeta.path().join("guion.cmd"), "@echo hola\r\n");
+        #[cfg(not(windows))]
+        let (ruta, contenido) = (carpeta.path().join("guion.sh"), "#!/bin/sh\necho hola\n");
+
+        ordenes_de_prueba::escribir_guion_ejecutable(&ruta, contenido);
+
+        let salida = std::process::Command::new(&ruta).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&salida.stdout).trim(), "hola");
+        assert_eq!(std::fs::read_to_string(&ruta).unwrap(), contenido);
     }
 
     #[test]

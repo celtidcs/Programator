@@ -685,12 +685,12 @@ fn mensaje_argumentos_orientan_al_usuario() {
 
 #[test]
 fn mensajes_de_inicio_y_guia_formatean_correctamente() {
-    let ruta = std::path::Path::new("O:/proyecto");
+    let ruta = std::path::Path::new("D:/proyecto");
     let texto_carpeta = mensaje_carpeta_de_trabajo(ruta, "de la línea de órdenes (--ruta)");
     assert!(texto_carpeta.contains("Carpeta de trabajo:"));
     assert!(texto_carpeta.contains("de la línea de órdenes (--ruta)"));
 
-    let destino = std::path::Path::new("O:/proyecto/.gestor/PROGRAMATOR.md");
+    let destino = std::path::Path::new("D:/proyecto/.gestor/PROGRAMATOR.md");
     let texto_normas = mensaje_instrucciones_instaladas(destino);
     assert!(texto_normas.contains("Instaladas las instrucciones del proyecto en"));
 

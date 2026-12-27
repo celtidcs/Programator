@@ -3,6 +3,7 @@
 //!
 //! Los encargos, con su esquema, están en `evaluacion/banco/encargos/`.
 
+pub mod cerrojo;
 pub mod comparacion;
 pub mod comparar;
 pub mod comprobacion;

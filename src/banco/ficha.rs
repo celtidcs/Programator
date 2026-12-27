@@ -24,6 +24,12 @@ pub const NOMBRE_ENUNCIADO: &str = "enunciado.md";
 pub const NOMBRE_RUBRICA: &str = "rubrica.md";
 /// Los ficheros que se copian a la carpeta de trabajo antes de publicar el encargo.
 pub const CARPETA_PARTIDA: &str = "partida";
+/// La carpeta de un encargo con su entrega de referencia, que resuelve el encargo: la que da lo
+/// esperado de las comprobaciones `con_la_referencia`.
+pub const CARPETA_REFERENCIA: &str = "referencia";
+/// Lo que pone Programator en lugar de la semilla en la orden de una comprobación
+/// `con_la_referencia`.
+pub const MARCA_DE_LA_SEMILLA: &str = "{semilla}";
 
 /// Las tres familias de encargos del banco de modelos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -102,12 +108,49 @@ pub struct Orden {
     pub orden: String,
 }
 
-/// Una prueba oculta: pasa si su orden termina con código 0.
+/// Una prueba oculta: pasa si su orden termina con código 0 y, con `esperada`, si además lo que
+/// observaron sus pruebas es exactamente lo esperado; con `testigo`, si escribe la línea del
+/// testigo que le da Programator.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Comprobacion {
     pub nombre: String,
     pub orden: String,
+    /// Lo que tienen que observar las pruebas: las líneas que su salida empieza por
+    /// `OBSERVADO ` (`comprobacion::PREFIJO_DE_LO_OBSERVADO`), sin ese prefijo, en orden y una por
+    /// línea. Lo compara Programator en su proceso, después de que la orden termine, y está en la
+    /// ficha, que no se copia a la carpeta de pruebas. Puede ser el texto de esas líneas o su
+    /// huella, `sha256:` y la de [`crate::banco::comprobacion::huella_de_las_lineas`], como en las
+    /// fichas de fábrica: con la huella, lo esperado no está escrito en ningún sitio, y una entrega
+    /// que encuentre una copia de la ficha no saca de ella qué escribir.
+    #[serde(default)]
+    pub esperada: Option<String>,
+    /// Si las pruebas de esta comprobación escriben, al pasar de verdad, la línea
+    /// `PROGRAMATOR_SUPERADA <testigo>` con el testigo de la variable `PROGRAMATOR_TESTIGO`. Sin
+    /// ella, una entrega que termine el proceso con código 0 antes de las pruebas las pasaría.
+    /// Las pruebas corren en el proceso de la entrega, que puede leer el testigo: solo para a la
+    /// que no lo busca. Con `esperada` no hace falta, y no se puede pedir a la vez.
+    #[serde(default)]
+    pub testigo: bool,
+    /// Si la pasaría también una entrega que no resuelve nada: un rechazo (una que siempre
+    /// rechaza lo pasa) o conservar algo que la entrega no toca. Cuenta en proporción a las
+    /// comprobaciones de resolver que pasan, como los requisitos de texto (`puntuacion`): así una
+    /// entrega que no resuelve nada saca 0.
+    #[serde(default)]
+    pub pasa_sin_resolver: bool,
+    /// Si lo esperado lo da la entrega de referencia del encargo, no la ficha. La orden lleva
+    /// [`MARCA_DE_LA_SEMILLA`], y Programator pone en su lugar un número al azar distinto en cada
+    /// comprobación y pasada, con el que las pruebas eligen sus entradas. Antes de que corra nada
+    /// de la entrega, ejecuta la referencia con esa semilla, y lo que observan sus pruebas es lo
+    /// esperado; después ejecuta la entrega con la misma orden y lo compara él. Así lo esperado no
+    /// está escrito en ningún sitio ni se puede adivinar: la entrega solo lo da si resuelve.
+    #[serde(default)]
+    pub con_la_referencia: bool,
+    /// El tiempo máximo de la orden, medido por Programator desde fuera, en segundos: si tarda
+    /// más, la comprobación falla aunque observe lo esperado. Una prueba que mide el tiempo
+    /// dentro del proceso de la entrega no sirve: la entrega puede escribir ella lo observado.
+    #[serde(default)]
+    pub segundos_maximos: Option<u64>,
 }
 
 /// Un requisito que se comprueba buscando un patrón en la entrega.
@@ -219,7 +262,96 @@ pub fn forma_de_puntuar(familia: Familia, clase: Option<ClaseDeUso>) -> Option<F
     }
 }
 
+/// Los ficheros que las herramientas de una orden de `[preparar]` leen por su cuenta de la carpeta
+/// donde corren, sin que la orden los nombre. El nombre se compara sin distinguir mayúsculas.
+/// Origen, la documentación de cada herramienta:
+/// - npm: `package.json` y `package-lock.json`, «By default, npm install will install all modules
+///   listed as dependencies in package.json» (<https://docs.npmjs.com/cli/v11/commands/npm-install>),
+///   y `.npmrc`, la configuración de cada proyecto
+///   (<https://docs.npmjs.com/cli/v11/configuring-npm/npmrc>);
+/// - MSBuild: «Microsoft.Common.props searches your directory structure for the
+///   Directory.Build.props file», y lo mismo con `Directory.Build.targets`
+///   (<https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory>);
+/// - NuGet: carga los `NuGet.Config` de cada carpeta desde la raíz hasta la actual
+///   (<https://learn.microsoft.com/en-us/nuget/consume-packages/configuring-nuget-behavior>);
+/// - Cargo: `Cargo.toml` y, «Placing a file named build.rs in the root of a package will cause
+///   Cargo to compile that script and execute it just before building the package»
+///   (<https://doc.rust-lang.org/cargo/reference/build-scripts.html>);
+/// - pip: `pyproject.toml` y, sin él, `setup.py`
+///   (<https://pip.pypa.io/en/stable/reference/build-system/>), y `requirements.txt`, el que
+///   nombra «Como adaptar el banco de modelos».
+const FICHEROS_QUE_LEEN_LAS_HERRAMIENTAS: [&str; 11] = [
+    "package.json",
+    "package-lock.json",
+    ".npmrc",
+    "Directory.Build.props",
+    "Directory.Build.targets",
+    "NuGet.Config",
+    "Cargo.toml",
+    "build.rs",
+    "pyproject.toml",
+    "setup.py",
+    "requirements.txt",
+];
+
+/// Las extensiones de los proyectos de MSBuild, que `dotnet restore` y `dotnet build` buscan en la
+/// carpeta donde corren cuando la orden no nombra ninguno (`*.csproj` y los de F# y Visual Basic).
+const EXTENSIONES_QUE_LEEN_LAS_HERRAMIENTAS: [&str; 3] = [".csproj", ".fsproj", ".vbproj"];
+
+/// Si las herramientas de `[preparar]` del banco, o las de las órdenes previas de `preparar:`,
+/// leen `fichero` por su cuenta.
+pub(crate) fn lo_leen_las_herramientas(fichero: &str) -> bool {
+    let fichero = fichero.to_lowercase();
+    FICHEROS_QUE_LEEN_LAS_HERRAMIENTAS
+        .iter()
+        .any(|nombre| nombre.to_lowercase() == fichero)
+        || EXTENSIONES_QUE_LEEN_LAS_HERRAMIENTAS
+            .iter()
+            .any(|extension| fichero.ends_with(extension))
+}
+
 impl FichaEncargo {
+    /// Si alguna comprobación necesita la entrega de referencia
+    /// ([`Comprobacion::con_la_referencia`]).
+    pub fn necesita_la_referencia(&self) -> bool {
+        self.comprobaciones
+            .iter()
+            .any(|comprobacion| comprobacion.con_la_referencia)
+    }
+
+    /// Los nombres de las comprobaciones que pasaría también una entrega que no resuelve nada
+    /// ([`Comprobacion::pasa_sin_resolver`]).
+    pub fn pasan_sin_resolver(&self) -> Vec<&str> {
+        self.comprobaciones
+            .iter()
+            .filter(|comprobacion| comprobacion.pasa_sin_resolver)
+            .map(|comprobacion| comprobacion.nombre.as_str())
+            .collect()
+    }
+
+    /// Si la orden de `[preparar]`, que va sin aislar y con red, puede leer o ejecutar el fichero
+    /// que entrega el modelo, y con él el código del modelo correría fuera del aislamiento. Lo
+    /// puede si nombra ese fichero (el nombre de `colocar_en`), o si es uno de los que las
+    /// herramientas leen por su cuenta ([`FICHEROS_QUE_LEEN_LAS_HERRAMIENTAS`]) y cae en la
+    /// carpeta donde corre la orden: en la raíz de la entrega, o en una carpeta que la orden
+    /// nombra, como la de `cd web && npm ci`.
+    pub fn preparar_puede_leer_la_entrega(&self) -> bool {
+        let (Some(preparar), Some(colocar_en)) = (&self.preparar, &self.colocar_en) else {
+            return false;
+        };
+        let (carpeta, fichero) = match colocar_en.rsplit_once(['/', '\\']) {
+            Some((carpeta, fichero)) => (carpeta, fichero),
+            None => ("", colocar_en.as_str()),
+        };
+        if fichero.is_empty() {
+            return false;
+        }
+        let orden = &preparar.orden;
+        orden.contains(fichero)
+            || (lo_leen_las_herramientas(fichero)
+                && (carpeta.is_empty() || orden.contains(carpeta)))
+    }
+
     /// Cómo se puntúa, o `None` si familia y clase no casan (se rechaza al validar).
     pub fn forma_de_puntuar(&self) -> Option<FormaDePuntuar> {
         forma_de_puntuar(self.familia, self.clase)
@@ -245,6 +377,8 @@ pub struct FicherosPresentes {
     pub rubrica: bool,
     /// Rutas relativas a `partida/`, con `/` como separador.
     pub partida: BTreeSet<String>,
+    /// Si está la entrega de referencia, `referencia/<entrega>`.
+    pub referencia: bool,
 }
 
 /// Por qué una ficha no vale. Cada mensaje dice en qué encargo y qué falta.
@@ -264,6 +398,12 @@ pub enum ProblemaDeFicha {
     ClaseQueNoCasa(String),
     #[error("{0}: no tiene comprobaciones")]
     SinComprobaciones(String),
+    #[error(
+        "{0}: todas sus comprobaciones llevan «pasa_sin_resolver»: una entrega que no resuelve \
+         nada sacaría la nota entera; deja sin marcar al menos una que solo pase quien resuelve el \
+         encargo"
+    )]
+    TodasPasanSinResolver(String),
     #[error("{id}: falta la clave «{clave}»")]
     FaltaClave { id: String, clave: &'static str },
     #[error("{0}: es una auditoría y no tiene defectos sembrados")]
@@ -278,6 +418,42 @@ pub enum ProblemaDeFicha {
     SinRubrica(String),
     #[error("{id}: el requisito de texto «{nombre}» necesita uno, y solo uno, de maximo y minimo")]
     TextoSinLimite { id: String, nombre: String },
+    #[error(
+        "{id}: la comprobación «{nombre}» tiene «esperada» sin ninguna línea: cualquier salida \
+         pasaría"
+    )]
+    EsperadaVacia { id: String, nombre: String },
+    #[error(
+        "{id}: la comprobación «{nombre}» pide «testigo» y «esperada» a la vez: con «esperada» \
+         sobra el testigo"
+    )]
+    TestigoYEsperada { id: String, nombre: String },
+    #[error(
+        "{id}: la comprobación «{nombre}» tiene una «esperada» que empieza por «sha256:» pero no \
+         sigue con las 64 cifras hexadecimales, en minúsculas, de una huella"
+    )]
+    HuellaMalFormada { id: String, nombre: String },
+    #[error(
+        "{id}: la comprobación «{nombre}» va «con_la_referencia» y lleva también «esperada» o \
+         «testigo»: lo esperado lo da la referencia, quita las otras"
+    )]
+    ReferenciaYEsperada { id: String, nombre: String },
+    #[error(
+        "{id}: la comprobación «{nombre}» va «con_la_referencia» y su orden no lleva \
+         «{MARCA_DE_LA_SEMILLA}»: sin entradas al azar, lo esperado sería siempre lo mismo"
+    )]
+    ReferenciaSinSemilla { id: String, nombre: String },
+    #[error(
+        "{id}: la comprobación «{nombre}» va «con_la_referencia» y falta la entrega de \
+         referencia, {CARPETA_REFERENCIA}/ con el nombre de «entrega»"
+    )]
+    SinReferencia { id: String, nombre: String },
+    #[error(
+        "{id}: la comprobación «{nombre}» tiene «segundos_maximos» sin «esperada» ni \
+         «con_la_referencia», o a 0: el tiempo solo se mide en las que comparan lo observado, y \
+         tiene que ser al menos 1"
+    )]
+    TiempoSinComparar { id: String, nombre: String },
 }
 
 impl From<ProblemaDeFicha> for Error {
@@ -307,7 +483,7 @@ pub fn validar_ficha(
         }
     }
     match forma {
-        FormaDePuntuar::Comprobaciones => validar_comprobaciones(ficha),
+        FormaDePuntuar::Comprobaciones => validar_comprobaciones(ficha, presentes),
         FormaDePuntuar::Auditoria => validar_auditoria(ficha, presentes),
         FormaDePuntuar::FicheroLimpio => validar_fichero_limpio(ficha, presentes),
         FormaDePuntuar::Rubrica if presentes.rubrica => Ok(()),
@@ -326,12 +502,75 @@ fn exigir(ficha: &FichaEncargo, valor: bool, clave: &'static str) -> Result<(), 
     }
 }
 
-fn validar_comprobaciones(ficha: &FichaEncargo) -> Result<(), ProblemaDeFicha> {
+fn validar_comprobaciones(
+    ficha: &FichaEncargo,
+    presentes: &FicherosPresentes,
+) -> Result<(), ProblemaDeFicha> {
     exigir(ficha, ficha.entrega.is_some(), "entrega")?;
     exigir(ficha, ficha.colocar_en.is_some(), "colocar_en")?;
     exigir(ficha, !ficha.herramientas.is_empty(), "herramientas")?;
     if ficha.comprobaciones.is_empty() {
         return Err(ProblemaDeFicha::SinComprobaciones(ficha.id.clone()));
+    }
+    if ficha.comprobaciones.iter().all(|c| c.pasa_sin_resolver) {
+        return Err(ProblemaDeFicha::TodasPasanSinResolver(ficha.id.clone()));
+    }
+    for comprobacion in &ficha.comprobaciones {
+        validar_lo_que_compara(ficha, comprobacion, presentes)?;
+        let Some(esperada) = &comprobacion.esperada else {
+            continue;
+        };
+        let nombre = comprobacion.nombre.clone();
+        if crate::banco::comprobacion::lineas_esperadas(esperada).is_empty() {
+            return Err(ProblemaDeFicha::EsperadaVacia {
+                id: ficha.id.clone(),
+                nombre,
+            });
+        }
+        if crate::banco::comprobacion::huella_esperada(esperada)
+            .is_some_and(|huella| !crate::banco::comprobacion::es_una_huella(huella))
+        {
+            return Err(ProblemaDeFicha::HuellaMalFormada {
+                id: ficha.id.clone(),
+                nombre,
+            });
+        }
+        if comprobacion.testigo {
+            return Err(ProblemaDeFicha::TestigoYEsperada {
+                id: ficha.id.clone(),
+                nombre,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Una comprobación `con_la_referencia` no lleva otra forma de lo esperado, tiene semilla y
+/// referencia; `segundos_maximos` solo va en las que comparan lo observado, y no a 0.
+fn validar_lo_que_compara(
+    ficha: &FichaEncargo,
+    comprobacion: &Comprobacion,
+    presentes: &FicherosPresentes,
+) -> Result<(), ProblemaDeFicha> {
+    let id = ficha.id.clone();
+    let nombre = comprobacion.nombre.clone();
+    let compara = comprobacion.con_la_referencia || comprobacion.esperada.is_some();
+    if comprobacion.segundos_maximos.is_some_and(|s| s == 0)
+        || (comprobacion.segundos_maximos.is_some() && !compara)
+    {
+        return Err(ProblemaDeFicha::TiempoSinComparar { id, nombre });
+    }
+    if !comprobacion.con_la_referencia {
+        return Ok(());
+    }
+    if comprobacion.esperada.is_some() || comprobacion.testigo {
+        return Err(ProblemaDeFicha::ReferenciaYEsperada { id, nombre });
+    }
+    if !comprobacion.orden.contains(MARCA_DE_LA_SEMILLA) {
+        return Err(ProblemaDeFicha::ReferenciaSinSemilla { id, nombre });
+    }
+    if !presentes.referencia {
+        return Err(ProblemaDeFicha::SinReferencia { id, nombre });
     }
     Ok(())
 }
@@ -418,14 +657,17 @@ fn cargar_encargo(carpeta: &Path, ruta_ficha: &Path) -> Resultado<Encargo> {
             carpeta: nombre_de(carpeta),
             causa: causa.to_string(),
         })?;
-    validar_ficha(&ficha, &ficheros_presentes(carpeta)?)?;
+    validar_ficha(
+        &ficha,
+        &ficheros_presentes(carpeta, ficha.entrega.as_deref())?,
+    )?;
     Ok(Encargo {
         ficha,
         carpeta: carpeta.to_path_buf(),
     })
 }
 
-fn ficheros_presentes(carpeta: &Path) -> Resultado<FicherosPresentes> {
+fn ficheros_presentes(carpeta: &Path, entrega: Option<&str>) -> Resultado<FicherosPresentes> {
     let partida = carpeta.join(CARPETA_PARTIDA);
     let mut ficheros = BTreeSet::new();
     if partida.is_dir() {
@@ -435,6 +677,8 @@ fn ficheros_presentes(carpeta: &Path) -> Resultado<FicherosPresentes> {
         enunciado: carpeta.join(NOMBRE_ENUNCIADO).is_file(),
         rubrica: carpeta.join(NOMBRE_RUBRICA).is_file(),
         partida: ficheros,
+        referencia: entrega
+            .is_some_and(|entrega| carpeta.join(CARPETA_REFERENCIA).join(entrega).is_file()),
     })
 }
 
@@ -522,11 +766,56 @@ auditado = "texto.rs"
         toml::from_str(texto).unwrap()
     }
 
+    /// La ficha de oficio con este `[preparar]` y este `colocar_en`.
+    fn con_preparar(orden: &str, colocar_en: &str) -> FichaEncargo {
+        let mut ficha = ficha(OFICIO);
+        ficha.preparar = Some(Orden {
+            orden: orden.into(),
+        });
+        ficha.colocar_en = Some(colocar_en.into());
+        ficha
+    }
+
+    /// `[preparar]` puede leer la entrega si la nombra, o si es un fichero que su herramienta lee
+    /// por su cuenta en la carpeta donde corre; si no, no.
+    #[test]
+    fn preparar_puede_leer_la_entrega_si_la_nombra_o_si_la_lee_su_herramienta() {
+        for (orden, colocar_en) in [
+            ("pip install -r requirements.txt", "requirements.txt"),
+            ("node -e 1 web/x.js", "web/x.js"),
+            ("cd web && npm ci", "web/package.json"),
+            ("npm install", "package.json"),
+            ("cd src && dotnet restore", "src/Directory.Build.props"),
+            ("dotnet restore", "nuget.config"),
+            ("dotnet build", "Banco.csproj"),
+            ("cargo fetch", "build.rs"),
+        ] {
+            assert!(
+                con_preparar(orden, colocar_en).preparar_puede_leer_la_entrega(),
+                "«{orden}», «{colocar_en}»"
+            );
+        }
+        for (orden, colocar_en) in [
+            ("npm install --silent", "config.ts"),
+            ("dotnet restore --nologo", "LectorLotes.cs"),
+            ("npm install", "web/package.json"),
+        ] {
+            assert!(
+                !con_preparar(orden, colocar_en).preparar_puede_leer_la_entrega(),
+                "«{orden}», «{colocar_en}»"
+            );
+        }
+        let mut sin_preparar = ficha(OFICIO);
+        sin_preparar.colocar_en = Some("package.json".into());
+        assert!(!sin_preparar.preparar_puede_leer_la_entrega());
+    }
+
     fn presentes(partida: &[&str]) -> FicherosPresentes {
         FicherosPresentes {
             enunciado: true,
             rubrica: true,
             partida: partida.iter().map(|s| s.to_string()).collect(),
+            referencia: true,
         }
     }
 
@@ -617,6 +906,141 @@ auditado = "texto.rs"
 
         assert_eq!(error, ProblemaDeFicha::SinComprobaciones("E03".into()));
         assert_eq!(error.to_string(), "E03: no tiene comprobaciones");
+    }
+
+    /// Con todas las comprobaciones marcadas `pasa_sin_resolver`, una entrega que no resuelve nada
+    /// sacaría la nota entera: la ficha se rechaza; con una sin marcar, vale.
+    #[test]
+    fn una_ficha_con_todo_lo_que_pasa_sin_resolver_se_rechaza() {
+        let mut f = ficha(OFICIO);
+        let mut otra = f.comprobaciones[0].clone();
+        otra.nombre = "otra".into();
+        f.comprobaciones.push(otra);
+        for comprobacion in &mut f.comprobaciones {
+            comprobacion.pasa_sin_resolver = true;
+        }
+
+        let error = validar_ficha(&f, &presentes(&[])).unwrap_err();
+
+        assert_eq!(error, ProblemaDeFicha::TodasPasanSinResolver("E03".into()));
+        assert!(
+            error.to_string().contains("sacaría la nota entera"),
+            "{error}"
+        );
+        f.comprobaciones[1].pasa_sin_resolver = false;
+        assert_eq!(validar_ficha(&f, &presentes(&[])), Ok(()));
+    }
+
+    /// `con_la_referencia` va sola, con la semilla en la orden y con la entrega de referencia;
+    /// `segundos_maximos` solo en las que comparan, y no a 0.
+    #[test]
+    fn con_la_referencia_y_el_tiempo_se_validan() {
+        let mut f = ficha(OFICIO);
+        let problema = |f: &FichaEncargo, referencia: bool| {
+            let mut hay = presentes(&[]);
+            hay.referencia = referencia;
+            validar_ficha(f, &hay).err()
+        };
+        let (id, nombre) = ("E03".to_string(), "caso".to_string());
+        f.comprobaciones[0].con_la_referencia = true;
+        f.comprobaciones[0].orden = "cargo test caso".into();
+        assert_eq!(
+            problema(&f, true),
+            Some(ProblemaDeFicha::ReferenciaSinSemilla {
+                id: id.clone(),
+                nombre: nombre.clone()
+            })
+        );
+        f.comprobaciones[0].orden = format!("SEMILLA={MARCA_DE_LA_SEMILLA} cargo test caso");
+        assert_eq!(problema(&f, true), None);
+        assert_eq!(
+            problema(&f, false),
+            Some(ProblemaDeFicha::SinReferencia {
+                id: id.clone(),
+                nombre: nombre.clone()
+            })
+        );
+        for (esperada, testigo) in [(Some("caso: 1".to_string()), false), (None, true)] {
+            f.comprobaciones[0].esperada = esperada;
+            f.comprobaciones[0].testigo = testigo;
+            assert_eq!(
+                problema(&f, true),
+                Some(ProblemaDeFicha::ReferenciaYEsperada {
+                    id: id.clone(),
+                    nombre: nombre.clone()
+                })
+            );
+        }
+        f.comprobaciones[0].esperada = None;
+        f.comprobaciones[0].testigo = false;
+        f.comprobaciones[0].segundos_maximos = Some(5);
+        assert_eq!(problema(&f, true), None);
+        f.comprobaciones[0].segundos_maximos = Some(0);
+        let sin_comparar = Some(ProblemaDeFicha::TiempoSinComparar {
+            id: id.clone(),
+            nombre: nombre.clone(),
+        });
+        assert_eq!(problema(&f, true), sin_comparar);
+        f.comprobaciones[0].segundos_maximos = Some(5);
+        f.comprobaciones[0].con_la_referencia = false;
+        assert_eq!(problema(&f, true), sin_comparar);
+        assert!(!f.necesita_la_referencia());
+        f.comprobaciones[0].con_la_referencia = true;
+        assert!(f.necesita_la_referencia());
+    }
+
+    /// Una `esperada` sin líneas dejaría pasar cualquier salida, y con ella el testigo sobra.
+    #[test]
+    fn una_esperada_vacia_o_con_testigo_se_rechaza() {
+        let mut f = ficha(OFICIO);
+        f.comprobaciones[0].esperada = Some(" \n\n".into());
+        assert_eq!(
+            validar_ficha(&f, &presentes(&[])),
+            Err(ProblemaDeFicha::EsperadaVacia {
+                id: "E03".into(),
+                nombre: "caso".into()
+            })
+        );
+        f.comprobaciones[0].esperada = Some("caso: [1, 2]".into());
+        assert_eq!(validar_ficha(&f, &presentes(&[])), Ok(()));
+        f.comprobaciones[0].esperada = Some(format!("sha256:{}", "a".repeat(64)));
+        assert_eq!(validar_ficha(&f, &presentes(&[])), Ok(()));
+        for mala in ["sha256:abc", &format!("sha256:{}", "A".repeat(64))] {
+            f.comprobaciones[0].esperada = Some(mala.to_string());
+            assert_eq!(
+                validar_ficha(&f, &presentes(&[])),
+                Err(ProblemaDeFicha::HuellaMalFormada {
+                    id: "E03".into(),
+                    nombre: "caso".into()
+                }),
+                "{mala}"
+            );
+        }
+        f.comprobaciones[0].esperada = Some("caso: [1, 2]".into());
+        f.comprobaciones[0].testigo = true;
+        let error = validar_ficha(&f, &presentes(&[])).unwrap_err();
+        assert_eq!(
+            error,
+            ProblemaDeFicha::TestigoYEsperada {
+                id: "E03".into(),
+                nombre: "caso".into()
+            }
+        );
+        assert!(error.to_string().contains("sobra el testigo"), "{error}");
+    }
+
+    /// `pasa_sin_resolver` se lee de la ficha, falta como `false`, y sale en
+    /// `pasan_sin_resolver`.
+    #[test]
+    fn las_que_pasan_sin_resolver_se_leen_de_la_ficha() {
+        assert!(ficha(OFICIO).pasan_sin_resolver().is_empty());
+        let texto = format!(
+            "{OFICIO}[[comprobaciones]]\nnombre = \"rechaza\"\norden = \"x\"\n\
+             pasa_sin_resolver = true\n"
+        );
+        let con_rechazo = ficha(&texto);
+        assert_eq!(con_rechazo.pasan_sin_resolver(), ["rechaza"]);
+        assert!(!con_rechazo.comprobaciones[0].pasa_sin_resolver);
     }
 
     #[test]
@@ -810,6 +1234,28 @@ auditado = "texto.rs"
         assert_eq!(encargos.len(), 2);
         assert_eq!(encargos[0].ficha.id, "E03");
         assert_eq!(encargos[1].carpeta, u01);
+    }
+
+    /// Una ficha con `con_la_referencia` solo se carga si está su entrega de referencia, en
+    /// `referencia/` y con el nombre de `entrega`.
+    #[test]
+    fn con_la_referencia_hace_falta_la_entrega_de_referencia() {
+        let carpeta_temporal = tempfile::tempdir().unwrap();
+        let e03 = carpeta_temporal.path().join("E03");
+        let ficha = OFICIO.replace(
+            "orden = \"cargo test caso\"",
+            "orden = \"cargo test caso {semilla}\"\ncon_la_referencia = true",
+        );
+        escribir(&e03.join(NOMBRE_FICHA), &ficha);
+        escribir(&e03.join(NOMBRE_ENUNCIADO), "Escribe.");
+        escribir(&e03.join(CARPETA_REFERENCIA).join("otro.rs"), "x");
+
+        let error = cargar_encargos(carpeta_temporal.path()).unwrap_err();
+        assert!(error.to_string().contains("referencia"), "{error}");
+
+        escribir(&e03.join(CARPETA_REFERENCIA).join("rangos.rs"), "x");
+        let encargos = cargar_encargos(carpeta_temporal.path()).unwrap();
+        assert!(encargos[0].ficha.necesita_la_referencia());
     }
 
     #[test]

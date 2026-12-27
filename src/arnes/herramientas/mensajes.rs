@@ -15,6 +15,12 @@ pub(super) const SOLICITUD_NO_RECONOCIDA: &str = "solicitud no reconocida";
 /// Lo que se contesta cuando `publicar` queda anotado para el cierre del ciclo.
 pub(super) const PUBLICACION_ANOTADA: &str = "anotado; el arnés lo publicará al cerrar el ciclo";
 
+/// Un fichero que se pidió leer no es texto en UTF-8. Es el motivo del error de lectura que llega
+/// al modelo.
+pub(super) fn no_es_utf8() -> String {
+    "el fichero no es texto en UTF-8".to_string()
+}
+
 /// Lo que se contesta cuando la reserva queda anotada, con el nombre del fichero de hechos del
 /// canal donde queda.
 pub(super) fn reserva_anotada() -> String {

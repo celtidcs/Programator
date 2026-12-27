@@ -16,10 +16,10 @@ use super::{MotorConfig, BYTES_POR_TOKEN_POR_DEFECTO};
 /// redondear. llama-server reparte su contexto entre las conversaciones que atiende a la vez
 /// (`--parallel`), pero redondea a 256 hacia arriba el contexto y la parte de cada una
 /// (`llama_context`,
-/// https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-context.cpp#L395-L401; igual en
-/// b10993), como calcula `motor::ventana::ventana_de_cada_conversacion`. Esta cuenta nunca pasa de
-/// la ventana del motor y coincide con ella cuando la parte de cada conversación es múltiplo de
-/// 256, como con los valores por defecto: lo que el arnés da por cabido, cabe.
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-context.cpp#L441-L447; igual en
+/// b10993 y b12977), como calcula `motor::ventana::ventana_de_cada_conversacion`. Esta cuenta
+/// nunca pasa de la ventana del motor y coincide con ella cuando la parte de cada conversación es
+/// múltiplo de 256, como con los valores por defecto: lo que el arnés da por cabido, cabe.
 ///
 /// La usan la sesión del arnés, para decidir si lo que se envía cabe; este módulo, para la reserva
 /// de la respuesta; la guía del equipo y el registro de la sesión, que la cuentan. Un `paralelo`

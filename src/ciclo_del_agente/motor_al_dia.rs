@@ -5,6 +5,7 @@
 use crate::VERSION;
 use programator::arranque;
 use programator::config::Config;
+use programator::error::Error;
 use programator::motor::aviso_al_autor::del_equipo;
 use programator::motor::compilacion::VersionDeProgramator;
 use programator::motor::puesta_al_dia::adopcion::{
@@ -12,8 +13,8 @@ use programator::motor::puesta_al_dia::adopcion::{
 };
 use programator::motor::puesta_al_dia::mensajes;
 
-/// Adopta la compilación descargada si toca y lo cuenta. Un fallo no impide arrancar: el motor
-/// sigue como estaba y se dice por qué.
+/// Adopta la compilación descargada si toca y lo cuenta. Un fallo no impide arrancar: se dice por
+/// qué y cómo queda el motor.
 pub(super) fn adoptar_la_descargada(config: &Config) -> Option<Adopcion> {
     let programator = VersionDeProgramator::desde_texto(VERSION)?;
     let resultado = adoptar_si_toca(
@@ -31,7 +32,11 @@ pub(super) fn adoptar_la_descargada(config: &Config) -> Option<Adopcion> {
             adopcion
         }
         Err(fallo) => {
-            eprintln!("{}", arranque::bloque(&mensajes::adopcion_fallida(&fallo)));
+            let texto = match &fallo {
+                Error::MotorAMedias(causa) => mensajes::cambio_a_medias(causa),
+                _ => mensajes::adopcion_fallida(&fallo),
+            };
+            eprintln!("{}", arranque::bloque(&texto));
             None
         }
     }

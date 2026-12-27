@@ -67,7 +67,7 @@ pub(super) fn atender_con_el_revisor(
             DetalleEncargo::del_encargo(&encargo),
         )
         .guardar_con_aviso(pasada.ruta_latido, terminal);
-        let quien = pasada.canal.cabecera_de(&encargo);
+        let quien = super::respuesta::cabecera_o_aviso(pasada.canal, &encargo, terminal);
         let cuerpo = revisor.atender(
             &encargo.de,
             quien.as_ref().map(|cabecera| cabecera.identidad()),

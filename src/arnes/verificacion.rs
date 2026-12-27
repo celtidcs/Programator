@@ -14,14 +14,17 @@
 //! arnés incrusta comandos ni el modelo elige ninguno: el modelo solo pone el nombre del fichero,
 //! y ese ya está confinado.
 
+pub mod entorno;
+pub mod fugas;
 mod mensajes;
 pub mod python;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::orden_acotada::{ejecutar_con_tope_y_temporales_dentro, DesenlaceDeOrden};
+use crate::orden_acotada::{ejecutar_con_tope_solo_con_este_entorno, DesenlaceDeOrden};
 
 /// Marcador que se sustituye por la ruta de la propuesta en los argumentos del comprobador.
 pub(crate) const MARCADOR_FICHERO: &str = "{fichero}";
@@ -143,10 +146,23 @@ fn empieza_por_un_error(linea: &str) -> bool {
 /// Los comprobadores configurados: extensión (sin punto, en minúsculas) → orden a ejecutar.
 pub type Comprobadores = BTreeMap<String, Vec<String>>;
 
-/// Comprueba `fichero` con el comprobador que corresponda a su extensión.
+/// Cómo se lanza el comprobador: con qué orden, cuánto se le espera, dónde y con qué entorno.
+#[derive(Debug, Clone, Copy)]
+pub struct Lanzamiento<'a> {
+    pub comprobadores: &'a Comprobadores,
+    pub tiempo_maximo: Duration,
+    /// Donde se ejecuta la orden: conviene que sea temporal, porque comprobadores como
+    /// `rustc --emit=metadata` dejan artefactos y el canal no es sitio para ellos.
+    pub directorio_de_trabajo: &'a Path,
+    /// Las únicas variables de entorno que recibe (`verificacion::entorno`).
+    pub entorno: &'a [(OsString, OsString)],
+}
+
+/// Comprueba `fichero` con el comprobador que corresponda a su extensión, con el entorno que tiene
+/// Programator filtrado por las variables de fábrica (`config::VARIABLES_DEL_COMPROBADOR_POR_DEFECTO`),
+/// y recorta la salida de un rechazo a `maximo_salida` caracteres.
 ///
-/// `directorio_de_trabajo` es donde se ejecuta la orden: conviene que sea temporal, porque
-/// comprobadores como `rustc --emit=metadata` dejan artefactos y el canal no es sitio para ellos.
+/// El arnés usa [`verificar_sin_recortar`], que revisa la salida entera antes de recortarla.
 pub fn verificar(
     fichero: &Path,
     comprobadores: &Comprobadores,
@@ -154,6 +170,42 @@ pub fn verificar(
     directorio_de_trabajo: &Path,
     maximo_salida: usize,
 ) -> Veredicto {
+    let entorno = entorno::entorno_del_comprobador(
+        std::env::vars_os(),
+        &crate::config::variables_del_comprobador_por_defecto(),
+    );
+    let veredicto = verificar_sin_recortar(
+        fichero,
+        &Lanzamiento {
+            comprobadores,
+            tiempo_maximo,
+            directorio_de_trabajo,
+            entorno: &entorno,
+        },
+    );
+    recortar_el_rechazo(veredicto, maximo_salida)
+}
+
+/// La salida de un rechazo recortada a `maximo_salida` caracteres; los demás veredictos, tal cual.
+pub fn recortar_el_rechazo(veredicto: Veredicto, maximo_salida: usize) -> Veredicto {
+    match veredicto {
+        Veredicto::NoPasa { orden, salida } => Veredicto::NoPasa {
+            orden,
+            salida: recortar(&salida, maximo_salida),
+        },
+        otro => otro,
+    }
+}
+
+/// Comprueba `fichero` con el comprobador que corresponda a su extensión, como diga `lanzamiento`.
+/// Un rechazo trae la salida entera del comprobador: quien la pase al modelo la revisa y la recorta.
+pub fn verificar_sin_recortar(fichero: &Path, lanzamiento: &Lanzamiento) -> Veredicto {
+    let Lanzamiento {
+        comprobadores,
+        tiempo_maximo,
+        directorio_de_trabajo,
+        entorno,
+    } = *lanzamiento;
     let extension = fichero
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -187,11 +239,12 @@ pub fn verificar(
 
     // Sin shell: el programa y sus argumentos van por separado, así que nada de lo que venga en un
     // nombre de fichero puede convertirse en otra orden.
-    let (exito, estado, salida, errores) = match ejecutar_con_tope_y_temporales_dentro(
+    let (exito, estado, salida, errores) = match ejecutar_con_tope_solo_con_este_entorno(
         programa,
         &argumentos,
         directorio_de_trabajo,
         tiempo_maximo,
+        entorno,
     ) {
         DesenlaceDeOrden::Terminada {
             exito,
@@ -215,8 +268,8 @@ pub fn verificar(
                 motivo: mensajes::sin_esperar(programa, &e),
             }
         }
-        // La verificación lanza sin vigilancia (`SoloElHijo`), que nunca corta; si algún día la
-        // lleva, el motivo es suyo y ya va redactado.
+        // La verificación lanza con la contención de siempre (`TodoElArbol`), que no vigila ni
+        // corta por su cuenta; si algún día lo hace, el motivo es suyo y ya va redactado.
         DesenlaceDeOrden::Cortada(motivo) => return Veredicto::NoSePudo { motivo },
         DesenlaceDeOrden::SalidaIlegible(e) => {
             return Veredicto::NoSePudo {
@@ -231,7 +284,7 @@ pub fn verificar(
 
     Veredicto::NoPasa {
         orden: descripcion,
-        salida: recortar(&juntar_salidas(&errores, &salida, &estado), maximo_salida),
+        salida: juntar_salidas(&errores, &salida, &estado),
     }
 }
 

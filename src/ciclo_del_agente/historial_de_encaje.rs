@@ -26,7 +26,7 @@ pub(super) fn registrar_el_encaje(carpeta: &Path, config: &Config, encaje: &Enca
         version: VERSION,
     });
     let ruta = espacio::ruta_del_encaje_historico(carpeta, &config.agente.nombre);
-    if let Err(fallo) = encaje_historico::registrar(&ruta, &linea) {
+    if let Err(fallo) = encaje_historico::registrar(carpeta, &ruta, &linea) {
         eprintln!(
             "{}",
             encaje_historico::mensaje_fallo_registrar(&ruta, &fallo)

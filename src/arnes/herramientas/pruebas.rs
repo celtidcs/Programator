@@ -506,6 +506,20 @@ fn sin_prefijo_extendido_deja_la_ruta_absoluta_y_quita_solo_el_prefijo() {
     );
 }
 
+/// Una ruta de red sigue siendo absoluta sin el prefijo: `\\?\UNC\srv\rec\p` es `\\srv\rec\p`, y
+/// no `UNC\srv\rec\p`, que la carpeta de comprobación crearía relativa al directorio actual.
+#[test]
+fn sin_prefijo_extendido_deja_absoluta_una_ruta_de_red() {
+    assert_eq!(
+        crate::plataforma::sin_prefijo_extendido(std::path::Path::new(r"\\?\UNC\srv\rec\p")),
+        std::path::PathBuf::from(r"\\srv\rec\p")
+    );
+    assert_eq!(
+        crate::plataforma::sin_prefijo_extendido(std::path::Path::new(r"\\srv\rec\p")),
+        std::path::PathBuf::from(r"\\srv\rec\p")
+    );
+}
+
 #[test]
 fn el_tope_de_salida_del_toml_llega_hasta_lo_que_ve_el_modelo() {
     // Un tope distinto del de fábrica, puesto en la sección [verificacion]: lo que el modelo lee
@@ -535,6 +549,46 @@ fn el_tope_de_salida_del_toml_llega_hasta_lo_que_ve_el_modelo() {
     let salida = texto.split_once("»:\n").map_or("", |(_, s)| s);
     assert!(salida.starts_with("el compila\n[…recortado]"), "{texto}");
     assert!(!salida.contains("dijo que no"), "{texto}");
+}
+
+/// La salida se revisa entera antes de recortarla: una cita de un fichero de fuera que cae más
+/// allá del recorte también retiene la salida. Antes se revisaba ya recortada, y lo que quedaba
+/// antes del recorte (el principio del error, con lo que el fichero de fuera tuviera) llegaba al
+/// modelo.
+#[test]
+fn la_cita_de_fuera_tras_el_recorte_tambien_retiene_la_salida() {
+    let (_dir, repertorio) = repertorio_de_prueba();
+    let fuera = tempfile::tempdir().unwrap();
+    let secreto = fuera.path().join("clave.txt");
+    std::fs::write(&secreto, "SECRETO").unwrap();
+    let mut verificacion = crate::config::Verificacion {
+        tiempo_maximo_segundos: 10,
+        maximo_salida_al_modelo: 20,
+        ..crate::config::Verificacion::default()
+    };
+    verificacion.comprobadores.insert(
+        "rs".to_string(),
+        crate::plataforma::ordenes_de_prueba::eco_y_codigo(
+            &format!("RELLENO error: expected item en {}:1:1", secreto.display()),
+            1,
+        ),
+    );
+    let mut r = repertorio.con_ajustes_de_verificacion(&verificacion);
+
+    let decision = r.atender(&solicitar(
+        "escribir_propuesta",
+        serde_json::json!({"nombre": "roto.rs", "contenido": "esto no es Rust"}),
+    ));
+
+    let Decision::Concedida(texto) = decision else {
+        panic!("{decision:?}");
+    };
+    assert!(texto.contains("NO pasa la comprobación"), "{texto}");
+    // La orden también lo dice; lo que se mira es lo que sigue, la salida: ni el principio del
+    // error ni el motivo recortado.
+    let salida = texto.split_once("»:\n").map_or("", |(_, s)| s);
+    assert!(!salida.contains("RELLENO"), "{texto}");
+    assert!(salida.contains("cita un fichero de fuera"), "{texto}");
 }
 
 #[test]
@@ -720,7 +774,7 @@ fn con_todas_las_variantes_ocupadas_y_la_ultima_un_enlace_no_se_escribe_fuera() 
 
 #[test]
 fn dos_propuestas_con_el_mismo_nombre_dejan_las_dos_en_disco() {
-    // En el encargo 006 del 23/09/2026 entregó tres versiones del mismo fichero en diez minutos,
+    // Visto en uso real: el modelo entregó tres versiones del mismo fichero en diez minutos,
     // cada una borrando a la anterior. No eran equivalentes: una era correcta y las otras dos
     // fallaban. La que se revisó no fue la que quedó en disco.
     let (carpeta, mut r) = repertorio_de_prueba();
@@ -1274,4 +1328,342 @@ fn la_propuesta_identica_a_un_fichero_del_proyecto_lo_anota() {
         entregas[1].ya_en_el_proyecto.is_empty(),
         "otro contenido no cuenta"
     );
+}
+
+/// Los nombres que Win32 lee de otra forma y los dispositivos: ninguno se escribe, en ningún
+/// sistema, y la denegación dice por qué.
+#[test]
+fn escribir_propuesta_deniega_los_nombres_que_windows_leeria_de_otra_forma() {
+    let (carpeta, mut r) = repertorio_de_prueba();
+    for nombre in [
+        "sub./calc.rs",
+        "otro.rs:flujo.rs",
+        "NUL.rs",
+        "CON.rs",
+        "con.rs",
+        "a /b.rs",
+        "calc.rs ",
+        "calc.rs.",
+        "com¹.txt",
+        "LPT3",
+        "x?.rs",
+        "a*b.rs",
+        "a<b>.rs",
+        "a|b.rs",
+        "a\"b.rs",
+        "aux.tar.gz",
+        "linea\u{7}.rs",
+    ] {
+        let decision = r.atender(&solicitar(
+            "escribir_propuesta",
+            serde_json::json!({"nombre": nombre, "contenido": "x"}),
+        ));
+        let Decision::Denegada(motivo) = &decision else {
+            panic!("«{nombre}» no puede escribirse: {decision:?}");
+        };
+        assert!(
+            motivo.contains("no vale como ruta"),
+            "«{nombre}»: {motivo:?}"
+        );
+        assert_eq!(
+            motivo.categoria(),
+            CategoriaDeLaDenegacion::ArgumentoNoValido,
+            "«{nombre}»"
+        );
+    }
+    let candidatos = carpeta.path().join(".gestor/candidatos/programator");
+    let quedaron: Vec<String> = std::fs::read_dir(&candidatos)
+        .map(|entradas| {
+            entradas
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(quedaron.is_empty(), "{quedaron:?}");
+}
+
+/// Los nombres raros pero válidos se siguen escribiendo.
+#[test]
+fn escribir_propuesta_admite_los_nombres_raros_que_si_valen() {
+    let (carpeta, mut r) = repertorio_de_prueba();
+    for nombre in ["..raro.rs", ".oculto", "a.b.c.rs", "consola.rs", "com10.rs"] {
+        let decision = r.atender(&solicitar(
+            "escribir_propuesta",
+            serde_json::json!({"nombre": nombre, "contenido": "x"}),
+        ));
+        assert!(
+            matches!(decision, Decision::Concedida(_)),
+            "«{nombre}»: {decision:?}"
+        );
+        assert!(carpeta
+            .path()
+            .join(".gestor/candidatos/programator")
+            .join(nombre)
+            .is_file());
+    }
+}
+
+/// «sub./calc.rs» no crea la carpeta literal `sub.`
+/// (que por la ruta de Win32 se leería como `sub`) y «otro.rs:flujo.rs» no escribe un flujo pegado
+/// a una entrega anterior. Lo que queda en disco es lo que se concedió.
+#[test]
+fn un_tramo_con_punto_final_o_un_flujo_no_escriben_otro_fichero() {
+    let (carpeta, r) = repertorio_de_prueba();
+    let mut comprobadores = Comprobadores::new();
+    comprobadores.insert(
+        "rs".to_string(),
+        crate::plataforma::ordenes_de_prueba::volcar_fichero_y_rechazar(),
+    );
+    let mut r = r.con_verificacion(comprobadores, Duration::from_secs(10));
+    let escribir = |r: &mut Repertorio, nombre: &str, contenido: &str| {
+        r.atender(&solicitar(
+            "escribir_propuesta",
+            serde_json::json!({"nombre": nombre, "contenido": contenido}),
+        ))
+    };
+
+    assert!(matches!(
+        escribir(&mut r, "sub/calc.rs", "BUENA"),
+        Decision::Concedida(_)
+    ));
+    assert!(matches!(
+        escribir(&mut r, "sub./calc.rs", "MALA"),
+        Decision::Denegada(_)
+    ));
+    assert!(matches!(
+        escribir(&mut r, "otro.rs", "ENTREGA"),
+        Decision::Concedida(_)
+    ));
+    assert!(matches!(
+        escribir(&mut r, "otro.rs:flujo.rs", "FLUJO"),
+        Decision::Denegada(_)
+    ));
+
+    let candidatos = carpeta.path().join(".gestor/candidatos/programator");
+    let mut quedaron: Vec<String> = std::fs::read_dir(&candidatos)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    quedaron.sort();
+    assert_eq!(quedaron, ["otro.rs", "sub"]);
+    assert_eq!(
+        std::fs::read_to_string(candidatos.join("sub/calc.rs")).unwrap(),
+        "BUENA\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(candidatos.join("otro.rs")).unwrap(),
+        "ENTREGA\n"
+    );
+}
+
+/// El comprobador recibe el fichero que se escribió: lo que vuelca por la ruta que se le pasa es
+/// el contenido de la propuesta.
+#[test]
+fn el_comprobador_lee_el_mismo_fichero_que_se_escribio() {
+    let (_carpeta, r) = repertorio_de_prueba();
+    let mut comprobadores = Comprobadores::new();
+    comprobadores.insert(
+        "rs".to_string(),
+        crate::plataforma::ordenes_de_prueba::volcar_fichero_y_rechazar(),
+    );
+    let mut r = r.con_verificacion(comprobadores, Duration::from_secs(10));
+
+    let decision = r.atender(&solicitar(
+        "escribir_propuesta",
+        serde_json::json!({"nombre": "sub/calc.rs", "contenido": "CONTENIDO-ESCRITO-7f3a"}),
+    ));
+
+    let Decision::Concedida(texto) = decision else {
+        panic!("{decision:?}");
+    };
+    assert!(texto.contains("CONTENIDO-ESCRITO-7f3a"), "{texto}");
+}
+
+/// La salida de un rechazo que podría traer un fichero de fuera del proyecto no llega al modelo
+/// (antes llegaba entera): ni si cita un fichero de fuera que existe, ni si la propuesta de
+/// Rust usa `include_str!`. El comprobador de mentira vuelca la propuesta, como haría `rustc` con
+/// el fichero incluido.
+#[test]
+fn la_salida_del_comprobador_no_trae_ficheros_de_fuera() {
+    let fuera = tempfile::tempdir().unwrap();
+    let secreto = fuera.path().join("clave.txt");
+    std::fs::write(&secreto, "x").unwrap();
+    let (_carpeta, r) = repertorio_de_prueba();
+    let mut comprobadores = Comprobadores::new();
+    for extension in ["rs", "py"] {
+        comprobadores.insert(
+            extension.to_string(),
+            crate::plataforma::ordenes_de_prueba::volcar_fichero_y_rechazar(),
+        );
+    }
+    let mut r = r.con_verificacion(comprobadores, Duration::from_secs(10));
+
+    for (nombre, contenido) in [
+        (
+            "cita.py",
+            format!("{}:1:1: error: SECRETO-9c1", secreto.display()),
+        ),
+        (
+            "incluye.rs",
+            "compile_error!(include_str!(\"clave.txt\")); // SECRETO-9c1".to_string(),
+        ),
+    ] {
+        let decision = r.atender(&solicitar(
+            "escribir_propuesta",
+            serde_json::json!({"nombre": nombre, "contenido": contenido}),
+        ));
+
+        let Decision::Concedida(texto) = decision else {
+            panic!("{nombre}: {decision:?}");
+        };
+        assert!(!texto.contains("SECRETO-9c1"), "{nombre}: {texto}");
+        assert!(texto.contains("no se muestra"), "{nombre}: {texto}");
+    }
+}
+
+/// La lectura, el listado y la reserva pasan por el mismo confinamiento: tampoco admiten esos
+/// nombres, y la reserva no deja nada en `estado.md`.
+#[test]
+fn leer_listar_y_reservar_deniegan_los_nombres_que_no_valen() {
+    let (carpeta, mut r) = repertorio_de_prueba();
+    for (verbo, argumentos) in [
+        ("leer_fichero", serde_json::json!({"ruta": "src/NUL.rs"})),
+        (
+            "leer_fichero",
+            serde_json::json!({"ruta": "src/main.rs:flujo"}),
+        ),
+        ("listar", serde_json::json!({"ruta": "src."})),
+        (
+            "reservar",
+            serde_json::json!({"ruta": "src/con.rs", "motivo": "m"}),
+        ),
+    ] {
+        let decision = r.atender(&solicitar(verbo, argumentos.clone()));
+        assert!(
+            matches!(decision, Decision::Denegada(_)),
+            "{verbo} {argumentos}: {decision:?}"
+        );
+    }
+    assert!(!carpeta.path().join(".gestor/canal/estado.md").exists());
+}
+
+/// `reservar` con una ruta absoluta dentro del ámbito anota la relativa: `estado.md` es
+/// compartido y la ruta de esta máquina no pinta nada en él.
+#[test]
+fn reservar_con_una_ruta_absoluta_del_ambito_anota_la_relativa() {
+    let (carpeta, mut r) = repertorio_de_prueba();
+    let absoluta = carpeta
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("src")
+        .join("main.rs");
+
+    let decision = r.atender(&solicitar(
+        "reservar",
+        serde_json::json!({"ruta": absoluta.to_string_lossy(), "motivo": "voy a tocarlo"}),
+    ));
+
+    assert!(matches!(decision, Decision::Concedida(_)), "{decision:?}");
+    let estado = std::fs::read_to_string(carpeta.path().join(".gestor/canal/estado.md")).unwrap();
+    let linea = estado
+        .lines()
+        .find(|l| l.contains("voy a tocarlo"))
+        .unwrap();
+    assert!(linea.contains(": src/main.rs — "), "{linea}");
+    let raiz = crate::plataforma::sin_prefijo_extendido(&carpeta.path().canonicalize().unwrap());
+    assert!(!estado.contains(&*raiz.to_string_lossy()), "{estado}");
+}
+
+/// `leer_fichero` lee por trozos y da exactamente lo mismo que la lectura con el fichero entero en
+/// memoria, en una batería de contenidos (vacío, CRLF, multibyte, sin salto final, muchas líneas),
+/// rangos, numeración y topes, incluidos los que cortan a mitad de un carácter.
+#[test]
+fn la_lectura_por_trozos_da_lo_mismo_que_la_lectura_entera() {
+    use super::lectura::{leer_para_el_modelo, preparar_lectura, Numeracion};
+    let muchas: String = (1..=120).map(|n| format!("línea {n} €\n")).collect();
+    let contenidos = [
+        "",
+        "a",
+        "uno\ndos\n",
+        "uno\r\ndos",
+        "€€€\n€\n\n€€",
+        "\n\n\n",
+        "ñandú\r\n\r\nfin",
+        muchas.as_str(),
+    ];
+    let rangos = [
+        None,
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(9),
+        Some(11),
+        Some(200),
+    ];
+    let mut casos = 0;
+    for contenido in contenidos {
+        for desde in rangos {
+            for hasta in rangos {
+                for numeracion in [Numeracion::SinNumeros, Numeracion::ConNumeros] {
+                    for tope in (0..=30).chain([100, 5000]) {
+                        let esperado =
+                            preparar_lectura("f.rs", contenido, tope, desde, hasta, numeracion);
+                        let leido = leer_para_el_modelo(
+                            contenido.as_bytes(),
+                            "f.rs",
+                            tope,
+                            desde,
+                            hasta,
+                            numeracion,
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            leido, esperado,
+                            "{contenido:?} {desde:?} {hasta:?} {numeracion:?} {tope}"
+                        );
+                        casos += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(casos, 8 * 7 * 7 * 2 * 33);
+}
+
+/// No se guarda en memoria más que el tope del rango y un carácter, por grande que sea el
+/// fichero, y lo que no es UTF-8 se rechaza como con la lectura entera.
+#[test]
+fn la_lectura_por_trozos_no_guarda_mas_que_el_tope() {
+    use super::lectura::{leer_para_el_modelo, medir, Numeracion};
+    let grande = "0123456789abcdef\n".repeat(200_000);
+    let medida = medir(grande.as_bytes(), Some(10), None, 100).unwrap();
+    assert!(medida.retenido.len() <= 104, "{}", medida.retenido.len());
+    assert_eq!(medida.total_lineas, 200_000);
+    assert_eq!(medida.bytes_del_rango, 17 * (200_000 - 9));
+
+    let fallo = leer_para_el_modelo(
+        &b"bien\n\xff\xfe"[..],
+        "f.rs",
+        100,
+        None,
+        None,
+        Numeracion::SinNumeros,
+    )
+    .unwrap_err();
+    assert_eq!(fallo.kind(), std::io::ErrorKind::InvalidData);
+    // Llega al modelo: en español, no el «stream did not contain valid UTF-8» de la biblioteca.
+    assert_eq!(fallo.to_string(), "el fichero no es texto en UTF-8");
+    let cortado = leer_para_el_modelo(
+        &"bien\n€".as_bytes()[..7],
+        "f.rs",
+        100,
+        None,
+        None,
+        Numeracion::SinNumeros,
+    )
+    .unwrap_err();
+    assert_eq!(cortado.kind(), std::io::ErrorKind::InvalidData);
 }

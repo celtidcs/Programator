@@ -8,41 +8,52 @@ herramientas = ["python"]
 [compilar]
 orden = "python3 -m py_compile reintentos.py"
 
+# Todas comparan con lo que observan las mismas pruebas sobre la entrega de referencia, con
+# entradas que salen de una semilla nueva en cada pasada: lo observado no se puede adivinar.
+# Que sus pruebas no duerman no se puntúa: lo diría unittest dentro del proceso de la entrega, y
+# una que sale enseguida sin probar nada también es rápida.
+
 [[comprobaciones]]
 nombre = "conserva_nombre_y_docstring"
-orden = "python3 adversarias.py conserva_nombre_y_docstring"
+pasa_sin_resolver = true
+orden = "python3 adversarias.py conserva_nombre_y_docstring {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "devuelve_el_valor_tras_fallar"
-orden = "python3 adversarias.py devuelve_el_valor_tras_fallar"
+orden = "python3 adversarias.py devuelve_el_valor_tras_fallar {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "funciona_sin_valor_de_retorno"
-orden = "python3 adversarias.py funciona_sin_valor_de_retorno"
+orden = "python3 adversarias.py funciona_sin_valor_de_retorno {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "relanza_la_ultima_excepcion"
-orden = "python3 adversarias.py relanza_la_ultima_excepcion"
+orden = "python3 adversarias.py relanza_la_ultima_excepcion {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "no_reintenta_excepciones_no_listadas"
-orden = "python3 adversarias.py no_reintenta_excepciones_no_listadas"
+pasa_sin_resolver = true
+orden = "python3 adversarias.py no_reintenta_excepciones_no_listadas {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "la_espera_es_exponencial_sin_jitter"
-orden = "python3 adversarias.py la_espera_es_exponencial_sin_jitter"
+orden = "python3 adversarias.py la_espera_es_exponencial_sin_jitter {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "el_jitter_cambia_las_esperas"
-orden = "python3 adversarias.py el_jitter_cambia_las_esperas"
+orden = "python3 adversarias.py el_jitter_cambia_las_esperas {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "intentos_cero_no_produce_un_typeerror"
-orden = "python3 adversarias.py intentos_cero_no_produce_un_typeerror"
-
-[[comprobaciones]]
-nombre = "sus_pruebas_pasan_sin_dormir"
-orden = "python3 adversarias.py sus_pruebas_pasan_sin_dormir"
+orden = "python3 adversarias.py intentos_cero_no_produce_un_typeerror {semilla}"
+con_la_referencia = true
 
 [[texto]]
 nombre = "tiene pruebas con unittest"

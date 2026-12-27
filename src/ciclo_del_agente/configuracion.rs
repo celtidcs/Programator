@@ -27,7 +27,9 @@ fn modelo_pedido(orden: &Orden) -> Option<&str> {
 }
 
 /// Si no hay comprobador de `.py` en el TOML, busca un Python que responda y lo pone. Antes de
-/// componer las normas y la guía, que cuentan los comprobadores.
+/// componer las normas y la guía, que cuentan los comprobadores. `ejecutar_con_tope` no lanza un
+/// nombre que lleve al alias de la Tienda de Windows: lanza el programa de verdad que haya detrás
+/// y, si no hay ninguno, ese candidato cuenta como que no responde.
 pub(super) fn completar_el_comprobador_de_python(config: &mut Config) {
     let instalacion = config.carpeta_de_instalacion().to_path_buf();
     let tiempo = std::time::Duration::from_secs(config.verificacion.tiempo_maximo_segundos);

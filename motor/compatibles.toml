@@ -10,13 +10,18 @@
 # - Cada [[compilacion]] empieza por «version» y lleva la fecha de publicación, la versión de
 #   Programator con que se comprobó, las arquitecturas y los pre-tokenizadores que reconoce (de
 #   «src/llama-arch.cpp» y «src/llama-vocab.cpp» de esa compilación) y sus paquetes.
+# - Programator solo se pone al día a una compilación comprobada con su serie MAYOR.MENOR. Si una
+#   compilación se comprobó también con otra serie, va en «tambien_comprobada_con», en una sola
+#   línea («tambien_comprobada_con = ["1.7.0"]»); las versiones anteriores ignoran esa clave y la
+#   siguen viendo con la serie de «programator». Una versión de serie nueva se publica con su serie
+#   añadida ahí en la compilación de fábrica, ya comprobada con ella.
 # - Cada [[compilacion.paquete]] es un fichero de la publicación de esa compilación en
 #   https://github.com/ggml-org/llama.cpp/releases/download/<version>/<nombre>, con la variante que
 #   lo usa, su huella SHA-256 y su tamaño exactos. Una variante puede necesitar varios paquetes (el
 #   motor y las bibliotecas de CUDA): se instalan todos.
 # - Las claves de un paquete van una por línea, como «clave = "valor"» o «clave = número».
 
-fabrica = "b12977"
+fabrica = "b13368"
 
 [[compilacion]]
 version = "b10993"
@@ -616,6 +621,7 @@ bytes = 594373580
 version = "b13368"
 fecha = "2026-12-16"
 programator = "1.6.0"
+tambien_comprobada_con = ["1.7.0"]
 arquitecturas = [
     "clip",
     "llama",

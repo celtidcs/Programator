@@ -39,7 +39,11 @@ preguntar_siempre = true
 
 [agente]
 # Nombre con el que Programator se identifica ante el equipo. De él sale su buzón: el nombre en
-# minúsculas con «.md» («.gestor/canal/programator.md»). Por defecto: "Programator".
+# minúsculas con «.md» («.gestor/canal/programator.md»), y su carpeta de propuestas. Por eso tiene
+# que valer como nombre de fichero en cualquier sistema: sin barras, sin : < > " | ? * ni
+# caracteres de control, sin acabar en punto o en espacio y sin ser un nombre que Windows reserva
+# para sus dispositivos (CON, PRN, AUX, NUL, COM1 a COM9, LPT1 a LPT9), ni con extensión. Si no
+# vale, Programator no arranca y dice por qué. Por defecto: "Programator".
 nombre = "Programator"
 # Plantilla de las instrucciones que se instalan en el proyecto si este aún no tiene las suyas
 # (nunca se sobrescribe unas que ya existan). Su sección de verificación no viene escrita: la
@@ -125,8 +129,18 @@ empezar_en_frio = true
 #             usa las capas que el banco cargó de verdad, siempre que quepan en la memoria libre
 #             (y en vram_maxima_mib, si lo pones). Así no hay que escribir ninguna recomendación:
 #             la aplica él. Un número escrito aquí manda sobre todo eso.
-#   99      → todas, pase lo que pase. Lo que hacía la 0.3.0.
-#   40      → exactamente 40. Lo que escribas aquí se transcribe sin discutir.
+#             Si Programator no sabe calcular la memoria de la arquitectura del modelo, deja
+#             que llama-server ajuste las capas a la memoria libre; si además pides expertos,
+#             FFN o tensores en la CPU, llama-server no puede ajustarlas y hay que poner aquí
+#             un número.
+#   99      → todas las capas de un modelo de hasta 98, con la de salida: llama-server sube como
+#             mucho las que tiene el modelo. Lo que hacía la 0.3.0. Un modelo de 99 capas o más
+#             necesita sus capas más una para ir entero a la tarjeta.
+#   40      → exactamente 40, salvo que no quepan en vram_maxima_mib: el tope manda y entonces
+#             se piden las que caben en él, y se avisa al arrancar. Con una arquitectura cuya
+#             memoria Programator no calcula, el tope solo cuenta los pesos: la caché de esas
+#             capas va también a la tarjeta y puede pasar de vram_maxima_mib. Si el tope
+#             importa con esos modelos, deja "auto".
 # El reparto de capas también cambia la respuesta: con "auto" depende de la memoria libre en ese
 # momento, así que si quieres que el mismo encargo dé lo mismo de un día para otro, fija el número.
 capas_gpu = "auto"
@@ -295,6 +309,16 @@ comprobar_python = true
 # modelo es finito. Súbelo si usas un modelo con más contexto; 0 vuelve al de fábrica.
 # Por defecto: 1200.
 maximo_salida_al_modelo = 1200
+# Las únicas variables de entorno de Programator que recibe el comprobador: no hereda las demás,
+# porque lo que dice va al modelo y al canal, y una propuesta de Rust con env! le haría escribir el
+# valor de cualquier variable, como un GH_TOKEN. Las de fábrica son las que necesitan los
+# comprobadores de este ejemplo para arrancar: el PATH, la carpeta del usuario (HOME en Linux,
+# USERPROFILE en Windows), dónde dejó rustup sus toolchains, las del sistema en Windows y el
+# idioma. Sus temporales (TEMP, TMP y TMPDIR) no se heredan: apuntan a su carpeta. Si tu
+# comprobador necesita otra, añádela; en Windows da igual cómo la escribas de mayúsculas.
+# Por defecto: ["PATH", "HOME", "USERPROFILE", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_HOME",
+# "SystemRoot", "ComSpec", "PATHEXT", "LANG"].
+# variables_heredadas = ["PATH", "HOME", "USERPROFILE", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "SystemRoot", "ComSpec", "PATHEXT", "LANG"]
 
 [verificacion.comprobadores]
 # Extensión (sin punto) -> la orden que la comprueba. «{fichero}» se sustituye por la ruta absoluta
@@ -524,7 +548,10 @@ dias_sin_confirmar = 30
 # Dónde se hacen las copias, relativa a la carpeta de trabajo. Por defecto, sin la clave, en la
 # carpeta preparacion del espacio del agente: ".gestor/<agente>/preparacion", con el nombre de
 # [agente] en minúsculas, que de fábrica es ".gestor/programator/preparacion". Si la escribes,
-# manda ella, se llame como se llame el agente.
+# manda ella, se llame como se llame el agente. Tiene que ser una ruta relativa dentro del
+# proyecto: sin unidad, sin barra al principio, sin ningún tramo «.» o «..» (tampoco «./copias») y
+# con cada tramo válido como nombre de fichero, con las mismas reglas que el nombre de [agente].
+# Vacía sería el propio proyecto. Si no vale, Programator no arranca y dice por qué.
 # carpeta = ".gestor/programator/preparacion"
 # Lo más que puede ocupar lo que se copia, en MiB. Se copia lo que lista git (lo que no ignora el
 # .gitignore) o, sin git, todo menos .gestor, .git, target y node_modules. Si se pasa, no se copia
@@ -537,22 +564,130 @@ dias_de_vida = 2
 tiempo_maximo_segundos = 600
 # Solo en Linux: lo que se antepone a las órdenes aisladas para dejarlas sin red. Por defecto, el
 # de las comprobaciones del banco («unshare» con un espacio de nombres propio). Antes de lanzar
-# nada se prueba; si no aísla, no se lanza ninguna orden y se dice. Ubuntu 24.04 y posteriores no
-# dejan a los usuarios normales usar «unshare» así, pero sí «bwrap», que trae su propio permiso:
-# envoltorio = ["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--"]
-# Una lista vacía no vale: las órdenes aisladas nunca se lanzan sin aislamiento.
+# nada se prueba; si no aísla, se usa el de envoltorio_de_respaldo (más abajo), y si tampoco, las
+# órdenes van sin él, sin red propia, y se avisa. Ubuntu 24.04 y posteriores no dejan a los usuarios
+# normales usar «unshare» así, pero sí «bwrap», que trae su propio permiso: si está instalado y
+# funciona, se usa solo, sin tocar nada aquí.
+# El de fábrica da además a las órdenes su propio espacio de procesos, con su /proc, para que no
+# vean ni puedan mandar señales a los programas de tu equipo, y su propio espacio IPC, para que no
+# alcancen la memoria compartida, las colas ni los semáforos de tus programas; sin ellos, se
+# avisa. Con bwrap, {tapar_con_bwrap} es donde Programator pone, en cada orden, los
+# espacios de procesos e IPC propios, lo que tapa las carpetas de carpetas_tapadas (más abajo) y lo que la orden puede
+# escribir. Tiene que ir detrás de «--ro-bind / /», que deja todo lo demás de solo lectura, para
+# que las órdenes no cambien los permisos, el dueño ni las fechas de tus ficheros, que Landlock no
+# impide; «--dev /dev» les da los dispositivos de siempre, como /dev/null. Sin la marca, o con la
+# raíz de escritura («--dev-bind / /»), van sin esas capas y se avisa:
+# envoltorio = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--die-with-parent", "{tapar_con_bwrap}", "--"]
+# Una lista vacía no vale: se avisa y se usa el de fábrica. Si el envoltorio no funciona en tu
+# equipo, se prueba el de envoltorio_de_respaldo, que de fábrica es el de bwrap de arriba; si
+# tampoco, las órdenes van sin envoltorio, con las demás capas, y se avisa (con
+# exigir_aislamiento_completo = true, no se lanzan). Para no probar bwrap, envoltorio_de_respaldo = [].
+# envoltorio_de_respaldo = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--die-with-parent", "{tapar_con_bwrap}", "--"]
+# Solo en Linux: detrás del envoltorio, las órdenes aisladas quedan apartadas de tus ficheros con
+# Landlock, una protección del núcleo (versión 3 o posterior, Linux 6.2; sin ella van con las
+# demás capas y se avisa). Solo leen lo que dice lectura_del_codigo y solo escriben en la copia, en su
+# carpeta de cachés y en lo que diga escritura_del_codigo. Por defecto, las mismas listas que las
+# comprobaciones del banco (las explica evaluacion/banco/banco.ejemplo.toml): el sistema, /proc,
+# /sys y las carpetas habituales de rustup, cargo, .NET, nvm, pyenv y ~/.local para leer, y
+# /dev/null, /dev/zero y /dev/full para escribir. Si las escribes, sustituyen a las de fábrica.
+# En Windows, lectura_del_codigo dice también lo que pueden leer las órdenes aisladas desde su
+# AppContainer, como explica el mismo ejemplo (una orden con el bash de Git va fuera de él y
+# lee lo que tú lees); escritura_del_codigo no se usa:
+# lectura_del_codigo = ["/usr", "/bin", "/lib", "/lib64", "/etc", "/proc", "{HOME}/.rustup"]
+# escritura_del_codigo = ["/dev/null"]
+# Solo en Linux: los ficheros que las órdenes aisladas pueden leer, si existen, en cada
+# carpeta que contiene a la copia, y nada más de esas carpetas. La copia vive dentro del proyecto
+# y cargo busca su configuración y su workspace subiendo de carpeta en carpeta; sin ellos, no
+# arranca. En Windows, cargo se salta los que no puede leer y sigue. Por defecto, los mismos que
+# las comprobaciones del banco; vacía, ninguno (DEFECTOS-CONOCIDOS.md cuenta cuándo conviene):
+# ficheros_de_los_antepasados = ["Cargo.toml", ".cargo/config.toml", ".cargo/config"]
+# Solo en Linux: las carpetas que las órdenes aisladas ven vacías, porque en ellas dejan sus
+# sockets los servicios de tu equipo (el bus de sesión, Docker, las pantallas) y en las que
+# cualquier programa puede dejar el suyo. Lo que la orden necesita de dentro, como la copia si el
+# proyecto está en /tmp, se le deja, y puede escribir en ellas, que son suyas y lo que escribe no
+# sale de ellas, salvo en la que lleve dentro algo que solo puede leer. Por defecto, las mismas
+# que las comprobaciones del banco:
+# "/run", "/var/run", "/tmp", "/var/tmp", "/dev/shm" y las de LXD y de Incus, cuyo socket da
+# tanto como ser administrador, "/var/snap/lxd/common/lxd", "/var/lib/lxd" y "/var/lib/incus" (las
+# que no existen se saltan). Si la escribes, sustituye a la de fábrica: pon primero esas ocho, porque si falta alguna que
+# exista en tu equipo, las órdenes aisladas no pueden crear sockets UNIX, como sin tapas, y
+# Programator avisa nombrándola. Por ejemplo, para tapar también una carpeta de tu perfil con
+# sockets:
+# carpetas_tapadas = ["/run", "/var/run", "/tmp", "/var/tmp", "/dev/shm", "/var/snap/lxd/common/lxd", "/var/lib/lxd", "/var/lib/incus", "{HOME}/.docker"]
+# Las variables de entorno tuyas que reciben las órdenes aisladas, en Linux y en Windows. Las
+# demás no les llegan, para que una clave que tengas en el entorno, como un GH_TOKEN, no le
+# llegue al código en el suyo (en Windows, las variables guardadas de tu usuario sí las puede
+# leer del registro, como cuenta DEFECTOS-CONOCIDOS.md). Por defecto, las mismas que las comprobaciones del banco: las de fábrica
+# de [verificacion] variables_heredadas y, en Windows, las que dicen dónde está el sistema
+# (SystemDrive, windir, ProgramFiles y las demás que lista evaluacion/banco/banco.ejemplo.toml).
+# Si la escribes, sustituye a la de fábrica:
+# variables_heredadas = ["PATH", "HOME", "USERPROFILE", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "SystemRoot", "ComSpec", "PATHEXT", "LANG"]
+# Los topes de las órdenes aisladas. Solo en Linux, cuántos hilos pueden tener a la vez, contando
+# todos sus procesos, y lo que puede ocupar cada carpeta tapada, en MiB, que vive en la memoria.
+# La memoria, en MiB, vale en los dos sistemas: en Windows es el tope del Job de todos sus
+# procesos juntos, y en Linux el de todos juntos y el de cada uno. En Linux, los topes de todos
+# juntos van en un grupo de control de systemd para tu usuario, el de grupo_de_control, en el que
+# tus programas de fuera no cuentan; lo que lanzan las órdenes sí cuenta, como cualquier programa
+# tuyo, en el número de procesos que el sistema permite a tu usuario, y por eso el de tareas no
+# pasa de la mitad de lo que tu usuario tiene libre al empezar. Por defecto, los de fábrica de
+# las comprobaciones del banco, no los de tu banco.toml: 4096, 8192 y 512; un 0 no vale:
+# hilos_maximos = 4096
+# memoria_maxima_mib = 8192
+# tamano_de_las_tapadas_mib = 512
+# En los dos sistemas: lo que pueden ocupar en el disco, en MiB, la carpeta de la preparación, con
+# la copia y sus cachés, mientras corre una orden. Programator lo mide cada segundo y, si pasa,
+# corta la orden con todo lo que lanzó; entre dos medidas puede escribir algo más. Cuenta también
+# lo que el disco tiene libre de menos desde que empezó la orden, y en Linux es además lo más que
+# puede ocupar cada fichero que escriba. Por defecto, el de fábrica de las comprobaciones del
+# banco, 20480 (20 GiB); un 0 no vale:
+# disco_maximo_mib = 20480
+# En los dos sistemas: lo que se guarda de lo que escribe cada orden aislada, en MiB, por la salida
+# y por la de errores; de lo que pase se guarda solo el final, con un aviso. Por defecto, el de
+# fábrica de las comprobaciones del banco, 16; un 0 no vale:
+# salida_maxima_mib = 16
+# Solo en Linux: entre cuánto se divide lo que tu usuario tiene libre al empezar para el tope de
+# tareas de las órdenes (2, la mitad) y cuántas tareas hacen falta como mínimo para lanzarlas
+# sin aviso (64, o hilos_maximos si es menor; con menos, van con las que quepan). Las mismas que las comprobaciones del banco; un 0 no vale:
+# divisor_de_lo_libre = 2
+# tareas_minimas_del_codigo = 64
+# Solo en Linux: el grupo de control con esos topes, el mismo que explica
+# evaluacion/banco/banco.ejemplo.toml. Si no funciona en tu equipo, las órdenes van sin él y la
+# respuesta lo dice: con el tope de memoria solo para cada proceso, y el de tareas, el mismo, se
+# lo pone cada orden al arrancar. Una lista
+# vacía lo quita. Por defecto, el de las comprobaciones del banco:
+# grupo_de_control = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--property=TasksMax={hilos_maximos}", "--property=MemoryMax={memoria_maxima_mib}M", "--property=MemorySwapMax=0"]
+# Si las órdenes aisladas se lanzan solo con el aislamiento completo. Con false, lo de fábrica, se
+# lanzan con las capas que funcionen en tu equipo y se avisa una vez por sesión de las que
+# faltan, con su riesgo y cómo reforzarlas; con true, si falta alguna, no se lanza ninguna y la
+# respuesta dice qué falta, como antes de la 1.7.0. La misma clave de [comprobacion_local] en
+# evaluacion/banco/banco.ejemplo.toml lo explica entero:
+# exigir_aislamiento_completo = false
+# Solo en Linux: si las órdenes aisladas pueden crear sockets UNIX cuando las carpetas de
+# carpetas_tapadas quedan tapadas. De fábrica, sí, para que funcionen el multiprocessing.Pool, el
+# ProcessPoolExecutor y el Manager de Python 3.14 y posteriores; con un núcleo anterior al 7.1
+# podrán conectarse a un socket que algún programa deje fuera de las tapadas, como el de las
+# conexiones compartidas de SSH en ~/.ssh. Para reforzarlo, añade esa carpeta a carpetas_tapadas,
+# después de las de fábrica, o pon false, y esos tres de Python fallarán. Sin tapas no se dejan nunca. La misma clave de
+# [comprobacion_local] lo explica:
+# permitir_sockets_unix_con_tapas = true
 
 # Las órdenes de cada extensión (sin punto), en tres clases. Ninguna pasa por un shell, y
 # «{fichero}» se sustituye por la ruta de la propuesta dentro de la copia.
 #   - previas: sin aislar y antes que nada. Solo para bajar dependencias, nunca para ejecutar
-#     código del proyecto: las aisladas no tienen red.
+#     código del proyecto: las aisladas no tienen red. Si la propuesta es un fichero que sus
+#     herramientas leen por su cuenta (package.json, build.rs, Cargo.toml, un .csproj...), no se
+#     lanzan, porque ejecutarían sin aislar lo que escribió el modelo, como los guiones de npm
+#     install; con previas_sin_ejecutar_codigo = true, que es decir que solo descargan, se lanzan
+#     siempre. cargo fetch solo descarga, sin compilar ni ejecutar nada
+#     (https://doc.rust-lang.org/cargo/commands/cargo-fetch.html).
 #   - formatear: aislada. Si falla, no se sigue.
-#   - aisladas: aisladas y sin red, como las comprobaciones del banco (integridad baja y un Job en
-#     Windows, sin red en Linux). Una que falla se cuenta con su salida y las demás siguen.
+#   - aisladas: aisladas y sin red, como las comprobaciones del banco (un AppContainer con
+#     integridad baja y un Job en Windows, sin red en Linux). Una que falla se cuenta con su salida y las demás siguen.
 # Sin órdenes para la extensión, solo se copia y se dice el cambio. Por ejemplo, para Rust:
 #
 # [preparacion.ordenes.rs]
 # previas = [["cargo", "fetch"]]
+# previas_sin_ejecutar_codigo = true
 # formatear = ["cargo", "fmt"]
 # aisladas = [["cargo", "build", "--offline"], ["cargo", "test", "--offline"]]
 

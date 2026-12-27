@@ -58,7 +58,7 @@ pub(super) fn datos_de_la_tanda(
         margen_lineas: banco.margen_lineas,
         tiempo_maximo_encargo_segundos: banco.tiempo_maximo_encargo_segundos,
         maquina_de_comprobacion: lugar.nombre(),
-        capas_en_gpu: carga.map(|c| c.capas),
+        capas_en_gpu: carga.and_then(|c| c.capas),
         vram_ocupada_mib: carga.and_then(|c| c.vram_mib),
         vram_calculada_mib: carga.and_then(|c| c.vram_calculada_mib),
         vram_libre_antes_mib: carga.and_then(|c| c.vram_libre_antes_mib),

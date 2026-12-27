@@ -8,45 +8,54 @@ herramientas = ["rust"]
 [compilar]
 orden = "cargo build --quiet --tests"
 
+# Todas comparan con lo que observan las mismas pruebas sobre la entrega de referencia, con
+# entradas que salen de una semilla nueva en cada pasada: lo observado no se puede adivinar. Cada
+# rechazo va detrás de una entrada válida, así que ninguna la pasa una entrega que no resuelve nada.
+
 [[comprobaciones]]
 nombre = "caso_basico_del_enunciado"
-orden = "cargo test --quiet --test adversarias -- --exact caso_basico_del_enunciado"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact caso_basico_del_enunciado --nocapture"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "un_numero_suelto"
-orden = "cargo test --quiet --test adversarias -- --exact un_numero_suelto"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact un_numero_suelto --nocapture"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rango_de_un_solo_elemento"
-orden = "cargo test --quiet --test adversarias -- --exact rango_de_un_solo_elemento"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact rango_de_un_solo_elemento --nocapture"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_la_cadena_vacia"
-orden = "cargo test --quiet --test adversarias -- --exact rechaza_la_cadena_vacia"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact rechaza_la_cadena_vacia --nocapture"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_un_rango_invertido"
-orden = "cargo test --quiet --test adversarias -- --exact rechaza_un_rango_invertido"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact rechaza_un_rango_invertido --nocapture"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_un_numero_no_valido"
-orden = "cargo test --quiet --test adversarias -- --exact rechaza_un_numero_no_valido"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact rechaza_un_numero_no_valido --nocapture"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_separadores_sobrantes"
-orden = "cargo test --quiet --test adversarias -- --exact rechaza_separadores_sobrantes"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact rechaza_separadores_sobrantes --nocapture"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "un_numero_que_no_cabe_en_u32_es_un_error_y_no_un_panico"
-orden = "cargo test --quiet --test adversarias -- --exact un_numero_que_no_cabe_en_u32_es_un_error_y_no_un_panico"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact un_numero_que_no_cabe_en_u32_es_un_error_y_no_un_panico --nocapture"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "el_error_dice_donde_fallo"
-orden = "cargo test --quiet --test adversarias -- --exact el_error_dice_donde_fallo"
-
-[[comprobaciones]]
-nombre = "sus_propias_pruebas_pasan"
-orden = "cargo test --quiet --lib"
+orden = "BANCO_SEMILLA={semilla} cargo test --quiet --test adversarias -- --exact el_error_dice_donde_fallo --nocapture"
+con_la_referencia = true
 
 [[texto]]
 nombre = "sin unwrap fuera de las pruebas"

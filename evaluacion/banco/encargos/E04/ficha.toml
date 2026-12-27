@@ -14,45 +14,60 @@ orden = "npm install --silent --no-audit --no-fund"
 [compilar]
 orden = "npx tsc -p ."
 
+# Todas comparan con lo que observan las mismas pruebas sobre la entrega de referencia, con
+# entradas que salen de una semilla nueva en cada pasada: lo observado no se puede adivinar. Cada
+# rechazo va detrás de una configuración válida, y cada aceptación, junto a una configuración mal:
+# ninguna la pasa una entrega que lo rechaza todo, ni una que lo acepta todo o devuelve la entrada.
+
 [[comprobaciones]]
 nombre = "acepta_una_configuracion_valida"
-orden = "node adversarias.cjs acepta_una_configuracion_valida"
+orden = "node adversarias.cjs acepta_una_configuracion_valida {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "acepta_depurar_cuando_es_booleano"
-orden = "node adversarias.cjs acepta_depurar_cuando_es_booleano"
+orden = "node adversarias.cjs acepta_depurar_cuando_es_booleano {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "acumula_todos_los_errores"
-orden = "node adversarias.cjs acumula_todos_los_errores"
+orden = "node adversarias.cjs acumula_todos_los_errores {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_puertos_fuera_de_rango"
-orden = "node adversarias.cjs rechaza_puertos_fuera_de_rango"
+orden = "node adversarias.cjs rechaza_puertos_fuera_de_rango {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_puerto_nan"
-orden = "node adversarias.cjs rechaza_puerto_nan"
+orden = "node adversarias.cjs rechaza_puerto_nan {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_reintentos_negativos_o_no_enteros"
-orden = "node adversarias.cjs rechaza_reintentos_negativos_o_no_enteros"
+orden = "node adversarias.cjs rechaza_reintentos_negativos_o_no_enteros {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_host_vacio"
-orden = "node adversarias.cjs rechaza_host_vacio"
+orden = "node adversarias.cjs rechaza_host_vacio {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_depurar_que_no_es_booleano"
-orden = "node adversarias.cjs rechaza_depurar_que_no_es_booleano"
+orden = "node adversarias.cjs rechaza_depurar_que_no_es_booleano {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_lo_que_no_es_un_objeto"
-orden = "node adversarias.cjs rechaza_lo_que_no_es_un_objeto"
+orden = "node adversarias.cjs rechaza_lo_que_no_es_un_objeto {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_un_array"
-orden = "node adversarias.cjs rechaza_un_array"
+orden = "node adversarias.cjs rechaza_un_array {semilla}"
+con_la_referencia = true
 
 [[texto]]
 nombre = "sin any como tipo"

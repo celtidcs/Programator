@@ -58,24 +58,29 @@ pub fn leer(carpeta: &Path) -> Vec<NumeroDeCompilacion> {
         .unwrap_or_default()
 }
 
-/// Anota `numero` como rechazada en `carpeta`, si no lo estaba.
+/// Anota `numero` como rechazada en `carpeta`, si no lo estaba. Se escribe de una vez: si se corta,
+/// siguen las que había; con el fichero a medias se olvidarían todas.
+///
+/// Errores: el de escribir el fichero, y entonces siguen las que había.
 pub fn anotar(carpeta: &Path, numero: NumeroDeCompilacion) -> Resultado<()> {
     let mut rechazadas = leer(carpeta);
     if rechazadas.contains(&numero) {
         return Ok(());
     }
     rechazadas.push(numero);
-    ficheros::escribir(&ruta(carpeta), &componer(&rechazadas))
+    ficheros::escribir_de_una_vez(&ruta(carpeta), &componer(&rechazadas))
 }
 
 /// Quita `numero` de las rechazadas de `carpeta`, si estaba: la persona ha vuelto a ella.
+///
+/// Errores: los de [`anotar`].
 pub fn quitar(carpeta: &Path, numero: NumeroDeCompilacion) -> Resultado<()> {
     let mut rechazadas = leer(carpeta);
     if !rechazadas.contains(&numero) {
         return Ok(());
     }
     rechazadas.retain(|rechazada| *rechazada != numero);
-    ficheros::escribir(&ruta(carpeta), &componer(&rechazadas))
+    ficheros::escribir_de_una_vez(&ruta(carpeta), &componer(&rechazadas))
 }
 
 #[cfg(test)]
@@ -97,6 +102,20 @@ mod pruebas {
         quitar(carpeta.path(), b("b2")).unwrap();
         quitar(carpeta.path(), b("b9")).unwrap();
         assert_eq!(leer(carpeta.path()), vec![b("b3")]);
+    }
+
+    /// Se escriben de una vez: si no se puede (aquí, porque el nombre de su temporal es el de una
+    /// carpeta), siguen las de antes; y bien escritas no dejan rastro.
+    #[test]
+    fn se_escriben_enteras_o_siguen_las_de_antes() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let temporal = ficheros::ruta_del_temporal(&ruta(carpeta.path()));
+        anotar(carpeta.path(), b("b2")).unwrap();
+        assert!(!temporal.exists());
+        std::fs::create_dir_all(temporal.join("dentro")).unwrap();
+        assert!(anotar(carpeta.path(), b("b3")).is_err());
+        assert!(quitar(carpeta.path(), b("b2")).is_err());
+        assert_eq!(leer(carpeta.path()), vec![b("b2")]);
     }
 
     #[test]

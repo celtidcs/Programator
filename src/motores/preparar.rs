@@ -21,7 +21,7 @@ use crate::motor::compatibilidad::instalado;
 use crate::motor::fichero_de_modelo::nombre_de_modelo;
 use crate::motor::mensajes::{
     aviso_con_la_ram, mensaje_arranque_motor, mensaje_motor_terminado,
-    mensaje_puerto_con_otra_clave, mensaje_sin_motor_que_arrancar,
+    mensaje_puerto_con_otra_clave, mensaje_puerto_de_otro_usuario, mensaje_sin_motor_que_arrancar,
 };
 use crate::motor::{encaje, hardware, proceso, topes, MotorLlama};
 use crate::reloj::Reloj;
@@ -127,6 +127,9 @@ pub enum AccionDelMotor {
     /// En el puerto hay un `llama-server` que no acepta la clave de Programator: ni se usa ni se
     /// arranca otro encima, que no podría escuchar en un puerto ocupado. Lo resuelve la persona.
     PuertoConOtraClave,
+    /// En el puerto contesta algo que no es de este usuario, o no se sabe de quién es: no se le
+    /// manda la clave ni se usa, y no se arranca otro encima. Lo resuelve la persona.
+    PuertoDeOtroUsuario,
 }
 
 /// Compara el servidor propio con el modelo pedido. Sin modelo pedido, el propio vale.
@@ -143,8 +146,9 @@ pub fn servidor_propio(lanzado: Option<(&Path, bool)>, pedido: Option<&Path>) ->
 /// aún no escucha pero sigue vivo está arrancando; si se murió, el encargo falla con el motivo
 /// (`Terminado`) y pasa por la cola de pendientes.
 pub fn decidir_motor(propio: ServidorPropio, puerto: proceso::EstadoServidor) -> AccionDelMotor {
-    use proceso::EstadoServidor::{Cargando, Listo, NoDisponible, RechazaLaClave};
+    use proceso::EstadoServidor::{Cargando, DeOtroUsuario, Listo, NoDisponible, RechazaLaClave};
     match (propio, puerto) {
+        (_, DeOtroUsuario) => AccionDelMotor::PuertoDeOtroUsuario,
         (ServidorPropio::Otro, _) => AccionDelMotor::Cambiar,
         (ServidorPropio::Mismo { vivo: false }, _) => AccionDelMotor::Terminado,
         (_, RechazaLaClave) => AccionDelMotor::PuertoConOtraClave,
@@ -270,6 +274,9 @@ pub fn asegurar_motor_para(
         AccionDelMotor::PuertoConOtraClave => Err(Error::MotorSinRespuesta(
             mensaje_puerto_con_otra_clave(config.motor.puerto),
         )),
+        AccionDelMotor::PuertoDeOtroUsuario => Err(Error::MotorSinRespuesta(
+            mensaje_puerto_de_otro_usuario(config.motor.puerto),
+        )),
         AccionDelMotor::Arrancar | AccionDelMotor::Cambiar | AccionDelMotor::Terminado => {
             *servidor_local = Some(arrancar(config, ruta_pedida.as_deref(), pedido)?);
             // Recién arrancado, todavía está cargando el modelo: no tiene sentido lanzarle ya la
@@ -372,14 +379,14 @@ fn arrancar(
     let medida = nombre_de_modelo(ruta_modelo)
         .zip(gpu.as_ref())
         .and_then(|(nombre, gpu)| (pedido.medida)(&nombre, &gpu.nombre));
-    let resolucion = encaje::resolver(&config.motor, ruta_modelo, gpu.as_ref(), medida.as_ref());
+    let resolucion = encaje::resolver(&config.motor, ruta_modelo, gpu.as_ref(), medida.as_ref())
+        .map_err(Error::ConfiguracionDelMotor)?;
     let ram = hardware::describir_ram();
-    let en_ram = encaje::ram_calculada(
-        &config.motor,
-        ruta_modelo,
-        resolucion.capas,
-        resolucion.en_cpu,
-    );
+    // Con las capas que ajusta llama-server no hay cifra: la cota de los pesos ya la miró la
+    // cabida del modelo antes de elegirlo.
+    let en_ram = resolucion.capas.numero().and_then(|capas| {
+        encaje::ram_calculada(&config.motor, ruta_modelo, capas, resolucion.en_cpu)
+    });
     // Lo que va a la RAM se decide con el tope de RAM antes de lanzar nada: con el tope pasado,
     // no se carga.
     match topes::veredicto_de_ram(en_ram, topes::tope_de_ram(&config.motor, ram), ram) {
@@ -449,7 +456,8 @@ pub const LATIDO_DE_CARGA: Duration = Duration::from_secs(1);
 /// Lo que costó cargar el modelo en un motor propio.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Carga {
-    pub capas: u32,
+    /// Las capas que se pidieron a la tarjeta, o `None` si las ajustó `llama-server`.
+    pub capas: Option<u32>,
     pub vram_mib: Option<u64>,
     /// Lo que el encaje calculaba que ocuparía esa misma carga, en MiB. Con `vram_mib`, da el
     /// margen que de verdad hace falta en esta máquina.
@@ -504,15 +512,14 @@ pub fn cargar_midiendo(
         return Ok(DesenlaceDeCarga::Ajeno);
     };
     propio.anotar_vram_ocupada(vram_mib);
-    let vram_calculada_mib = encaje::vram_calculada(
-        &config.motor,
-        propio.modelo(),
-        propio.capas_gpu(),
-        propio.en_cpu(),
-    )
-    .map(|bytes| bytes / crate::unidades::BYTES_POR_MIB);
+    let capas = propio.capas_gpu().numero();
+    let vram_calculada_mib = capas
+        .and_then(|capas| {
+            encaje::vram_calculada(&config.motor, propio.modelo(), capas, propio.en_cpu())
+        })
+        .map(|bytes| bytes / crate::unidades::BYTES_POR_MIB);
     Ok(DesenlaceDeCarga::Listo(Carga {
-        capas: propio.capas_gpu(),
+        capas,
         vram_mib,
         vram_calculada_mib,
         vram_libre_antes_mib: libre_antes.map(|bytes| bytes / crate::unidades::BYTES_POR_MIB),
@@ -547,6 +554,7 @@ fn clave_vigente(config: &Config) -> Option<crate::motor::clave::ClaveDelMotor> 
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::red::puerto_sin_escucha::PuertoSinEscucha;
     use crate::reloj::RelojDeMentira;
     use crate::terminal::{Flujo, TerminalDeMentira};
 
@@ -630,10 +638,8 @@ mod pruebas {
     #[test]
     fn el_motor_propio_anota_en_el_registro_de_quien_lo_pide() {
         let carpeta = tempfile::tempdir().unwrap();
-        let puerto = {
-            let libre = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            libre.local_addr().unwrap().port()
-        };
+        let libre = PuertoSinEscucha::reservar();
+        let puerto = libre.numero();
         let ruta_config = carpeta.path().join("programator.toml");
         std::fs::write(
             &ruta_config,
@@ -734,36 +740,35 @@ mod pruebas {
         salida: SalidaDelMotor,
     ) -> std::path::PathBuf {
         #[cfg(windows)]
-        {
+        let (ruta, guion) = {
             let redireccion = match salida {
                 SalidaDelMotor::Normal => "",
                 SalidaDelMotor::DeErrores => " 1>&2",
             };
-            let ruta = carpeta.join("motor.cmd");
-            std::fs::write(
-                &ruta,
+            (
+                carpeta.join("motor.cmd"),
                 format!("@echo {linea}{redireccion}\r\n@exit /b 1\r\n"),
             )
-            .unwrap();
-            ruta
-        }
+        };
         #[cfg(not(windows))]
-        {
-            use std::os::unix::fs::PermissionsExt;
+        let (ruta, guion) = {
             let redireccion = match salida {
                 SalidaDelMotor::Normal => "",
                 SalidaDelMotor::DeErrores => " >&2",
             };
-            let ruta = carpeta.join("motor.sh");
-            std::fs::write(
-                &ruta,
+            (
+                carpeta.join("motor.sh"),
                 format!("#!/bin/sh\necho '{linea}'{redireccion}\nexit 1\n"),
             )
-            .unwrap();
-            std::fs::set_permissions(&ruta, std::fs::Permissions::from_mode(0o755)).unwrap();
-            ruta
-        }
+        };
+        crate::plataforma::ordenes_de_prueba::escribir_guion_ejecutable(&ruta, &guion);
+        ruta
     }
+
+    /// Lo que se espera, como mucho, a que el motor de prueba que se cierra solo termine y sus
+    /// hilos lean lo que dijo. Con la máquina cargada, lanzar un `cmd` en Windows puede tardar
+    /// segundos; el plazo solo se agota si algo va mal.
+    const PLAZO_DEL_MOTOR_QUE_SE_CIERRA: Duration = Duration::from_secs(60);
 
     /// De punta a punta, con un proceso de verdad: el motor del ciclo escribe una línea con una
     /// causa de la lista cerrada, por su salida normal o por la de errores, y se cierra; los hilos
@@ -778,10 +783,8 @@ mod pruebas {
                 "error: invalid argument: --jinja",
                 salida,
             );
-            let puerto = {
-                let libre = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                libre.local_addr().unwrap().port()
-            };
+            let libre = PuertoSinEscucha::reservar();
+            let puerto = libre.numero();
             let ruta_config = carpeta.path().join("programator.toml");
             std::fs::write(
                 &ruta_config,
@@ -797,7 +800,7 @@ mod pruebas {
                 &motor,
                 &config.resolver("m.gguf"),
                 proceso::Reparto {
-                    capas_gpu: 0,
+                    capas_gpu: encaje::CapasPedidas::Fijas(0),
                     en_cpu: crate::motor::encaje::EnCpu::default(),
                     vram_libre_antes: None,
                     capas_del_modelo: None,
@@ -806,13 +809,23 @@ mod pruebas {
                 std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
             )
             .unwrap();
-            // Se espera a que se cierre y a que los hilos que leen su salida terminen de leerla.
-            let limite = std::time::Instant::now() + Duration::from_secs(10);
+            // Se espera a que se cierre y a que los hilos que leen su salida terminen de leerla. Si
+            // no pasa en el plazo, la prueba lo dice: con el motor aún vivo, `asegurar_motor_para`
+            // lo daría por arrancando y no fallaría, y el fallo saldría vacío.
+            let inicio = std::time::Instant::now();
             while (servidor.sigue_vivo() || servidor.causa_de_la_lista().is_none())
-                && std::time::Instant::now() < limite
+                && inicio.elapsed() < PLAZO_DEL_MOTOR_QUE_SE_CIERRA
             {
                 std::thread::sleep(Duration::from_millis(20));
             }
+            let vivo = servidor.sigue_vivo();
+            let causa = servidor.causa_de_la_lista();
+            assert!(
+                !vivo && causa.is_some(),
+                "{salida:?}: el motor de prueba no se cerró diciendo su causa en {:?} \
+                 (vivo: {vivo}, causa: {causa:?})",
+                inicio.elapsed()
+            );
             let mut servidor_local = Some(servidor);
             let muestreo = Muestreo::default();
             let terminal = TerminalDeMentira::default();
@@ -842,10 +855,8 @@ mod pruebas {
     /// lo que dijo al cerrarse.
     fn fallo_con_el_motor_caido(anotar: &dyn Fn(&proceso::ServidorLocal)) -> String {
         let carpeta = tempfile::tempdir().unwrap();
-        let puerto = {
-            let libre = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            libre.local_addr().unwrap().port()
-        };
+        let libre = PuertoSinEscucha::reservar();
+        let puerto = libre.numero();
         let ruta_config = carpeta.path().join("programator.toml");
         std::fs::write(
             &ruta_config,
@@ -943,6 +954,24 @@ mod pruebas {
             decidir_motor(ServidorPropio::Mismo { vivo: false }, RechazaLaClave),
             AccionDelMotor::Terminado
         );
+    }
+
+    /// Lo que contesta en el puerto y no es de este usuario no se usa, haya o no servidor propio, y
+    /// no se arranca otro encima.
+    #[test]
+    fn un_servidor_de_otro_usuario_no_se_usa_nunca() {
+        for propio in [
+            ServidorPropio::Ninguno,
+            ServidorPropio::Mismo { vivo: true },
+            ServidorPropio::Mismo { vivo: false },
+            ServidorPropio::Otro,
+        ] {
+            assert_eq!(
+                decidir_motor(propio, proceso::EstadoServidor::DeOtroUsuario),
+                AccionDelMotor::PuertoDeOtroUsuario,
+                "{propio:?}"
+            );
+        }
     }
 
     #[test]
@@ -1188,7 +1217,7 @@ mod pruebas {
     fn el_reparto_del_arranque_lleva_las_capas_de_la_cabecera_del_modelo() {
         let (_dir, ruta) = crate::motor::gguf::pruebas_apoyo::gguf_de_juguete();
         let resolucion = encaje::Resolucion {
-            capas: 3,
+            capas: encaje::CapasPedidas::Fijas(3),
             aviso: String::new(),
             en_cpu: encaje::EnCpu::default(),
         };
@@ -1206,7 +1235,7 @@ mod pruebas {
                 reparto.vram_libre_antes,
                 reparto.capas_del_modelo
             ),
-            (3, Some(5), Some(4))
+            (encaje::CapasPedidas::Fijas(3), Some(5), Some(4))
         );
         let otro = ruta.with_extension("txt");
         std::fs::write(&otro, b"no es un gguf").unwrap();

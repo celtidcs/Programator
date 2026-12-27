@@ -149,6 +149,10 @@ fn comprobar_el_espacio(descarga: &Descarga, carpeta: &Path, desde: u64) -> Resu
 
 /// Copia lo que llega al `.parcial`: detrás de lo que había si se reanuda, o desde cero. Devuelve
 /// lo que se ha escrito. Si la lectura falla, lo escrito se queda.
+///
+/// No escribe más allá del tamaño anunciado: si el servidor manda más, se para ahí, se borra el
+/// `.parcial` (lo que llega no es lo anunciado) y se dice. Sin el corte, un servidor que no
+/// terminara llenaría el disco antes de que la huella pudiera decir nada.
 fn copiar(
     mut lector: Box<dyn Read>,
     parcial: &Path,
@@ -170,7 +174,8 @@ fn copiar(
     let cada = descarga.avisar_cada.max(1);
     let mut siguiente_aviso = (desde / cada).saturating_add(1).saturating_mul(cada);
     let mut trozo = vec![0u8; TAMANO_DEL_TROZO];
-    let mut escritos = 0;
+    let mut escritos: u64 = 0;
+    let restante = descarga.tamano.saturating_sub(desde);
     loop {
         let leidos = match lector.read(&mut trozo) {
             Ok(0) => break,
@@ -186,6 +191,15 @@ fn copiar(
                 )));
             }
         };
+        let cabe = restante.saturating_sub(escritos);
+        if leidos as u64 > cabe {
+            drop(fichero);
+            ficheros::borrar_fichero_si_existe(parcial)?;
+            return Err(Error::Revision(mensajes::descarga_mas_larga(
+                descarga.tamano,
+                parcial,
+            )));
+        }
         fichero
             .write_all(&trozo[..leidos])
             .map_err(error_de_escritura)?;
@@ -261,11 +275,15 @@ impl Fuente for FuenteHttp {
     }
 }
 
-/// La dirección de un fichero de un repositorio.
+/// La dirección de un fichero de un repositorio, con cada tramo del repositorio y del fichero
+/// codificado para la URL: un nombre con `?`, `#` o un espacio pediría otra cosa.
 pub fn url_del_fichero(sitio: &str, repositorio: &str, fichero: &str) -> String {
+    use crate::revision::catalogo::ruta_del_repositorio;
     format!(
-        "{}/{repositorio}/resolve/main/{fichero}",
-        sitio.trim_end_matches('/')
+        "{}/{}/resolve/main/{}",
+        sitio.trim_end_matches('/'),
+        ruta_del_repositorio(repositorio),
+        ruta_del_repositorio(fichero)
     )
 }
 
@@ -386,6 +404,34 @@ mod pruebas {
         assert_eq!(hecha.ruta, destino);
         assert_eq!(hecha.bajados, CONTENIDO.len() as u64);
         assert_eq!(std::fs::read(&destino).unwrap(), CONTENIDO);
+        assert!(!ruta_parcial(&destino).exists());
+    }
+
+    /// Un servidor que manda más de lo anunciado no llena el disco: se corta en el tamaño, se
+    /// borra el `.parcial` y se dice por qué, sin llegar a mirar la huella.
+    #[test]
+    fn lo_que_pasa_del_tamano_anunciado_se_corta() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let destino = carpeta.path().join("m.gguf");
+        let fuente = FuenteFalsa::nueva();
+        let anunciado = &CONTENIDO[..CONTENIDO.len() - 5];
+        let buena = huella(anunciado);
+        let mut avisos = Vec::new();
+        let fallo = descargar(
+            &Descarga {
+                tamano: anunciado.len() as u64,
+                ..descarga(&fuente, &destino, &buena, &sobra_espacio)
+            },
+            &mut |aviso| avisos.push(aviso),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            fallo.contains(&format!("más de los {} bytes anunciados", anunciado.len())),
+            "{fallo}"
+        );
+        assert!(!avisos.contains(&Aviso::CompruebaLaHuella), "{avisos:?}");
+        assert!(!destino.exists());
         assert!(!ruta_parcial(&destino).exists());
     }
 
@@ -540,6 +586,10 @@ mod pruebas {
         assert_eq!(
             url_del_fichero("https://huggingface.co/", "a/b", "m-Q4_K_M.gguf"),
             "https://huggingface.co/a/b/resolve/main/m-Q4_K_M.gguf"
+        );
+        assert_eq!(
+            url_del_fichero("https://h.co", "a/b c", "carpeta/m?#.gguf"),
+            "https://h.co/a/b%20c/resolve/main/carpeta/m%3F%23.gguf"
         );
     }
 

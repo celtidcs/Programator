@@ -9,26 +9,37 @@ herramientas = ["lua"]
 [compilar]
 orden = "lua5.4 -e 'assert(loadfile(\"cola.lua\"))'"
 
+# Todas comparan con lo que observan las mismas pruebas sobre la entrega de referencia, con
+# entradas que salen de una semilla nueva en cada pasada: lo observado no se puede adivinar.
 [[comprobaciones]]
 nombre = "comportamiento_fifo_con_limite"
-orden = "lua5.4 probar.lua comportamiento_fifo_con_limite"
+orden = "lua5.4 probar.lua comportamiento_fifo_con_limite {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "se_reutiliza_tras_vaciarse"
-orden = "lua5.4 probar.lua se_reutiliza_tras_vaciarse"
+orden = "lua5.4 probar.lua se_reutiliza_tras_vaciarse {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "dos_colas_son_independientes"
-orden = "lua5.4 probar.lua dos_colas_son_independientes"
+orden = "lua5.4 probar.lua dos_colas_son_independientes {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "las_instancias_usan_metatabla"
-orden = "lua5.4 probar.lua las_instancias_usan_metatabla"
+orden = "lua5.4 probar.lua las_instancias_usan_metatabla {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "no_crea_variables_globales"
-orden = "lua5.4 probar.lua no_crea_variables_globales"
+orden = "lua5.4 probar.lua no_crea_variables_globales {semilla}"
+con_la_referencia = true
 
+# El tiempo lo mide Programator desde fuera: la referencia tarda décimas de segundo, y una cola
+# con table.remove(t, 1), decenas.
 [[comprobaciones]]
 nombre = "meter_y_sacar_son_de_coste_constante"
-orden = "lua5.4 probar.lua meter_y_sacar_son_de_coste_constante"
+orden = "lua5.4 probar.lua meter_y_sacar_son_de_coste_constante {semilla}"
+con_la_referencia = true
+segundos_maximos = 5

@@ -336,10 +336,10 @@ mod pruebas {
     /// final, no le cambian el texto ni el identificador.
     #[test]
     fn un_encargo_de_encabezado_acaba_en_el_siguiente_latido_o_separador() {
-        let solo = "LATIDO: 2026-12-06 09:46:11\n\n## Para Programator: U1\n\nHaz esto.\n";
+        let solo = "LATIDO: 2026-12-06 10:00:00\n\n## Para Programator: U1\n\nHaz esto.\n";
         let id_solo = detectar("Programator", "a.md", solo)[0].id();
         for detras in [
-            "\nLATIDO: 2026-12-06 09:49:07\n\nOtra cosa.\n",
+            "\nLATIDO: 2026-12-06 10:05:00\n\nOtra cosa.\n",
             "\n---\n\nOtra cosa.\n",
             "\n\n\n",
         ] {
@@ -354,7 +354,7 @@ mod pruebas {
     fn el_texto_cortado_antes_de_la_1_5_0_se_reconoce_solo_si_lo_que_sobra_empieza_en_un_corte() {
         let actual = "U1\n\nHaz esto.";
         assert!(es_el_mismo_cortado_antes(
-            "U1\n\nHaz esto.\n\nLATIDO: 2026-12-06 09:49:07",
+            "U1\n\nHaz esto.\n\nLATIDO: 2026-12-06 10:05:00",
             actual
         ));
         assert!(es_el_mismo_cortado_antes(
@@ -362,7 +362,7 @@ mod pruebas {
             actual
         ));
         assert!(!es_el_mismo_cortado_antes(
-            "U1\n\nHaz esto.\nY más.\nLATIDO: 2026-12-06 09:49:07",
+            "U1\n\nHaz esto.\nY más.\nLATIDO: 2026-12-06 10:05:00",
             actual
         ));
         assert!(!es_el_mismo_cortado_antes("U1\n\nHaz esto.", actual));
@@ -571,22 +571,22 @@ mod pruebas {
     /// Un buzón como los del canal: intervenciones que empiezan con `LATIDO:` y encargos
     /// en una línea, para varios agentes.
     const BUZON_DE_GESTOR: &str = "# Claude\n\n\
-        LATIDO: 2026-11-13 12:22:06\n\n\
-        Para Gemini 1: sigue con VERIF-3.2.0.\n\n\
-        LATIDO: 2026-11-13 13:19:25\n\n\
+        LATIDO: 2026-11-13 12:00:00\n\n\
+        Para Gemini 1: sigue con LOTE-3.2.0.\n\n\
+        LATIDO: 2026-11-13 13:00:00\n\n\
         Para Programator: revisa src/main.rs.\n\
         Busca números sueltos.\n\n\
         Y dime cuántos hay.\n\
         Para Gemini 1: tú no toques nada.\n\n\
-        LATIDO: 2026-11-13 13:41:33\n\n\
-        Hablé con el Director. Para Programator no hay nada más hoy.\n";
+        LATIDO: 2026-11-13 13:30:00\n\n\
+        Hablé con el cliente. Para Programator no hay nada más hoy.\n";
 
     #[test]
     fn una_linea_para_programator_es_un_encargo_hasta_la_siguiente_linea_para() {
         let encargos = detectar("Programator", "claude.md", BUZON_DE_GESTOR);
 
         // El segundo es «Para Programator no hay nada más hoy», a mitad de frase: con las reglas de
-        // Gestor Agentes también es un encargo (acuerdo del 22/11/2026).
+        // Gestor Agentes también es un encargo.
         assert_eq!(encargos.len(), 2, "{encargos:?}");
         assert_eq!(
             encargos[0].texto,
@@ -602,14 +602,14 @@ mod pruebas {
         let sin_para = detectar(
             "Programator",
             "claude.md",
-            "LATIDO: 2026-11-13 13:41:33\n\nSe lo diré luego a Programator.\n",
+            "LATIDO: 2026-11-13 13:30:00\n\nSe lo diré luego a Programator.\n",
         );
         assert!(sin_para.is_empty(), "{sin_para:?}");
 
         let a_mitad = detectar(
             "Programator",
             "claude.md",
-            "LATIDO: 2026-11-13 13:41:33\n\nHablé con el Director. Para Programator: x.\n",
+            "LATIDO: 2026-11-13 13:30:00\n\nHablé con el cliente. Para Programator: x.\n",
         );
         assert_eq!(a_mitad.len(), 1, "{a_mitad:?}");
         assert_eq!(a_mitad[0].cuerpo("Programator"), "x.");
@@ -781,20 +781,17 @@ mod pruebas {
         );
     }
 
-    /// Las líneas reales del 04/12/2026: los informes de un agente citaban encargos y
-    /// Programator los atendió como suyos.
+    /// Un informe que cita encargos no los encarga: antes, Programator los atendía como suyos.
     #[test]
     fn las_citas_de_un_informe_no_son_encargos() {
-        let informe = "LATIDO: 2026-11-22 19:23:08\n\
-             Para Claude 2: informe de la prueba.\n\
-             Ese encargo no se atendió (7a). Lo reenvié, con el mismo texto, como intervención \
-             nueva con LATIDO 19:12:03 y la primera línea «Para Programator: módulo de operaciones \
-             aritméticas (reenvío: el anterior quedó en tu instantánea inicial).». Este sí se \
-             atendió.\n\
-             - Publiqué «para Gemini 2: cancelar: P4-COLA» y «Para Programator: cancelar: \
-             P4-LARGO».\n\
-             - El encargo `Para Programator: escribe es_palindromo` salió bien.\n";
-        assert!(detectar("Programator", "probador.md", informe).is_empty());
+        let informe = "LATIDO: 2026-11-22 10:00:00\n\
+             Para Codex 2: resumen del día.\n\
+             Volví a pedir la tabla con otra línea, «Para Programator: ordena la lista (segundo \
+             intento: la primera iba sin columnas).», y esa ya salió.\n\
+             - Retiré dos con «para Gemini 2: cancelar: COLA-1» y «Para Programator: cancelar: \
+             LARGO-1».\n\
+             - Terminado: `Para Programator: escribe suma_de_pares`.\n";
+        assert!(detectar("Programator", "codex.md", informe).is_empty());
     }
 
     /// Una cita dentro de un encargo de verdad no lo corta: sigue entero hasta el siguiente latido.

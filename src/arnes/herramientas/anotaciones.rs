@@ -1,8 +1,8 @@
 //! Lo que el modelo deja anotado para el canal: `publicar` y `reservar`.
 //!
 //! `publicar` no escribe todavía: deja el cuerpo pendiente para que la sesión lo publique al cerrar
-//! el ciclo. `reservar` anota en `estado.md` la ruta relativa que el modelo pidió, nunca la
-//! absoluta, y recuerda la línea para quitarla al cerrar el encargo.
+//! el ciclo. `reservar` anota en `estado.md` la ruta pedida, relativa a la carpeta de trabajo,
+//! nunca la absoluta, y recuerda la línea para quitarla al cerrar el encargo.
 
 use super::auditoria::corregir_lineas_de_auditoria;
 use super::error::denegacion_por_el_fallo;
@@ -33,20 +33,22 @@ impl Repertorio<'_> {
             Err(d) => return d,
         };
 
-        // `Ambito::resolver` actúa aquí de portero, no de traductor: solo comprueba que la ruta cae
-        // dentro del ámbito (admite ficheros que todavía no existen). Lo que se anota en
-        // `estado.md` es la ruta relativa tal como la escribió el modelo, nunca la absoluta que
-        // devuelve el resolutor — `estado.md` es un fichero compartido y una ruta absoluta de este
-        // disco ahí sería ruido y filtraría la estructura de la máquina al canal.
-        if let Err(e) = self.ambito.resolver(ruta) {
-            return denegacion_por_el_fallo(ruta, &e);
-        }
+        // `Ambito::resolver` comprueba que la ruta cae dentro del ámbito (admite ficheros que
+        // todavía no existen). Lo que se anota en `estado.md` es la ruta resuelta relativa a la
+        // carpeta de trabajo, aunque el modelo la escribiera absoluta, nunca la absoluta: es un
+        // fichero compartido y una ruta absoluta de este disco ahí sería ruido y filtraría la
+        // estructura de la máquina al canal.
+        let resuelta = match self.ambito.resolver(ruta) {
+            Ok(resuelta) => resuelta,
+            Err(e) => return denegacion_por_el_fallo(ruta, &e),
+        };
+        let anotada = relativa_al_ambito(&resuelta, self.ambito.raiz(), ruta);
 
         let cuando = crate::protocolo::marca_de_tiempo_actual();
         let reserva = crate::protocolo::estado::Reserva {
             agente: self.canal.yo(),
             cuando: &cuando,
-            ruta,
+            ruta: &anotada,
             motivo,
         };
         match crate::protocolo::anotar_reserva(&self.canal.ruta_estado(), &reserva) {
@@ -60,5 +62,19 @@ impl Repertorio<'_> {
             // ruta no puede acabar en el canal si el modelo cita la denegación.
             Err(e) => denegacion_por_el_fallo(ruta, &e),
         }
+    }
+}
+
+/// La ruta que se anota en `estado.md`: la resuelta, relativa a la carpeta de trabajo y con `/`,
+/// también si el modelo la pidió absoluta. Si por lo que sea no colgara de la raíz (no pasa: el
+/// ámbito ya lo comprobó), la que pidió el modelo.
+fn relativa_al_ambito(resuelta: &std::path::Path, raiz: &std::path::Path, pedida: &str) -> String {
+    match resuelta.strip_prefix(raiz) {
+        Ok(debajo) if !debajo.as_os_str().is_empty() => debajo
+            .components()
+            .map(|tramo| tramo.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        _ => pedida.to_string(),
     }
 }

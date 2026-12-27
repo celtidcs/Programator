@@ -43,6 +43,7 @@ impl Ambito {
         if !normalizada.starts_with(&self.raiz) {
             return Err(Error::FueraDeAmbito(unida));
         }
+        comprobar_los_tramos(&normalizada, &self.raiz)?;
 
         // La canonización decide siempre, exista o no el fichero final: se aplica sobre el
         // ancestro existente más profundo (en el peor caso, `self.raiz`, que ya existe porque
@@ -63,6 +64,27 @@ impl Ambito {
         }
         Ok(real)
     }
+}
+
+/// Cada tramo de `ruta` por debajo de `raiz` tiene que valer como nombre de fichero en Windows
+/// (`plataforma::nombres`), en todos los sistemas: la escritura va por la ruta extendida, que
+/// crea `sub.` o `a.rs:flujo` tal cual, pero el comprobador y quien lea el canal lo harían por la
+/// ruta de Win32, que leería otro fichero. La raíz no se mira: es la carpeta de trabajo, ya elegida.
+fn comprobar_los_tramos(ruta: &Path, raiz: &Path) -> Resultado<()> {
+    let Ok(debajo) = ruta.strip_prefix(raiz) else {
+        return Err(Error::FueraDeAmbito(ruta.to_path_buf()));
+    };
+    for componente in debajo.components() {
+        if let Component::Normal(tramo) = componente {
+            crate::plataforma::nombres::comprobar_tramo(&tramo.to_string_lossy()).map_err(
+                |motivo| Error::NombreNoValido {
+                    ruta: ruta.to_path_buf(),
+                    motivo: motivo.to_string(),
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Elimina `.` y resuelve `..` de forma puramente textual, sin tocar el disco.

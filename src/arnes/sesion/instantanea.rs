@@ -34,7 +34,9 @@ pub fn tomar_instantanea_inicial(carpeta: &Path, agente: &str) -> Resultado<Inst
         return Ok(Instantanea::YaHabia);
     }
     let canal = Canal::nuevo(carpeta, agente)?;
-    let propio = std::fs::read_to_string(canal.ruta_buzon(agente)).unwrap_or_default();
+    // Por su nombre real en el canal: en Linux, `Programator.md` no es `programator.md`. Un buzón
+    // que no existe es uno sin respuestas; uno que no se deja leer es un fallo, y se dice.
+    let propio = crate::ficheros::leer_si_existe(&canal.ruta_del_buzon_propio())?;
     let carpeta_encargos = carpeta_de_los_encargos(carpeta, agente);
     let mut registro = RegistroLectura::default();
     let instantanea = if crate::protocolo::tiene_intervenciones(&propio) {

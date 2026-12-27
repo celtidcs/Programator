@@ -150,7 +150,7 @@ mod pruebas {
         assert_eq!(lo_medido(&aqui, None, &fila(Some("abc"))), None);
     }
 
-    /// Auditoría de la 1.4.0: el mismo repositorio y fichero con otra huella es otro modelo.
+    /// El mismo repositorio y fichero con otra huella es otro modelo.
     #[test]
     fn con_otra_huella_el_mismo_origen_no_cuenta() {
         let registro = Registro {

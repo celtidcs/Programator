@@ -13,17 +13,17 @@ use crate::motor::mensajes;
 
 /// Lo que escribe llama.cpp cuando no puede cargar un modelo:
 /// `LLAMA_LOG_ERROR("%s: error loading model: %s\n", ...)` en `llama_model_load`
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama.cpp#L374).
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama.cpp#L374).
 const SENAL_DE_CARGA_FALLIDA: &str = "error loading model: ";
 
 /// La causa cuando no conoce la arquitectura
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-model.cpp#L436).
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-model.cpp#L441).
 const SENAL_DE_ARQUITECTURA: &str = "unknown model architecture: '";
 
 /// La causa cuando no conoce el pre-tokenizador
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-vocab.cpp#L2787), envuelta en
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-vocab.cpp#L2824), envuelta en
 /// «error loading model vocabulary: »
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama.cpp#L357).
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama.cpp#L357).
 const SENAL_DE_PRE_TOKENIZADOR: &str = "unknown pre-tokenizer type: '";
 
 /// El cierre del nombre en las dos causas.

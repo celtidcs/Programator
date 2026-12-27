@@ -9,24 +9,28 @@
 //! `motor::mensajes`. Lo que este módulo **no** hace en ningún punto: preguntar al sistema gráfico
 //! (la GPU llega por parámetro, nunca por `hardware::describir_gpu()`) ni lanzar ningún proceso.
 
+mod arquitecturas;
 mod cache;
 mod calculo;
 mod en_cpu;
+mod estado;
+mod memoria;
 mod reparto;
 
+pub use arquitecturas::{trato_de_la_memoria, TratoDeLaMemoria};
 pub use en_cpu::EnCpu;
 
 use super::cabida::{cabida, por_que_no_se_puede_usar, Cabida, FicheroDelModelo};
 use super::gguf;
 use super::hardware::Gpu;
 use super::mensajes::{
-    self, aviso_capas_bajadas, aviso_con_en_cpu, aviso_con_tope, aviso_de_medida,
-    aviso_tope_sin_tarjeta, redactar_aviso,
+    self, aviso_capas_bajadas, aviso_capas_bajadas_por_los_pesos, aviso_con_en_cpu, aviso_con_tope,
+    aviso_de_medida, aviso_tope_sin_tarjeta, redactar_aviso,
 };
 use crate::config::{CapasEnCpu, CapasGpu, MotorConfig, RepartoDeMemoria};
 use crate::unidades::BYTES_POR_MIB;
 use calculo::{calcular_con_el_informe, Calculo};
-use reparto::{capas_para_llama, capas_que_caben};
+use reparto::{capas_para_llama, capas_que_caben, capas_que_caben_por_los_pesos};
 use std::path::Path;
 
 /// Cuánto del modelo cabe en la GPU.
@@ -40,18 +44,66 @@ pub enum Encaje {
     Parcial { en_gpu: u32, total: u32 },
     /// No cabe ni la primera capa.
     NadaEnGpu,
-    /// Falta un dato para calcular. Quien llame usa el valor configurado.
+    /// La arquitectura `arquitectura` reserva su memoria de una forma que Programator no calcula
+    /// (`MEMORIA_SIN_CALCULAR`), pero los pesos se leyeron. `por_los_pesos` son las capas que
+    /// caben contando solo los pesos y la salida, sin caché ni búfer de cálculo: una cota, porque
+    /// con la memoria de verdad nunca caben más.
+    SinCalcularLaMemoria {
+        arquitectura: String,
+        por_los_pesos: CapasPorLosPesos,
+    },
+    /// Falta un dato para calcular (sin tarjeta medida, o un GGUF que no se deja leer). Quien
+    /// llame usa el valor configurado.
     NoCalculable { motivo: String },
+}
+
+/// Cuántas de las `total` capas de un modelo caben en la tarjeta contando solo sus pesos y los de
+/// la salida. `en_gpu <= total`; con `en_gpu == total` caben todas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapasPorLosPesos {
+    pub en_gpu: u32,
+    pub total: u32,
 }
 
 /// Lo que Programator pedía antes de que existiera el encaje. Es el valor al que se vuelve cuando
 /// `"auto"` no puede calcular nada: degradar a lo de siempre es mejor que negarse a arrancar.
 pub(crate) const CAPAS_SI_NO_SE_SABE: u32 = 99;
 
-/// El número de capas que va a `--n-gpu-layers` y la explicación de por qué.
+/// Lo que se pide a `llama-server` para las capas de la tarjeta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapasPedidas {
+    /// Este número en `--n-gpu-layers`, decidido por el encaje o escrito en `capas_gpu`. Como lo
+    /// decide Programator, el ajuste de `llama-server` se apaga.
+    Fijas(u32),
+    /// Las ajusta `llama-server` (`--n-gpu-layers auto --fit on`) dejando libres `margen_mib` MiB
+    /// de la tarjeta (`--fit-target`). Solo con `capas_gpu = "auto"`, una arquitectura cuya
+    /// memoria Programator no calcula y nada repartido a la CPU.
+    AjustaElMotor { margen_mib: u64 },
+}
+
+impl CapasPedidas {
+    /// El número que va a `--n-gpu-layers`, si lo decidió Programator; `None` si lo ajusta el
+    /// motor y no se sabe hasta que carga.
+    pub fn numero(self) -> Option<u32> {
+        match self {
+            CapasPedidas::Fijas(capas) => Some(capas),
+            CapasPedidas::AjustaElMotor { .. } => None,
+        }
+    }
+}
+
+/// Un número fijo de capas es igual a ese número; las que ajusta el motor no son iguales a
+/// ninguno.
+impl PartialEq<u32> for CapasPedidas {
+    fn eq(&self, otro: &u32) -> bool {
+        self.numero() == Some(*otro)
+    }
+}
+
+/// Las capas que van a `--n-gpu-layers` y la explicación de por qué.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolucion {
-    pub capas: u32,
+    pub capas: CapasPedidas,
     /// Qué contar al usuario. Nunca vacío: si no hay nada que avisar, dice que cabe entero.
     pub aviso: String,
     /// Las capas cuyos expertos y cuyas FFN se quedan en la CPU, con `"auto"` ya resuelto.
@@ -82,17 +134,21 @@ pub struct MedidaDelBanco {
 /// menor entre la libre y el tope, y un número fijo que no quepa en el tope se baja a lo que cabe.
 /// Con `"auto"` y una medida del banco que valga para esta configuración y quepa, se usan las capas
 /// medidas: salen de lo que ocupó de verdad, no de un cálculo.
+///
+/// `Err` trae el motivo, ya redactado, cuando con esta configuración no se puede cargar el modelo
+/// ([`pide_un_numero`]). Es lo único que decide si se carga: todo el que lanza el motor o cuenta
+/// cómo se lanzaría pasa por aquí.
 pub fn resolver(
     config: &MotorConfig,
     modelo: &Path,
     gpu: Option<&Gpu>,
     medida: Option<&MedidaDelBanco>,
-) -> Resolucion {
+) -> Result<Resolucion, String> {
     let tope = config
         .vram_maxima_mib
         .map(|mib| mib.saturating_mul(BYTES_POR_MIB));
     match config.capas_gpu {
-        CapasGpu::Fijas(n) => resolver_fijas(config, modelo, gpu, n, tope),
+        CapasGpu::Fijas(n) => Ok(resolver_fijas(config, modelo, gpu, n, tope)),
         CapasGpu::Auto => resolver_auto(config, modelo, gpu, medida, tope),
     }
 }
@@ -124,11 +180,24 @@ pub fn cabida_en_el_equipo(
     tope_ram: Option<u64>,
 ) -> Cabida {
     let calculo = calculo_en_tarjeta(config, modelo, gpu);
+    if let Some(arquitectura) = pide_un_numero(config, &calculo) {
+        return Cabida::NecesitaCapasFijas {
+            arquitectura: arquitectura.to_string(),
+        };
+    }
     let Some(tope) = tope_ram else {
         return cabida(&calculo.encaje);
     };
-    if let Encaje::NoCalculable { motivo } = &calculo.encaje {
-        return Cabida::NoSeSabe(motivo.clone());
+    match &calculo.encaje {
+        Encaje::NoCalculable { motivo } => return Cabida::NoSeSabe(motivo.clone()),
+        Encaje::SinCalcularLaMemoria {
+            arquitectura,
+            por_los_pesos,
+        } => {
+            let ram = ram_minima_de_los_pesos(modelo, *por_los_pesos, calculo.en_cpu);
+            return cabida_con_la_ram_minima(arquitectura, ram, tope);
+        }
+        _ => {}
     }
     let capas = capas_para_llama(&calculo.encaje, CAPAS_SI_NO_SE_SABE);
     let Some(en_ram) = ram_calculada(config, modelo, capas, calculo.en_cpu) else {
@@ -167,6 +236,83 @@ pub fn por_que_no_se_atiende(
     }
     let cabida = gpu.map(|gpu| cabida_en_el_equipo(config, modelo, gpu, tope_ram));
     por_que_no_se_puede_usar(modelo, FicheroDelModelo::Esta, cabida.as_ref())
+}
+
+/// Lo mínimo que deja en la RAM un modelo cuya memoria no se calcula: los pesos que se quedan
+/// fuera aunque suban todas las capas que caben contando solo los pesos (`por_los_pesos`). La
+/// caché y lo demás que reserve el motor van aparte, así que la RAM de verdad nunca es menor.
+/// `None` si el modelo no se deja leer.
+fn ram_minima_de_los_pesos(
+    modelo: &Path,
+    por_los_pesos: CapasPorLosPesos,
+    en_cpu: EnCpu,
+) -> Option<u64> {
+    let informe = gguf::leer_modelo(modelo).ok()?;
+    let capas = capas_para_llama(&encaje_de_los_pesos(por_los_pesos), 0);
+    calculo::ram_de_los_pesos(&informe, capas, en_cpu)
+}
+
+/// El encaje que corresponde a las capas que caben contando solo los pesos.
+fn encaje_de_los_pesos(por_los_pesos: CapasPorLosPesos) -> Encaje {
+    let CapasPorLosPesos { en_gpu, total } = por_los_pesos;
+    match en_gpu {
+        0 => Encaje::NadaEnGpu,
+        _ if en_gpu >= total => Encaje::Completo { total },
+        _ => Encaje::Parcial { en_gpu, total },
+    }
+}
+
+/// La cabida de un modelo cuya memoria no se calcula, con un tope de RAM: si lo mínimo que deja
+/// en la RAM (`ram`) ya pasa del tope, no cabe, como cualquier otro modelo; si no, no se sabe y
+/// en la duda se intenta.
+fn cabida_con_la_ram_minima(arquitectura: &str, ram: Option<u64>, tope: u64) -> Cabida {
+    match ram {
+        Some(ram) if ram > tope => Cabida::NoCabeEnLaRam {
+            necesita_mib: ram / BYTES_POR_MIB,
+            tope_mib: tope / BYTES_POR_MIB,
+        },
+        _ => Cabida::NoSeSabe(mensajes::memoria_sin_calcular(arquitectura)),
+    }
+}
+
+/// La arquitectura del modelo si, con esta configuración, no hay forma segura de decidir sus capas:
+/// `capas_gpu = "auto"`, una arquitectura cuya memoria Programator no calcula y algo repartido a la
+/// CPU, que impide a `llama-server` ajustarlas. Hace falta un número en `capas_gpu`. Es la única
+/// condición: la usan la carga ([`resolver`]) y la cabida ([`cabida_en_el_equipo`]).
+fn pide_un_numero<'a>(config: &MotorConfig, calculo: &'a Calculo) -> Option<&'a str> {
+    match &calculo.encaje {
+        Encaje::SinCalcularLaMemoria { arquitectura, .. }
+            if config.capas_gpu == CapasGpu::Auto
+                && !el_motor_puede_ajustar(config, calculo.en_cpu) =>
+        {
+            Some(arquitectura)
+        }
+        _ => None,
+    }
+}
+
+/// Si `llama-server` puede ajustar las capas: su ajuste se cancela en cuanto algo reparte tensores
+/// a la CPU (`--n-cpu-moe`, `--n-cpu-ffn` u `--override-tensor`, que ponen
+/// `tensor_buft_overrides`;
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/common/fit.cpp#L571-L572, igual en b10993,
+/// #L484-L485). `en_cpu` son los expertos y las FFN ya resueltos.
+fn el_motor_puede_ajustar(config: &MotorConfig, en_cpu: EnCpu) -> bool {
+    en_cpu == EnCpu::default() && config.reparto.tensores_en_cpu.is_empty()
+}
+
+/// Lo que se deja libre en la tarjeta cuando ajusta las capas `llama-server` (`--fit-target`, en
+/// MiB): el margen de Programator más lo que el tope `vram_maxima_mib` deja fuera de la memoria
+/// libre, redondeado hacia arriba para no pasarse del tope.
+fn margen_del_ajuste(config: &MotorConfig, gpu: &Gpu) -> u64 {
+    let fuera_del_tope = config
+        .vram_maxima_mib
+        .map(|mib| {
+            gpu.vram_libre
+                .saturating_sub(mib.saturating_mul(BYTES_POR_MIB))
+        })
+        .unwrap_or(0)
+        .div_ceil(BYTES_POR_MIB);
+    config.margen_vram_mib.saturating_add(fuera_del_tope)
 }
 
 /// Los bytes que deja en la RAM una carga con `capas` en la tarjeta y `en_cpu` en la CPU. `None`
@@ -218,20 +364,23 @@ fn resolver_auto(
     gpu: Option<&Gpu>,
     medida: Option<&MedidaDelBanco>,
     tope: Option<u64>,
-) -> Resolucion {
+) -> Result<Resolucion, String> {
     let vista = gpu.map(|g| con_tope(g, tope));
     let tope_que_cuenta = tope_que_se_aplica(config, gpu);
     if let (Some(vista), Some(medida)) = (vista.as_ref(), medida) {
         if medida_aplicable(config, medida, vista.vram_libre) {
-            return Resolucion {
-                capas: medida.capas,
+            return Ok(Resolucion {
+                capas: CapasPedidas::Fijas(medida.capas),
                 // El aviso cuenta la libre de verdad, no la recortada al tope: el tope va aparte.
                 aviso: aviso_de_medida(medida, gpu.unwrap_or(vista), tope_que_cuenta),
                 en_cpu: EnCpu::default(),
-            };
+            });
         }
     }
     let calculo = calcular(config, modelo, vista.as_ref());
+    if let Some(arquitectura) = pide_un_numero(config, &calculo) {
+        return Err(mensajes::necesita_capas_fijas(arquitectura));
+    }
     let mut aviso = aviso_del_calculo(&calculo, vista.as_ref(), &config.reparto);
     if let Some(mib) = tope_que_cuenta {
         aviso = if gpu.is_some() {
@@ -240,11 +389,28 @@ fn resolver_auto(
             aviso_tope_sin_tarjeta(&aviso, mib)
         };
     }
-    Resolucion {
-        capas: capas_para_llama(&calculo.encaje, CAPAS_SI_NO_SE_SABE),
+    let (capas, aviso) = match (&calculo.encaje, gpu) {
+        // Con una arquitectura cuya memoria Programator no calcula, las capas las ajusta
+        // `llama-server`, que mide la memoria con el propio llama.cpp. El contexto lo fija
+        // Programator (`--ctx-size`), y el ajuste no lo toca
+        // (https://github.com/ggml-org/llama.cpp/blob/b13368/common/fit.cpp#L542).
+        (Encaje::SinCalcularLaMemoria { .. }, Some(gpu)) => {
+            let margen_mib = margen_del_ajuste(config, gpu);
+            (
+                CapasPedidas::AjustaElMotor { margen_mib },
+                mensajes::aviso_con_el_ajuste_del_motor(&aviso, margen_mib),
+            )
+        }
+        _ => (
+            CapasPedidas::Fijas(capas_para_llama(&calculo.encaje, CAPAS_SI_NO_SE_SABE)),
+            aviso,
+        ),
+    };
+    Ok(Resolucion {
+        capas,
         aviso,
         en_cpu: calculo.en_cpu,
-    }
+    })
 }
 
 /// El aviso del cálculo, con lo que `"auto"` dejó en la CPU.
@@ -272,14 +438,14 @@ fn resolver_fijas(
     let (Some(tope), Some(mib)) = (tope, config.vram_maxima_mib) else {
         // Sin tope, un número escrito en el TOML se transcribe tal cual: como mucho se avisa.
         return Resolucion {
-            capas: fijadas,
+            capas: CapasPedidas::Fijas(fijadas),
             aviso: de_las_fijadas,
             en_cpu,
         };
     };
     let Some(gpu) = gpu else {
         return Resolucion {
-            capas: fijadas,
+            capas: CapasPedidas::Fijas(fijadas),
             aviso: aviso_tope_sin_tarjeta(&de_las_fijadas, mib),
             en_cpu,
         };
@@ -290,15 +456,23 @@ fn resolver_fijas(
     en_el_tope.vram_libre = tope;
     let del_tope = calcular(config, modelo, Some(&en_el_tope));
     // Con tope, lo que va a la CPU se decide contra el tope, igual que las capas: un "auto"
-    // calculado con toda la memoria libre podría no caber en él.
-    match capas_que_caben(&del_tope.encaje) {
-        Some(caben) if fijadas > caben => Resolucion {
-            capas: caben,
+    // calculado con toda la memoria libre podría no caber en él. Con una arquitectura cuya memoria
+    // no se calcula, la cota son los pesos: con ellos solos ya no caben más.
+    let calculadas = capas_que_caben(&del_tope.encaje);
+    let por_los_pesos = capas_que_caben_por_los_pesos(&del_tope.encaje);
+    match (calculadas, por_los_pesos) {
+        (Some(caben), _) if fijadas > caben => Resolucion {
+            capas: CapasPedidas::Fijas(caben),
             aviso: aviso_capas_bajadas(&aviso, mib, fijadas, caben),
             en_cpu: del_tope.en_cpu,
         },
+        (_, Some(caben)) if fijadas > caben => Resolucion {
+            capas: CapasPedidas::Fijas(caben),
+            aviso: aviso_capas_bajadas_por_los_pesos(&aviso, mib, fijadas, caben),
+            en_cpu: del_tope.en_cpu,
+        },
         _ => Resolucion {
-            capas: fijadas,
+            capas: CapasPedidas::Fijas(fijadas),
             aviso: de_las_fijadas,
             en_cpu: del_tope.en_cpu,
         },
@@ -363,6 +537,16 @@ mod pruebas_resolver {
     use crate::motor::gguf::tensores::pruebas_apoyo::{
         escribir_temporal, fichero_con_tensores, gguf_de_juguete, ValorPrueba,
     };
+
+    /// `resolver` cuando carga: las pruebas de este módulo esperan una carga, no el rechazo.
+    fn resolver(
+        config: &MotorConfig,
+        modelo: &Path,
+        gpu: Option<&Gpu>,
+        medida: Option<&MedidaDelBanco>,
+    ) -> Resolucion {
+        super::resolver(config, modelo, gpu, medida).unwrap()
+    }
 
     /// El GGUF de juguete tiene cuatro capas de 1 MiB, 256 KiB fuera de capa, 512 de embedding,
     /// 8 cabezas y 2 de KV. Con `contexto` bajo, el caché es despreciable y manda el peso.
@@ -512,7 +696,10 @@ mod pruebas_resolver {
         );
 
         assert_eq!(resolucion.en_cpu, EnCpu::default());
-        assert!(resolucion.capas < 4, "{resolucion:?}");
+        assert!(
+            resolucion.capas.numero().is_some_and(|capas| capas < 4),
+            "{resolucion:?}"
+        );
     }
 
     #[test]
@@ -818,8 +1005,14 @@ mod pruebas_resolver {
         let mut cuatro = config(CapasGpu::Auto, 2048);
         cuatro.paralelo = 4;
 
-        let con_una = resolver(&una, &ruta, Some(&tarjeta), None).capas;
-        let con_cuatro = resolver(&cuatro, &ruta, Some(&tarjeta), None).capas;
+        let con_una = resolver(&una, &ruta, Some(&tarjeta), None)
+            .capas
+            .numero()
+            .unwrap();
+        let con_cuatro = resolver(&cuatro, &ruta, Some(&tarjeta), None)
+            .capas
+            .numero()
+            .unwrap();
 
         assert!(con_una > 0, "con 5 MB tiene que subir algo: {con_una}");
         assert_eq!(
@@ -1351,6 +1544,367 @@ mod pruebas_resolver {
             !resolucion.aviso.to_lowercase().contains("gpu dedicada"),
             "no puede confundirse con el motivo de falta de GPU, que es otra rama: {}",
             resolucion.aviso
+        );
+    }
+}
+
+#[cfg(test)]
+mod pruebas_sin_calcular {
+    //! Pruebas del encaje de las arquitecturas cuya memoria Programator no calcula: lo que caben
+    //! por los pesos, las capas que ajusta `llama-server`, el reparto que se lo impide y la cota de
+    //! la RAM.
+
+    use super::*;
+    use crate::motor::gguf::tensores::pruebas_apoyo::{
+        escribir_temporal, fichero_con_tensores, TensorPrueba, ValorPrueba,
+    };
+
+    /// `resolver` cuando carga: las pruebas de este módulo esperan una carga, no el rechazo.
+    fn resolver(
+        config: &MotorConfig,
+        modelo: &Path,
+        gpu: Option<&Gpu>,
+        medida: Option<&MedidaDelBanco>,
+    ) -> Resolucion {
+        super::resolver(config, modelo, gpu, medida).unwrap()
+    }
+
+    const MIB: u64 = BYTES_POR_MIB;
+
+    /// La configuración del motor con un contexto pequeño, el margen `margen_mib` y lo que diga
+    /// `resto`, escrito como en `[motor]`.
+    fn motor(margen_mib: u64, resto: &str) -> MotorConfig {
+        let toml = format!(
+            "[motor]\nmodelo = \"m.gguf\"\ncontexto = 512\nmargen_vram_mib = {margen_mib}\n{resto}"
+        );
+        let config: crate::config::Config = toml::from_str(&toml).unwrap();
+        config.motor
+    }
+
+    /// Cuatro capas de 1 MiB de pesos y 64 KiB fuera de capa, con la arquitectura `arquitectura`.
+    fn gguf(arquitectura: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let f32_de = |bytes: u64| vec![bytes / 4];
+        let mut tensores: Vec<TensorPrueba> = (0..4)
+            .map(|capa| TensorPrueba {
+                nombre: format!("blk.{capa}.ffn_up.weight"),
+                dimensiones: f32_de(MIB),
+                tipo: 0,
+            })
+            .collect();
+        tensores.push(TensorPrueba {
+            nombre: "token_embd.weight".to_string(),
+            dimensiones: f32_de(64 * 1024),
+            tipo: 0,
+        });
+        let clave = |sufijo: &str| format!("{arquitectura}.{sufijo}");
+        let claves = [
+            clave("block_count"),
+            clave("embedding_length"),
+            clave("attention.head_count"),
+            clave("attention.head_count_kv"),
+            clave("context_length"),
+        ];
+        let pares = vec![
+            (
+                "general.architecture",
+                ValorPrueba::Cadena(arquitectura.into()),
+            ),
+            (claves[0].as_str(), ValorPrueba::U32(4)),
+            (claves[1].as_str(), ValorPrueba::U32(512)),
+            (claves[2].as_str(), ValorPrueba::U32(8)),
+            (claves[3].as_str(), ValorPrueba::U32(2)),
+            (claves[4].as_str(), ValorPrueba::U32(32_768)),
+        ];
+        escribir_temporal(&fichero_con_tensores(&pares, &tensores, 32))
+    }
+
+    fn tarjeta(libre: u64, total: u64) -> Gpu {
+        Gpu {
+            nombre: "inventada".to_string(),
+            vram_total: total,
+            vram_libre: libre,
+        }
+    }
+
+    fn por_los_pesos(en_gpu: u32) -> Encaje {
+        Encaje::SinCalcularLaMemoria {
+            arquitectura: "kimi-linear".to_string(),
+            por_los_pesos: CapasPorLosPesos { en_gpu, total: 4 },
+        }
+    }
+
+    /// Sin saber la memoria de la arquitectura, el encaje cuenta las capas que caben con sus pesos
+    /// y la salida, y no la confunde con un modelo que no se deja calcular.
+    #[test]
+    fn el_encaje_cuenta_las_capas_que_caben_por_los_pesos() {
+        let (_d, kimi) = gguf("kimi-linear");
+        let config = motor(0, "");
+        let encaje = |bytes| encaje_en_tarjeta(&config, &kimi, &tarjeta(bytes, bytes));
+        assert_eq!(encaje(8 * MIB), por_los_pesos(4));
+        assert_eq!(encaje(5 * MIB / 2), por_los_pesos(2));
+        assert_eq!(encaje(MIB), por_los_pesos(0));
+        // El margen se descuenta también aquí: de 8 MiB, con 5 de margen, quedan 3.
+        let con_margen = encaje_en_tarjeta(&motor(5, ""), &kimi, &tarjeta(8 * MIB, 8 * MIB));
+        assert_eq!(con_margen, por_los_pesos(2));
+    }
+
+    /// El tope de VRAM baja también un número fijo de capas con una arquitectura cuya memoria no se
+    /// calcula, con los pesos como cota, y lo dice; antes se pedían las 99 escritas.
+    #[test]
+    fn el_tope_baja_las_capas_fijas_tambien_sin_calcular_la_memoria() {
+        let config = motor(0, "capas_gpu = 99\nvram_maxima_mib = 2\n");
+        let grande = tarjeta(1 << 30, 1 << 30);
+        for arquitectura in ["llama", "kimi-linear"] {
+            let (_d, modelo) = gguf(arquitectura);
+            let resolucion = resolver(&config, &modelo, Some(&grande), None);
+            let pedidas = resolucion.capas.numero().unwrap();
+            assert!(pedidas < 99, "{arquitectura}: {resolucion:?}");
+            assert!(
+                resolucion.aviso.contains("no caben en el tope"),
+                "{arquitectura}: {}",
+                resolucion.aviso
+            );
+        }
+        let (_d, kimi) = gguf("kimi-linear");
+        let resolucion = resolver(&config, &kimi, Some(&grande), None);
+        let mut en_el_tope = grande.clone();
+        en_el_tope.vram_libre = 2 * MIB;
+        let cota = capas_que_caben_por_los_pesos(&encaje_en_tarjeta(&config, &kimi, &en_el_tope));
+        assert_eq!(resolucion.capas.numero(), cota);
+        assert!(
+            resolucion.aviso.contains("contando solo sus pesos"),
+            "{}",
+            resolucion.aviso
+        );
+        // Si caben por los pesos, el número escrito se respeta, también si es justo la cota.
+        let justas = cota.unwrap();
+        let justo = motor(0, &format!("capas_gpu = {justas}\nvram_maxima_mib = 2\n"));
+        let resolucion = resolver(&justo, &kimi, Some(&grande), None);
+        assert_eq!(resolucion.capas, justas);
+        assert!(
+            !resolucion.aviso.contains("no caben en el tope"),
+            "{}",
+            resolucion.aviso
+        );
+        let holgado = motor(0, "capas_gpu = 3\nvram_maxima_mib = 64\n");
+        let resolucion = resolver(&holgado, &kimi, Some(&grande), None);
+        assert_eq!(resolucion.capas, 3u32);
+    }
+
+    /// Las capas que caben por los pesos se pasan a `--n-gpu-layers` como un encaje: todas, con la
+    /// salida; algunas; o ninguna.
+    #[test]
+    fn las_capas_por_los_pesos_son_el_encaje_que_les_corresponde() {
+        let encaje = |en_gpu| encaje_de_los_pesos(CapasPorLosPesos { en_gpu, total: 4 });
+        assert_eq!(encaje(4), Encaje::Completo { total: 4 });
+        assert_eq!(
+            encaje(2),
+            Encaje::Parcial {
+                en_gpu: 2,
+                total: 4
+            }
+        );
+        assert_eq!(encaje(0), Encaje::NadaEnGpu);
+    }
+
+    /// Con `"auto"`, una arquitectura sin calcular deja las capas a llama-server con el margen de
+    /// Programator; la misma tarjeta con una arquitectura que sí se calcula no sube ninguna.
+    #[test]
+    fn auto_deja_las_capas_a_llama_server_con_el_margen() {
+        let (_d1, kimi) = gguf("kimi-linear");
+        let (_d2, llama) = gguf("llama");
+        let poca = tarjeta(MIB, 16 * MIB);
+        let config = motor(300, "");
+
+        let resolucion = resolver(&config, &kimi, Some(&poca), None);
+        assert_eq!(
+            resolucion.capas,
+            CapasPedidas::AjustaElMotor { margen_mib: 300 }
+        );
+        assert!(
+            resolucion.aviso.contains("las ajusta llama-server"),
+            "{}",
+            resolucion.aviso
+        );
+        assert!(
+            resolucion.aviso.contains("libres 300 MiB"),
+            "{}",
+            resolucion.aviso
+        );
+        assert!(
+            resolucion.aviso.contains("«kimi-linear»"),
+            "{}",
+            resolucion.aviso
+        );
+        assert_eq!(
+            resolver(&config, &llama, Some(&poca), None).capas,
+            CapasPedidas::Fijas(0)
+        );
+    }
+
+    /// Con `vram_maxima_mib`, llama-server deja libre además lo que el tope quita de la memoria
+    /// libre, redondeado hacia arriba para no pasarse del tope; un tope mayor que la libre no añade
+    /// nada.
+    #[test]
+    fn el_tope_de_vram_se_suma_a_lo_que_deja_libre_llama_server() {
+        let (_d, kimi) = gguf("kimi-linear");
+        let con_tope = |tope_mib: u64, libre: u64| {
+            let config = motor(1, &format!("vram_maxima_mib = {tope_mib}\n"));
+            resolver(&config, &kimi, Some(&tarjeta(libre, 16 * MIB)), None).capas
+        };
+        assert_eq!(
+            con_tope(4, 10 * MIB),
+            CapasPedidas::AjustaElMotor { margen_mib: 7 }
+        );
+        assert_eq!(
+            con_tope(4, 10 * MIB + 1),
+            CapasPedidas::AjustaElMotor { margen_mib: 8 }
+        );
+        assert_eq!(
+            con_tope(12, 10 * MIB),
+            CapasPedidas::AjustaElMotor { margen_mib: 1 }
+        );
+    }
+
+    /// Lo que se deja en la CPU cancela el ajuste de llama-server: no se sube ninguna capa y el
+    /// aviso pide un número. Los expertos y las FFN en `"auto"` no dejan nada sin la memoria de
+    /// cada capa, y no lo cancelan.
+    #[test]
+    fn lo_que_va_a_la_cpu_impide_el_ajuste_y_se_pide_un_numero() {
+        let (_d, kimi) = gguf("kimi-linear");
+        let poca = tarjeta(MIB, 16 * MIB);
+        for reparto in [
+            "expertos_en_cpu = 1\n",
+            "ffn_en_cpu = 2\n",
+            "tensores_en_cpu = [\"ffn_up\"]\n",
+        ] {
+            let motivo = super::resolver(&motor(0, reparto), &kimi, Some(&poca), None)
+                .expect_err("no se carga con ninguna cifra de capas");
+            assert_eq!(
+                motivo,
+                mensajes::necesita_capas_fijas("kimi-linear"),
+                "{reparto}"
+            );
+        }
+        let en_auto = motor(0, "expertos_en_cpu = \"auto\"\nffn_en_cpu = \"auto\"\n");
+        assert_eq!(
+            resolver(&en_auto, &kimi, Some(&poca), None).capas,
+            CapasPedidas::AjustaElMotor { margen_mib: 0 }
+        );
+    }
+
+    /// Sin tarjeta medida se pide lo de siempre, y un número en `capas_gpu` se respeta.
+    #[test]
+    fn sin_tarjeta_o_con_un_numero_no_ajusta_llama_server() {
+        let (_d, kimi) = gguf("kimi-linear");
+        assert_eq!(
+            resolver(&motor(0, ""), &kimi, None, None).capas,
+            CapasPedidas::Fijas(CAPAS_SI_NO_SE_SABE)
+        );
+        let fijas = motor(0, "capas_gpu = 3\nexpertos_en_cpu = 1\n");
+        assert_eq!(
+            resolver(&fijas, &kimi, Some(&tarjeta(MIB, 16 * MIB)), None).capas,
+            CapasPedidas::Fijas(3)
+        );
+    }
+
+    /// Con `"auto"` y algo en la CPU no se trabaja con el modelo hasta que `capas_gpu` lleve un
+    /// número; con el número, la cabida vuelve a ser la de los pesos.
+    #[test]
+    fn con_auto_y_algo_en_la_cpu_el_ciclo_pide_un_numero() {
+        let (_d, kimi) = gguf("kimi-linear");
+        let entera = tarjeta(8 * MIB, 8 * MIB);
+        let config = motor(0, "expertos_en_cpu = 1\n");
+        assert_eq!(
+            cabida_en_el_equipo(&config, &kimi, &entera, None),
+            Cabida::NecesitaCapasFijas {
+                arquitectura: "kimi-linear".to_string()
+            }
+        );
+        let motivo = por_que_no_se_atiende(&config, &kimi, Some(&entera), None).unwrap();
+        assert!(motivo.contains("capas_gpu"), "{motivo}");
+        // La carga decide con la misma condición y el mismo motivo, con la tarjeta llena o vacía.
+        for libre in [0, 8 * MIB] {
+            let tarjeta = tarjeta(libre, 8 * MIB);
+            assert_eq!(
+                super::resolver(&config, &kimi, Some(&tarjeta), None),
+                Err(motivo.clone())
+            );
+        }
+
+        let fijas = motor(0, "capas_gpu = 3\nexpertos_en_cpu = 1\n");
+        assert!(matches!(
+            cabida_en_el_equipo(&fijas, &kimi, &entera, None),
+            Cabida::NoSeSabe(_)
+        ));
+        assert_eq!(
+            por_que_no_se_atiende(&fijas, &kimi, Some(&entera), None),
+            None
+        );
+    }
+
+    /// Sin tope de RAM, la regla de los tres cuartos con las capas que caben por los pesos.
+    #[test]
+    fn sin_tope_de_ram_los_pesos_deciden_los_tres_cuartos() {
+        let (_d, kimi) = gguf("kimi-linear");
+        let config = motor(0, "");
+        let cabida = |bytes| cabida_en_el_equipo(&config, &kimi, &tarjeta(0, bytes), None);
+        assert!(matches!(cabida(8 * MIB), Cabida::NoSeSabe(_)));
+        assert_eq!(
+            cabida(5 * MIB / 2),
+            Cabida::Insuficiente {
+                en_tarjeta: 2,
+                total: 4
+            }
+        );
+        assert_eq!(cabida(MIB), Cabida::Nada);
+    }
+
+    /// Con tope de RAM, los pesos que se quedan fuera aunque suban todas las capas que caben por
+    /// los pesos son lo mínimo que deja en la RAM: si ya pasan del tope, no cabe, y si no, no se
+    /// sabe.
+    #[test]
+    fn con_tope_de_ram_los_pesos_que_quedan_fuera_ponen_la_cota() {
+        let (_d, kimi) = gguf("kimi-linear");
+        let config = motor(0, "");
+        let cabida = |tarjeta_bytes, tope| {
+            cabida_en_el_equipo(&config, &kimi, &tarjeta(0, tarjeta_bytes), Some(tope))
+        };
+
+        let Cabida::NoCabeEnLaRam {
+            necesita_mib,
+            tope_mib,
+        } = cabida(MIB, MIB)
+        else {
+            panic!("con 1 MiB de tarjeta, los 4 MiB de capas se quedan en la RAM");
+        };
+        assert_eq!((necesita_mib, tope_mib), (4, 1));
+        assert!(matches!(cabida(MIB, 64 * MIB), Cabida::NoSeSabe(_)));
+        assert!(
+            matches!(cabida(8 * MIB, MIB), Cabida::NoSeSabe(_)),
+            "con todas las capas en la tarjeta, en la RAM solo queda la entrada"
+        );
+        // Justo en el tope, cabe; un byte por debajo, no.
+        let todo_fuera = CapasPorLosPesos {
+            en_gpu: 0,
+            total: 4,
+        };
+        let necesita = ram_minima_de_los_pesos(&kimi, todo_fuera, EnCpu::default()).unwrap();
+        assert!(matches!(cabida(MIB, necesita), Cabida::NoSeSabe(_)));
+        assert!(matches!(
+            cabida(MIB, necesita - 1),
+            Cabida::NoCabeEnLaRam { .. }
+        ));
+
+        let poca = tarjeta(0, MIB);
+        assert!(
+            por_que_no_se_atiende(&config, &kimi, Some(&poca), Some(MIB))
+                .unwrap()
+                .contains("ram_maxima_mib")
+        );
+        assert_eq!(
+            por_que_no_se_atiende(&config, &kimi, Some(&poca), Some(64 * MIB)),
+            None
         );
     }
 }

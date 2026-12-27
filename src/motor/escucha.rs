@@ -127,7 +127,7 @@ mod pruebas {
     use crate::motor::flujo::Forma;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::Sender;
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
 
     const TROZO: &str = r#"data: {"choices":[{"finish_reason":null,"delta":{"content":"a"}}]}"#;
     const FINAL: &str = r#"data: {"choices":[{"finish_reason":"stop","delta":{}}]}"#;
@@ -160,28 +160,38 @@ mod pruebas {
         recepcion
     }
 
-    /// Una cancelación que llega a los `tras` de empezar.
-    fn cancelacion_a_los(tras: Duration) -> impl Fn() -> Option<String> {
+    /// Una cancelación que llega a los `tras` de empezar, y cuándo llegó de verdad. Lo que tarda
+    /// en verse se mide desde ese momento y no desde `tras`: con muchas pruebas en paralelo, el
+    /// hilo que la pide puede despertar tarde, y eso no es tardanza de `escuchar`.
+    fn cancelacion_a_los(tras: Duration) -> (impl Fn() -> Option<String>, Arc<OnceLock<Instant>>) {
         let pedida = Arc::new(AtomicBool::new(false));
+        let cuando = Arc::new(OnceLock::new());
         let marca = pedida.clone();
+        let anotar = cuando.clone();
         std::thread::spawn(move || {
             std::thread::sleep(tras);
+            let _ = anotar.set(Instant::now());
             marca.store(true, Ordering::SeqCst);
         });
-        move || {
+        let cancelada = move || {
             pedida
                 .load(Ordering::SeqCst)
                 .then(|| "Claude 1".to_string())
-        }
+        };
+        (cancelada, cuando)
+    }
+
+    /// Lo que pasó desde que se pidió la cancelación hasta `fin`.
+    fn tardanza_desde(cuando: &OnceLock<Instant>, fin: Instant) -> Duration {
+        fin - *cuando.get().unwrap()
     }
 
     #[test]
     fn c1_una_cancelacion_a_mitad_corta_en_menos_de_una_mirada_y_un_trozo() {
         let trozo = Duration::from_millis(100);
         let mirar = Duration::from_millis(50);
-        let cancelada = cancelacion_a_los(Duration::from_millis(250));
+        let (cancelada, pedida_en) = cancelacion_a_los(Duration::from_millis(250));
         let lineas = motor_lento(trozo);
-        let inicio = Instant::now();
 
         let corte = escuchar(
             &lineas,
@@ -190,17 +200,17 @@ mod pruebas {
             &cancelada,
         )
         .unwrap_err();
+        let fin = Instant::now();
 
         assert_eq!(corte, Corte::Cancelada("Claude 1".into()));
-        let tardanza = inicio.elapsed() - Duration::from_millis(250);
+        let tardanza = tardanza_desde(&pedida_en, fin);
         assert!(tardanza < mirar + trozo, "tardó {tardanza:?} de más");
     }
 
     #[test]
     fn c5_se_cancela_aunque_el_motor_no_haya_mandado_nada_todavia() {
         let (_envio, lineas) = mpsc::channel::<Trozo>();
-        let cancelada = cancelacion_a_los(Duration::from_millis(100));
-        let inicio = Instant::now();
+        let (cancelada, pedida_en) = cancelacion_a_los(Duration::from_millis(100));
 
         let corte = escuchar(
             &lineas,
@@ -209,9 +219,10 @@ mod pruebas {
             &cancelada,
         )
         .unwrap_err();
+        let fin = Instant::now();
 
         assert_eq!(corte, Corte::Cancelada("Claude 1".into()));
-        let tardanza = inicio.elapsed() - Duration::from_millis(100);
+        let tardanza = tardanza_desde(&pedida_en, fin);
         assert!(
             tardanza < Duration::from_millis(50 + 100),
             "tardó {tardanza:?} de más"
@@ -245,19 +256,27 @@ mod pruebas {
         assert_eq!(corte, Corte::Silencio);
     }
 
+    /// Los trozos llegan cada 20 ms y el silencio permitido es de 500: cada trozo lo renueva, y
+    /// solo puede cortar el total, a los 1 000. Si el silencio se contara desde el principio y no
+    /// desde el último trozo, cortaría él a los 500.
+    ///
+    /// **Por qué tanto margen.** Con la suite en paralelo y cargada, los hilos de la prueba pueden
+    /// tardar en despertar bastante más de lo que piden: con trozos cada 30 ms y un silencio de
+    /// 100, una vez en 150 pasadas de la suite en Linux cortó el silencio y la prueba falló sin que
+    /// el código cambiara. Ahora un hilo tendría que quedarse parado casi medio segundo.
     #[test]
     fn c3_el_plazo_total_corta_aunque_lleguen_trozos() {
-        let lineas = motor_lento(Duration::from_millis(30));
+        let lineas = motor_lento(Duration::from_millis(20));
         let inicio = Instant::now();
         let corte = escuchar(
             &lineas,
             Reconstruccion::nueva(Forma::Flujo),
-            &plazos(100, 300, 50),
+            &plazos(500, 1_000, 50),
             &|| None,
         )
         .unwrap_err();
         assert_eq!(corte, Corte::Total);
-        assert!(inicio.elapsed() >= Duration::from_millis(300));
+        assert!(inicio.elapsed() >= Duration::from_millis(1_000));
     }
 
     #[test]

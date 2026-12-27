@@ -24,7 +24,8 @@ use crate::error::{Error, Resultado};
 use crate::ficheros::{copiar_arbol, crear_carpeta, entradas, escribir, leer, leer_si_existe};
 use crate::motor::proceso::EstadoServidor;
 use crate::motor::{Consumo, Mensaje, Motor, Respuesta, Vigilancia};
-use crate::protocolo::carpetas::{carpeta_del_canal, nombre_del_buzon_de};
+use crate::protocolo::canal::ruta_real_del_buzon;
+use crate::protocolo::carpetas::carpeta_del_canal;
 
 /// La carpeta de un encargo en una semilla, dentro de la carpeta de la tanda.
 pub fn carpeta_del_encargo(tanda: &Path, id: &str, semilla: i64) -> PathBuf {
@@ -189,8 +190,9 @@ pub fn pasar_encargo(
     };
 
     // El buzón de quien encarga existe ya, solo con su encabezado, y Programator toma su foto
-    // inicial como al arrancar: el encargo que se escribe después es lo único nuevo.
-    let buzon = carpeta_del_canal(carpeta).join(nombre_del_buzon_de(preparacion.buzon_que_encarga));
+    // inicial como al arrancar: el encargo que se escribe después es lo único nuevo. Por su nombre
+    // real: si la partida trae `Banco.md`, en Linux `banco.md` sería otro buzón al lado.
+    let buzon = ruta_real_del_buzon(&carpeta_del_canal(carpeta), preparacion.buzon_que_encarga);
     let encabezado = encabezado_del_buzon(preparacion.buzon_que_encarga);
     escribir(&buzon, &encabezado)?;
     tomar_instantanea_inicial(carpeta, preparacion.agente)?;
@@ -252,9 +254,9 @@ impl Recogida {
     ) -> Resultado<Self> {
         Ok(Self {
             a_tiempo,
-            respuesta: leer_si_existe(
-                &carpeta_del_canal(carpeta).join(nombre_del_buzon_de(agente)),
-            )?,
+            // Por su nombre real, el mismo en que publica el canal: si la partida trae
+            // `Programator.md`, en Linux `programator.md` no existe y la respuesta saldría vacía.
+            respuesta: leer_si_existe(&ruta_real_del_buzon(&carpeta_del_canal(carpeta), agente))?,
             entregas: ficheros_de(&carpeta.join(carpeta_de_candidatos(agente)))?,
             consumo,
             duracion,
@@ -421,6 +423,51 @@ mod pruebas {
         assert_eq!(std::fs::read_to_string(entrega).unwrap(), "fn main() {}\n");
         assert!(recogida.respuesta.contains("Entregado hola.rs."));
         assert!(recogida.a_tiempo);
+    }
+
+    /// Si la partida del encargo trae los buzones con mayúsculas, el banco escribe el encargo en el
+    /// de quien encarga y lee la respuesta del de Programator por su nombre real: en Linux, con el
+    /// nombre en minúsculas, la respuesta salía vacía y el encargo iba a un segundo buzón.
+    #[test]
+    fn con_buzones_con_mayusculas_en_la_partida_se_usan_los_de_verdad() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let encargo = encargo_en(
+            carpeta.path(),
+            "E01",
+            &[
+                (".gestor/canal/Programator.md", "# Bandeja de Programator\n"),
+                (".gestor/canal/Banco.md", "# Bandeja de banco 1\n"),
+            ],
+        );
+        let motor = MotorDoble::con_guion(vec![Respuesta::Texto("RESPUESTA-7c2.".into())]);
+
+        let recogida = pasar(
+            carpeta.path(),
+            &encargo,
+            &mut motor_una_vez(motor),
+            &mut reloj(),
+        )
+        .unwrap();
+
+        assert!(
+            recogida.respuesta.contains("RESPUESTA-7c2."),
+            "{}",
+            recogida.respuesta
+        );
+        let canal = carpeta_del_canal(&carpeta_del_encargo(
+            &carpeta.path().join("tanda"),
+            "E01",
+            42,
+        ));
+        let mut buzones: Vec<String> = std::fs::read_dir(&canal)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| {
+                n.eq_ignore_ascii_case("banco.md") || n.eq_ignore_ascii_case("programator.md")
+            })
+            .collect();
+        buzones.sort();
+        assert_eq!(buzones, ["Banco.md", "Programator.md"]);
     }
 
     #[test]

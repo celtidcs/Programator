@@ -120,6 +120,8 @@ pub struct Repertorio<'t> {
     tiempo_de_verificacion: Duration,
     /// Cuántos caracteres de lo que dice un comprobador que rechaza se le pasan al modelo.
     maximo_salida_de_verificacion: usize,
+    /// Las únicas variables de entorno de Programator que recibe el comprobador.
+    variables_del_comprobador: Vec<String>,
     /// Qué salió de verificar cada propuesta de esta pasada, en orden. Lo lee `sesion` para dejar
     /// constancia en el canal: **el cuerpo lo redacta el modelo, el veredicto no**.
     veredictos: Vec<String>,
@@ -173,6 +175,7 @@ impl<'t> Repertorio<'t> {
                 crate::config::TIEMPO_DE_BUSQUEDA_POR_DEFECTO_SEGUNDOS,
             ),
             maximo_salida_de_verificacion: crate::config::MAXIMO_SALIDA_AL_MODELO_POR_DEFECTO,
+            variables_del_comprobador: crate::config::variables_del_comprobador_por_defecto(),
             veredictos: Vec::new(),
             propuestas: Vec::new(),
             del_encargo: Vec::new(),
@@ -216,15 +219,24 @@ impl<'t> Repertorio<'t> {
         self
     }
 
+    /// Pone qué variables de entorno de Programator recibe el comprobador
+    /// (`[verificacion] variables_heredadas`); ninguna más.
+    pub fn con_variables_del_comprobador(mut self, variables: Vec<String>) -> Self {
+        self.variables_del_comprobador = variables;
+        self
+    }
+
     /// Pone la puerta de verificación tal como la dice la sección `[verificacion]` del TOML:
-    /// comprobadores, tiempo máximo y cuánto ve el modelo de un rechazo. Es el único sitio donde la
-    /// configuración pasa al repertorio, para que ninguna de las tres se quede por el camino.
+    /// comprobadores, tiempo máximo, cuánto ve el modelo de un rechazo y qué variables de entorno
+    /// recibe el comprobador. Es el único sitio donde la configuración pasa al repertorio, para que
+    /// ninguna se quede por el camino.
     pub fn con_ajustes_de_verificacion(self, verificacion: &crate::config::Verificacion) -> Self {
         self.con_verificacion(
             verificacion.comprobadores.clone(),
             Duration::from_secs(verificacion.tiempo_maximo_segundos),
         )
         .con_maximo_salida_de_verificacion(verificacion.maximo_salida_al_modelo)
+        .con_variables_del_comprobador(verificacion.variables_heredadas.clone())
     }
 
     /// Establece el tope de bytes para lecturas de fichero desde la configuración.

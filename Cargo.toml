@@ -1,7 +1,11 @@
 [package]
 name = "programator"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2021"
+# La versión mínima de Rust: la que pide rfd 0.18 en la rust-version de su manifiesto; el código
+# propio pide la 1.87 (is_multiple_of y cast_signed). Comprobado compilando y pasando las
+# pruebas con la 1.92 en Linux.
+rust-version = "1.92"
 description = "Arnés que convierte un modelo local en un agente del canal .gestor"
 license = "GPL-3.0-or-later"
 readme = "README.md"
@@ -16,13 +20,12 @@ sha2 = "0.10"
 # El cliente HTTP del motor, de Hugging Face y de la descarga de modelos. La misma versión mayor
 # que usa aviso-version-github, para que Cargo.lock lleve una sola.
 ureq = { version = "3", features = ["json"] }
-# El aviso de versión nueva en GitHub: copia íntegra de la etiqueta v0.3.1, que no se edita
+# El aviso de versión nueva en GitHub: copia íntegra de la etiqueta v0.3.2, que no se edita
 # aquí (`bibliotecas/aviso-version-github/documentacion/norma-de-integracion.md`). GPL-3.0 o
 # posterior, como Programator.
 aviso-version-github = { path = "bibliotecas/aviso-version-github" }
 thiserror = "1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-ctrlc = "3"
 jiff = "1.0"
 # El espacio libre del disco antes de descargar un modelo (`revision::descarga`), en Windows y en
 # Linux. Solo `available_space`, que no necesita ninguna característica.
@@ -30,32 +33,100 @@ fs4 = { version = "1.1.0", default-features = false }
 # Los bytes al azar de la clave del motor (`motor::clave`). La misma versión que ya trae `ring`,
 # así que no entra ningún crate nuevo.
 getrandom = "0.2.17"
+# La carpeta de cada aviso de una orden no lanzada (`src/arbol_de_procesos/aviso.rs`): nombre al
+# azar y creación de una sola vez, que falla si ya existe, con los permisos que se le piden
+# (`Builder::permissions`, https://docs.rs/tempfile/3.27.0/tempfile/struct.Builder.html). Ya
+# estaba en Cargo.lock por las pruebas. Licencia MIT o Apache-2.0, compatible con la GPL-3.0. Sin
+# `unsafe` propio.
+tempfile = "3"
+
+# Las señales para parar y matar el árbol de una orden en Linux (`src/arbol_de_procesos.rs`), y
+# `waitid` para ver si un hijo terminó sin recogerlo, sin `unsafe`. `signal` da las señales y las
+# máscaras, y `process`, `nix::sys::wait` y `nix::sys::prctl` (el vigía y el lanzador ligado).
+# `sched`, `mount` y `fs` tapan las carpetas de los sockets al código aislado en Linux
+# (`src/aislamiento_linux/tapas.rs`): `unshare`, `mount` y `O_PATH`, también sin `unsafe`; `fs` da
+# además `statvfs`, con el que se comprueba que lo que ve es de solo lectura
+# (`src/aislamiento_linux/solo_lectura.rs`). `resource` pone sus topes de memoria y de hilos
+# (`setrlimit`, `src/aislamiento_linux/procesos.rs`). `user` da `geteuid`, con el que se comprueba
+# que la carpeta de un aviso es del usuario de Programator (`src/arbol_de_procesos/aviso.rs`).
+# `dir` lista una carpeta abierta por su descriptor, para borrar un árbol de cualquier hondura
+# (`src/ficheros/borrado_hondo.rs`), sin `unsafe` propio.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["signal", "process", "sched", "mount", "fs", "resource", "user", "dir"] }
+
+# El aislamiento de ficheros del código del modelo en Linux (`src/aislamiento_linux.rs`): el crate
+# oficial del proyecto Landlock (https://github.com/landlock-lsm/rust-landlock), «Safe abstraction
+# for Linux Landlock sandboxing», sin `unsafe` propio. Hace falta al menos la 0.4.7, la primera que
+# conoce la ABI 9 de Landlock (`ABI::V9`, «Ninth Landlock ABI, introduced with Linux 7.1», y
+# `AccessFs::ResolveUnix`, https://docs.rs/landlock/0.4.7/landlock/enum.ABI.html; la 0.4.6 llega a
+# `V8`), la que corta también la conexión a los sockets UNIX con nombre. Se usa la 0.4.8.
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"
+# El llavero de sesión propio del código aislado en Linux (`src/aislamiento_linux/llavero.rs`):
+# `keyctl_join_session_keyring`, una función segura que hace la llamada `keyctl` al núcleo
+# (https://docs.rs/keyutils-raw/0.4.0). El ejecutable no enlaza con la biblioteca C libkeyutils:
+# medido con ldd en una máquina Linux de pruebas, 18/12/2026. Licencia BSD-3-Clause,
+# compatible con la GPL-3.0. Sin `unsafe` propio.
+keyutils-raw = "0.4.0"
+# El filtro de sockets del código aislado en Linux (`src/aislamiento_linux/sockets.rs`): seccomp,
+# con el crate de rust-vmm que usa Firecracker («Provides easy-to-use seccomp-bpf jailing»,
+# https://docs.rs/seccompiler/0.5.0). `apply_filter` es una función segura que pone
+# `PR_SET_NO_NEW_PRIVS` y carga el filtro (seccomp(2), https://man7.org/linux/man-pages/man2/seccomp.2.html):
+# sin `unsafe` propio. Solo depende de libc. Licencia Apache-2.0 o BSD-3-Clause, compatible con la
+# GPL-3.0.
+seccompiler = "0.5.0"
+# El cierre ordenado en Linux (`src/arbol_de_procesos/interrupcion.rs`): un hilo que recibe SIGINT,
+# SIGTERM y SIGHUP y sabe cuál llegó, para que el registro de la sesión diga la señal de verdad.
+# «Get an infinite iterator over arriving signals» (`SignalsInfo::forever`,
+# https://docs.rs/signal-hook/0.4.6/signal_hook/iterator/struct.SignalsInfo.html), con una interfaz
+# segura: sin `unsafe` propio.
+signal-hook = "0.4.6"
+
+# El cierre ordenado fuera de Linux: en Windows, el manejador de la consola
+# (https://docs.rs/ctrlc/3.5.2/ctrlc/). No dice qué aviso llegó (Ctrl+C, Ctrl+Break o el cierre
+# de la consola), y el registro lo cuenta así.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+ctrlc = "3"
 
 # Solo para construir en Windows: incrusta el icono y los datos de versión en el .exe. No entra
 # en el binario como código, únicamente lo fabrica.
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
-[dev-dependencies]
-tempfile = "3"
-
 [target.'cfg(windows)'.dependencies]
+# Busca el enlazador de MSVC fuera del AppContainer para pasárselo a la orden aislada
+# (`src/banco/comprobacion/enlazador_msvc.rs`), igual que lo busca rustc dentro. Es la versión que ya
+# trae `cc`, sin dependencias propias.
+find-msvc-tools = "0.1.12"
 windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Foundation",
 ] }
-# El aislamiento de la comprobación local (integridad baja y Job Object), en
-# `src/aislamiento_windows.rs`, y la medida de la RAM, en `src/motor/hardware/memoria_windows.rs`.
-# Es la versión que ya traen otras dependencias.
+# El aislamiento de la comprobación local (AppContainer, integridad baja y Job Object) y el árbol
+# de una orden (Job sin topes y reanudar un proceso suspendido), en `src/aislamiento_windows.rs` y
+# sus submódulos, y la medida de la RAM, en `src/motor/hardware/memoria_windows.rs`. Es la versión
+# que ya traen otras dependencias. `Win32_Security_Isolation` trae los perfiles de AppContainer y
+# `Win32_System_Environment`, la línea de órdenes con que el ayudante se relanza en el suyo;
+# `Win32_System_StationsAndDesktops`, la entrada al escritorio que el contenedor necesita para
+# arrancar, y `Win32_UI_Shell` con `Win32_System_Com`, la carpeta local del usuario que pide.
+# `Win32_Storage_FileSystem` trae `FILE_FLAG_OPEN_REPARSE_POINT`, para abrir el fichero de un aviso
+# sin seguir un enlace (`src/arbol_de_procesos/aviso.rs`).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
     "Win32_System_JobObjects",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }

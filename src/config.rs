@@ -5,8 +5,9 @@
 use crate::error::{Error, Resultado};
 use claves_retiradas::interpretar_sin_claves_retiradas;
 use mensajes::{
-    aviso_de_envoltorio_vacio, aviso_de_techo, falta_el_modelo, modo_del_motor_desconocido,
-    toml_ininteligible,
+    aviso_de_envoltorio_vacio, aviso_de_previas_que_pueden_ejecutar, aviso_de_techo,
+    carpeta_de_preparacion_no_valida, falta_el_modelo, modo_del_motor_desconocido,
+    nombre_del_agente_no_valido, toml_ininteligible,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -263,6 +264,50 @@ pub struct Verificacion {
     /// Cuántos caracteres de lo que dice un comprobador que rechaza se le pasan al modelo.
     #[serde(default = "maximo_salida_al_modelo_por_defecto")]
     pub maximo_salida_al_modelo: usize,
+    /// Las únicas variables de entorno de Programator que recibe el comprobador. Lo demás no le
+    /// llega: su salida va al modelo y al canal, y con `env!` en una propuesta de Rust traería el
+    /// valor de cualquier variable (un `GH_TOKEN`, una clave de nube). Por defecto,
+    /// [`VARIABLES_DEL_COMPROBADOR_POR_DEFECTO`].
+    #[serde(default = "variables_del_comprobador_por_defecto")]
+    pub variables_heredadas: Vec<String>,
+}
+
+/// Las variables de entorno que recibe el comprobador si el TOML no dice otra cosa: las que
+/// necesitan para arrancar los comprobadores del ejemplo del TOML, ninguna con secretos.
+///
+/// - `PATH`: dónde se busca el comprobador y lo que él lance.
+/// - `HOME` y `USERPROFILE`: la carpeta del usuario en Linux y en Windows. Sin ellas, `rustc`
+///   instalado con rustup no encuentra sus toolchains: «RUSTUP_HOME (default: ~/.rustup or
+///   %USERPROFILE%/.rustup)» (<https://rust-lang.github.io/rustup/environment-variables.html>).
+/// - `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN` y `CARGO_HOME`: dónde puso rustup los toolchains y cuál se
+///   usa, si quien usa Programator las cambió (misma página;
+///   <https://doc.rust-lang.org/cargo/reference/environment-variables.html> para `CARGO_HOME`).
+/// - `SystemRoot`, `ComSpec` y `PATHEXT`: las del sistema en Windows. Python lo dice de la suya:
+///   «On Windows, in order to run a side-by-side assembly the specified env must include a valid
+///   %SystemRoot%» (<https://docs.python.org/3/library/subprocess.html>); `ComSpec` y `PATHEXT`
+///   las usan los comprobadores que son guiones `.cmd` y lo que lanzan.
+/// - `LANG`: el idioma de los mensajes del comprobador.
+///
+/// Los temporales (`TEMP`, `TMP`, `TMPDIR`) no se heredan: apuntan a la carpeta de la comprobación.
+pub const VARIABLES_DEL_COMPROBADOR_POR_DEFECTO: [&str; 10] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "CARGO_HOME",
+    "SystemRoot",
+    "ComSpec",
+    "PATHEXT",
+    "LANG",
+];
+
+/// [`VARIABLES_DEL_COMPROBADOR_POR_DEFECTO`] como lista del TOML.
+pub fn variables_del_comprobador_por_defecto() -> Vec<String> {
+    VARIABLES_DEL_COMPROBADOR_POR_DEFECTO
+        .iter()
+        .map(|nombre| nombre.to_string())
+        .collect()
 }
 
 /// Lo que ve el modelo de un comprobador que rechaza, si el TOML no dice otra cosa: 1200
@@ -298,6 +343,7 @@ impl Default for Verificacion {
             comprobar_python: comprobar_python_por_defecto(),
             python: String::new(),
             maximo_salida_al_modelo: MAXIMO_SALIDA_AL_MODELO_POR_DEFECTO,
+            variables_heredadas: variables_del_comprobador_por_defecto(),
         }
     }
 }
@@ -869,6 +915,31 @@ impl Default for Entregas {
     }
 }
 
+/// Las claves que nombran carpetas y ficheros que Programator escribe y borra: `[preparacion]
+/// carpeta`, cuyas copias se borran solas, y `[agente] nombre`, que nombra el buzón y la carpeta
+/// del agente. Una que saldría de la carpeta de trabajo, sería ella misma o no valdría igual en
+/// todos los sistemas (`plataforma::nombres`) es un error al cargar, no un aviso: corregirla en
+/// silencio borraría o escribiría en otro sitio.
+fn comprobar_las_rutas_que_se_escriben(config: &Config) -> Resultado<()> {
+    if let Some(carpeta) = &config.preparacion.carpeta {
+        crate::plataforma::nombres::comprobar_ruta_relativa(carpeta).map_err(|motivo| {
+            Error::Configuracion(carpeta_de_preparacion_no_valida(carpeta, &motivo))
+        })?;
+    }
+    comprobar_el_nombre_del_agente(&config.agente.nombre).map_err(|motivo| {
+        Error::Configuracion(nombre_del_agente_no_valido(&config.agente.nombre, &motivo))
+    })
+}
+
+/// El nombre del agente vale si es un solo tramo de ruta válido: sin barras y sin nada que
+/// `plataforma::nombres::comprobar_tramo` rechace.
+fn comprobar_el_nombre_del_agente(nombre: &str) -> Result<(), String> {
+    if nombre.contains(['/', '\\']) {
+        return Err("lleva una barra".to_string());
+    }
+    crate::plataforma::nombres::comprobar_tramo(nombre).map_err(|motivo| motivo.to_string())
+}
+
 impl Config {
     /// Carga la configuración del fichero `ruta`: lo lee y lo interpreta con [`Config::interpretar`].
     ///
@@ -945,6 +1016,16 @@ impl Config {
             config.preparacion.envoltorio = None;
             avisos.push(aviso_de_envoltorio_vacio());
         }
+
+        // Las previas van sin aislar: se recuerda, al configurarlas, que no se lanzan sobre los
+        // ficheros que leen sus herramientas salvo que se diga que solo descargan.
+        for (extension, ordenes) in &config.preparacion.ordenes {
+            if !ordenes.previas.is_empty() && !ordenes.previas_sin_ejecutar_codigo {
+                avisos.push(aviso_de_previas_que_pueden_ejecutar(extension));
+            }
+        }
+
+        comprobar_las_rutas_que_se_escriben(&config)?;
 
         config.actualizaciones.motor =
             motor_al_dia::leer(config.actualizaciones.motor_escrito.as_deref())
@@ -1105,6 +1186,26 @@ modelo = "modelos/devstral.gguf"
         assert_eq!(rs.aisladas.len(), 2);
     }
 
+    /// La lista comentada de `variables_heredadas` del ejemplo, sin el comentario, es la de
+    /// fábrica: lo que el ejemplo enseña es lo que vale sin escribirla.
+    #[test]
+    fn las_variables_del_comprobador_comentadas_en_el_ejemplo_son_las_de_fabrica() {
+        let ejemplo = include_str!("../programator.ejemplo.toml");
+        let linea = ejemplo
+            .lines()
+            .find(|l| l.starts_with("# variables_heredadas = "))
+            .unwrap();
+        let leida: Verificacion = toml::from_str(&linea[2..]).unwrap();
+        assert_eq!(
+            leida.variables_heredadas,
+            variables_del_comprobador_por_defecto()
+        );
+        assert_eq!(
+            Verificacion::default().variables_heredadas,
+            VARIABLES_DEL_COMPROBADOR_POR_DEFECTO.map(String::from)
+        );
+    }
+
     #[test]
     fn un_tiempo_de_preparacion_de_mas_de_un_dia_se_acota() {
         let carpeta = tempfile::tempdir().unwrap();
@@ -1122,6 +1223,73 @@ modelo = "modelos/devstral.gguf"
             TECHO_DE_SEGUNDOS
         );
         assert_eq!(config.avisos().len(), 2, "{:?}", config.avisos());
+    }
+
+    /// Con `carpeta = "."` cada pasada borraba el proyecto. Una
+    /// carpeta vacía, la de trabajo, absoluta o con `..` no se acepta al cargar, y el error nombra
+    /// la clave.
+    #[test]
+    fn una_carpeta_de_preparacion_que_saldria_o_seria_el_proyecto_no_se_acepta() {
+        for carpeta in [
+            "",
+            ".",
+            "./",
+            "..",
+            "../copias",
+            "copias/../..",
+            "/tmp/copias",
+            "C:\\copias",
+            "c:/copias",
+            "\\\\srv\\rec",
+            "copias/NUL",
+            "copias.",
+        ] {
+            let texto = format!(
+                "[motor]\nmodelo = \"m.gguf\"\n[preparacion]\ncarpeta = \"{}\"\n",
+                carpeta.escape_default()
+            );
+            let fallo = Config::interpretar(&texto, Path::new("programator.toml")).unwrap_err();
+            assert!(
+                matches!(&fallo, Error::Configuracion(t) if t.contains("[preparacion] carpeta")),
+                "«{carpeta}»: {fallo}"
+            );
+        }
+        let buena = Config::interpretar(
+            "[motor]\nmodelo = \"m.gguf\"\n[preparacion]\ncarpeta = \"copias/aqui\"\n",
+            Path::new("programator.toml"),
+        )
+        .unwrap();
+        assert_eq!(buena.preparacion.carpeta.as_deref(), Some("copias/aqui"));
+    }
+
+    /// `[agente] nombre` nombra el buzón y la carpeta del agente: con barras o un nombre que no
+    /// vale como fichero, escribiría fuera de `.gestor/` o en otro fichero.
+    #[test]
+    fn un_nombre_de_agente_que_no_vale_como_fichero_no_se_acepta() {
+        for nombre in [
+            "",
+            "../fuera",
+            "a/b",
+            "a\\b",
+            "CON",
+            "nul",
+            "Programator.",
+            "a:b",
+        ] {
+            let texto = format!(
+                "[motor]\nmodelo = \"m.gguf\"\n[agente]\nnombre = \"{}\"\n",
+                nombre.escape_default()
+            );
+            let fallo = Config::interpretar(&texto, Path::new("programator.toml")).unwrap_err();
+            assert!(
+                matches!(&fallo, Error::Configuracion(t) if t.contains("[agente] nombre")),
+                "«{nombre}»: {fallo}"
+            );
+        }
+        for nombre in ["Programator", "Ayudante 2", "Cobalto"] {
+            let texto = format!("[motor]\nmodelo = \"m.gguf\"\n[agente]\nnombre = \"{nombre}\"\n");
+            assert!(Config::interpretar(&texto, Path::new("programator.toml")).is_ok());
+        }
     }
 
     #[test]
@@ -1147,6 +1315,25 @@ modelo = "modelos/devstral.gguf"
         let vacio = cargar("[]");
         assert_eq!(vacio.preparacion.envoltorio, None);
         assert_eq!(vacio.avisos(), [aviso_de_envoltorio_vacio()]);
+    }
+
+    /// Unas previas que no dicen que solo descargan se avisan al cargar; las que lo dicen, no.
+    #[test]
+    fn las_previas_que_pueden_ejecutar_se_avisan_al_cargar() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let ruta = carpeta.path().join("programator.toml");
+        let cargar = |ordenes: &str| {
+            std::fs::write(&ruta, format!("[motor]\nmodelo = \"m.gguf\"\n{ordenes}")).unwrap();
+            Config::cargar(&ruta).unwrap()
+        };
+
+        let npm = cargar("[preparacion.ordenes.json]\nprevias = [[\"npm\", \"install\"]]\n");
+        assert_eq!(npm.avisos(), [aviso_de_previas_que_pueden_ejecutar("json")]);
+        let cargo = cargar(
+            "[preparacion.ordenes.rs]\nprevias = [[\"cargo\", \"fetch\"]]\n\
+             previas_sin_ejecutar_codigo = true\n",
+        );
+        assert!(cargo.avisos().is_empty());
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! modelo— con cuatro literales y sin tocar el hardware.
 
 use crate::carpeta::Memoria;
+use crate::motor::encaje::CapasPedidas;
 use crate::motor::hardware::{Gpu, Ram};
 use crate::motor::proceso::MotorInstalado;
 use std::path::{Path, PathBuf};
@@ -124,8 +125,12 @@ pub const ENCAJE_SIN_MODELO: &str = "no calculado: la configuración no declara 
 /// Pero el aviso ya nombra ese mismo número en sus propias palabras cuando coincide —por ejemplo,
 /// «se piden 99 capas como hasta ahora» cuando `capas_gpu = "auto"` no pudo calcular nada—, y
 /// repetirlo entonces queda como un eco ridículo. Se comprueba con una búsqueda de texto: basta
-/// con que el aviso mencione la cifra en la forma «N capas» para no repetirla.
-pub fn linea_de_encaje(aviso: String, capas: u32) -> String {
+/// con que el aviso mencione la cifra en la forma «N capas» para no repetirla. Las capas que
+/// ajusta `llama-server` no tienen cifra, y el aviso ya dice que las ajusta él.
+pub fn linea_de_encaje(aviso: String, capas: CapasPedidas) -> String {
+    let Some(capas) = capas.numero() else {
+        return aviso;
+    };
     if aviso.contains(&format!("{capas} capas")) {
         aviso
     } else {
@@ -232,12 +237,27 @@ mod pruebas {
     #[test]
     fn la_linea_de_encaje_no_repite_las_capas_que_el_aviso_ya_nombra() {
         assert_eq!(
-            linea_de_encaje("caben 40 de 41".into(), 40),
+            linea_de_encaje("caben 40 de 41".into(), CapasPedidas::Fijas(40)),
             "caben 40 de 41; se pedirán 40 capas"
         );
         assert_eq!(
-            linea_de_encaje("se piden 99 capas como hasta ahora".into(), 99),
+            linea_de_encaje(
+                "se piden 99 capas como hasta ahora".into(),
+                CapasPedidas::Fijas(99)
+            ),
             "se piden 99 capas como hasta ahora"
+        );
+    }
+
+    /// Las capas que ajusta llama-server no tienen cifra que añadir: el aviso ya lo dice.
+    #[test]
+    fn la_linea_de_encaje_no_inventa_las_capas_que_ajusta_el_motor() {
+        assert_eq!(
+            linea_de_encaje(
+                "las ajusta llama-server".into(),
+                CapasPedidas::AjustaElMotor { margen_mib: 512 }
+            ),
+            "las ajusta llama-server"
         );
     }
     use std::path::Path;
@@ -253,7 +273,7 @@ mod pruebas {
     fn datos_completos() -> DatosDeArranque<'static> {
         DatosDeArranque {
             version: "0.5.0",
-            carpeta: Some(Path::new("O:/proyecto/prueba1")),
+            carpeta: Some(Path::new("D:/proyecto/prueba1")),
             gpu: None,
             ram: None,
             tope_ram: None,
@@ -482,7 +502,7 @@ mod pruebas {
 
     #[test]
     fn un_modelo_pesado_sin_capas_declaradas_lo_dice_en_vez_de_inventar_un_numero() {
-        // El único desenlace de `ResumenModelo` que quedaba sin literal propio (Tarea A-7): la
+        // El único desenlace de `ResumenModelo` que quedaba sin literal propio: la
         // cabecera del GGUF no trae `block_count`, y el informe tiene que decirlo en vez de
         // callarse la cifra o fingir que no hay capas.
         let datos = DatosDeArranque {

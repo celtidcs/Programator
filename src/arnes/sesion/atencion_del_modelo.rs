@@ -398,8 +398,11 @@ impl<'a, 'p> Atencion<'a, 'p> {
         if ajustes.registro_de_conversacion {
             let marca = marca_de_la_conversacion(crate::calendario::ahora_local(), numero);
             let fichero = ruta_de_la_conversacion(pasada.carpeta, pasada.agente, &marca);
-            let mut registrado =
-                MotorRegistrado::nuevo(&mut *self.motor, fichero, ajustes.terminal);
+            let mut registrado = MotorRegistrado::nuevo(
+                &mut *self.motor,
+                (pasada.carpeta.to_path_buf(), fichero),
+                ajustes.terminal,
+            );
             atender_encargo(
                 &mut registrado,
                 &mut self.repertorio,

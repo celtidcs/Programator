@@ -13,6 +13,10 @@
 # «docs/instalacion-paso-a-paso.md» lo explica entero.
 #
 # Uso:  ./preparar-portable.sh [--sin-modelo] [--rehacer]
+#
+#   --sin-modelo  No baja el modelo. Sirve si ya tienes un GGUF y prefieres apuntar a el.
+#   --rehacer     Pone otra vez el motor de fabrica, y el modelo aunque ya este. Lo que haya en
+#                 «descargas/» o a medias se comprueba y se aprovecha si esta bien.
 
 set -u
 
@@ -60,6 +64,21 @@ PUBLICACIONES_DE_LLAMA="https://github.com/ggml-org/llama.cpp/releases/download"
 # para saber si el motor es suyo y si hay otro mas nuevo.
 NOMBRE_DE_LA_FICHA_DEL_MOTOR="motor.toml"
 
+# Dentro de «herramientas/», donde se desempaqueta el motor antes de ponerlo. Se borra al acabar: si
+# esta, el guion se corto. Programator conoce este nombre y no toca el motor mientras falte.
+CARPETA_DE_LA_PREPARACION="motor-preparacion"
+
+# Dentro de «herramientas/», donde se apartan las bibliotecas de llama.cpp que habia y que el motor
+# nuevo no trae. Como toda «motor-*», este guion no la vuelve a mirar.
+CARPETA_DE_LO_APARTADO="motor-apartado"
+
+# La marca de Programator de que un cambio del motor se quedo a medias. Lo termina el al arrancar.
+MARCA_DE_UN_CAMBIO="motor-cambio.toml"
+
+# Hasta que profundidad se busca, dentro de «herramientas/», lo que dejaba abajo el guion viejo: el
+# paquete de Linux trae el motor en una subcarpeta. La misma con que lo busca Programator.
+PROFUNDIDAD_DE_LA_BUSQUEDA=4
+
 # El modelo con el que se ha medido todo lo que dice la carpeta «evaluacion». Programator no esta
 # atado a el: cualquier GGUF vale, y se elige en «[motor] modelo» del TOML.
 MODELO_NOMBRE="Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
@@ -71,6 +90,16 @@ MODELO_DESTINO="devstral-small-2-24b-Q4_K_M.gguf"
 
 # Margen de disco que se exige por encima de lo que ocupan las descargas.
 MARGEN_DE_DISCO_GIB=3
+# Cuantas veces lo que pesan los paquetes del motor se cuenta que ocupa el motor descomprimido. Los
+# mirados el 27/12/2026 ocupan 1,4 veces lo que pesan; se redondea hacia arriba.
+VECES_EL_PESO_DEL_MOTOR=2
+
+# Segundos que se espera a que conteste «nvidia-smi», que con el controlador estropeado puede no volver
+# nunca. Los mismos que espera Programator.
+TOPE_DE_NVIDIA_SMI_S=10
+
+# El codigo con que termina «curl» si el servidor no deja reanudar una descarga.
+CURL_NO_PUEDE_REANUDAR=33
 
 # ---------------------------------------------------------------------------------------------
 # UTILIDADES
@@ -162,7 +191,7 @@ explicar_descarga_manual() {
        $url
     2. Comprueba que el fichero pesa exactamente $bytes bytes.
     3. Dejalo en:  $carpeta
-    4. Vuelve a lanzar este script: se saltara lo que ya este bien.
+    4. Vuelve a lanzar este script con las mismas opciones: se saltara lo que ya este bien.
 
     Su suma SHA-256, por si quieres comprobarla:
        $sha
@@ -194,22 +223,54 @@ explicar_codigo_de_curl() {
     esac
 }
 
+# Los bytes que tiene un fichero; cero si no esta.
+peso_de() {
+    if [ -f "$1" ]; then stat -Lc%s "$1"; else echo 0; fi
+}
+
+# Los bytes que suman los ficheros de una carpeta; cero si no esta.
+peso_de_la_carpeta() {
+    local dicho=""
+    [ ! -d "$1" ] || dicho=$(du -sb "$1" 2>/dev/null | cut -f1)
+    echo "${dicho:-0}"
+}
+
+# Los bytes que faltan por bajar de un fichero que tiene que pesar los que se dan. Uno que pesa de mas se
+# borra antes de bajarlo, asi que no hace falta mas sitio que el que ya ocupa.
+lo_que_falta_de() {
+    local falta=$(($2 - $(peso_de "$1")))
+    if [ "$falta" -gt 0 ]; then echo "$falta"; else echo 0; fi
+}
+
 # Comprueba que un fichero es el que decimos que es: primero el peso, que es instantaneo, y solo
-# despues la suma, que en trece gigas tarda un rato.
+# despues la suma, que en trece gigas tarda un rato. Uno que pesa de menos se deja, por si se puede
+# reanudar; uno que pesa de mas o cuya suma no cuadra se borra, porque reanudar no lo arreglaria. Si la
+# suma no se puede calcular no se sabe como esta: el guion para y no lo borra.
 es_el_fichero_correcto() {
     local ruta="$1" bytes="$2" sha="$3" nombre="$4"
     [ -f "$ruta" ] || return 1
     local tamano
-    tamano=$(stat -c%s "$ruta")
-    if [ "$tamano" != "$bytes" ]; then
-        nota "«$nombre» esta pero pesa $tamano bytes y deberia pesar $bytes. Se descarta."
+    tamano=$(peso_de "$ruta")
+    if [ "$tamano" -lt "$bytes" ]; then
+        nota "«$nombre» esta a medias: $tamano de $bytes bytes."
+        return 1
+    fi
+    if [ "$tamano" -gt "$bytes" ]; then
+        nota "«$nombre» pesa $tamano bytes y deberia pesar $bytes. Se borra."
+        rm -f "$ruta"
         return 1
     fi
     nota "Comprobando la suma de «$nombre»... (en ficheros grandes tarda un poco)"
     local calculada
-    calculada=$(sha256sum "$ruta" | cut -d' ' -f1)
-    if [ "$calculada" != "$sha" ]; then
-        nota "La suma no cuadra. Se descarta y se vuelve a descargar."
+    if ! calculada=$(sha256sum "$ruta"); then
+        alto "no se ha podido calcular la suma de «$nombre». El fichero no se borra. Mira si el disco"
+        alto "falla o si no tienes permiso para leerlo, y vuelve a lanzar el script con las mismas"
+        alto "opciones."
+        exit 1
+    fi
+    if [ "${calculada%% *}" != "$sha" ]; then
+        nota "La suma no cuadra. Se borra."
+        rm -f "$ruta"
         return 1
     fi
     return 0
@@ -220,13 +281,21 @@ es_el_fichero_correcto() {
 descargar() {
     local url="$1" destino="$2" bytes="$3"
     printf '  Descargando %s...\n' "$(basename "$destino")"
-    printf '  (son %s GiB; se puede cortar y reanudar volviendo a lanzar el script)\n' \
+    printf '  (son %s GiB; si se corta, vuelve a lanzar el script con las mismas opciones y sigue)\n' \
         "$(awk "BEGIN {printf \"%.2f\", $bytes/1073741824}")"
     if command -v curl >/dev/null 2>&1; then
         # «-C -» reanuda donde se quedo, «-L» sigue redirecciones y «--fail» convierte un 404 en
         # un error de verdad en vez de guardar la pagina de error como si fuera el fichero.
-        curl -L --fail -C - --progress-bar -o "$destino" "$url" && return 0
-        CAUSA=$(explicar_codigo_de_curl "$?")
+        local codigo=0
+        curl -L --fail -C - --progress-bar -o "$destino" "$url" || codigo=$?
+        if [ "$codigo" -eq "$CURL_NO_PUEDE_REANUDAR" ]; then
+            nota "El servidor no deja reanudar. Se descarga desde cero."
+            rm -f "$destino"
+            codigo=0
+            curl -L --fail --progress-bar -o "$destino" "$url" || codigo=$?
+        fi
+        [ "$codigo" -ne 0 ] || return 0
+        CAUSA=$(explicar_codigo_de_curl "$codigo")
         return 1
     fi
     if command -v wget >/dev/null 2>&1; then
@@ -239,30 +308,274 @@ descargar() {
 }
 
 # Trae una pieza si hace falta: la salta si ya esta bien, la descarga si no, y verifica siempre.
+#
+# Si se reanuda una que estaba a medias y el resultado no cuadra, lo que habia estaba mal, y se descarga
+# una vez mas, desde cero. Una descarga que termina y no cuadra no se queda: reanudarla no la arreglaria.
 asegurar_pieza() {
     local nombre="$1" url="$2" sha="$3" bytes="$4" carpeta="$5"
-    local destino="$carpeta/$nombre"
+    local destino="$carpeta/$nombre" quedan=1
 
-    if [ "$REHACER" -eq 0 ] && es_el_fichero_correcto "$destino" "$bytes" "$sha" "$nombre"; then
+    if es_el_fichero_correcto "$destino" "$bytes" "$sha" "$nombre"; then
         bien "«$nombre» ya estaba y es correcto. Se salta."
         return 0
     fi
+    [ "$(peso_de "$destino")" -eq 0 ] || quedan=2
 
-    CAUSA=""
-    if ! descargar "$url" "$destino" "$bytes"; then
-        explicar_descarga_manual "$nombre" "$url" "$bytes" "$sha" "$carpeta" \
-            "${CAUSA:-fallo de red}"
+    while [ "$quedan" -gt 0 ]; do
+        CAUSA=""
+        if ! descargar "$url" "$destino" "$bytes"; then
+            explicar_descarga_manual "$nombre" "$url" "$bytes" "$sha" "$carpeta" \
+                "${CAUSA:-fallo de red}"
+            return 1
+        fi
+        if es_el_fichero_correcto "$destino" "$bytes" "$sha" "$nombre"; then
+            bien "«$nombre» descargado y verificado."
+            return 0
+        fi
+        rm -f "$destino"
+        quedan=$((quedan - 1))
+    done
+    explicar_descarga_manual "$nombre" "$url" "$bytes" "$sha" "$carpeta" \
+        "el fichero descargado no coincide con lo esperado"
+    return 1
+}
+
+# Si al motor de «herramientas/», que puso este guion o Programator, le faltan ficheros de sus
+# paquetes: las bibliotecas de CUDA, que ni la version anterior del guion ni Programator 1.6.0 subian,
+# o los enlaces que aquella dejaba en una subcarpeta y llevan a una biblioteca que si subio. Sin la
+# ficha, el motor lo puso la persona y no se mira. Las carpetas «motor-*» son de Programator.
+le_faltan_ficheros() {
+    local ruta nombre
+    [ -f "$HERRAMIENTAS/$NOMBRE_DE_LA_FICHA_DEL_MOTOR" ] || return 1
+    if [ -e "$HERRAMIENTAS/libggml-cuda.so" ] &&
+        [ -z "$(find "$HERRAMIENTAS" -maxdepth 1 -name 'libcudart.so*' -print -quit)" ]; then
+        return 0
+    fi
+    while IFS= read -r -d '' ruta; do
+        nombre=$(basename "$ruta")
+        [ ! -e "$HERRAMIENTAS/$nombre" ] || continue
+        [ ! -e "$HERRAMIENTAS/$(basename "$(readlink "$ruta")")" ] || return 0
+    done < <(find "$HERRAMIENTAS" -mindepth 2 -maxdepth "$PROFUNDIDAD_DE_LA_BUSQUEDA" \
+        -not -path "$HERRAMIENTAS/motor-*" -type l -name '*.so*' -print0)
+    return 1
+}
+
+# Dice que hay que hacer con el motor, sin tocar nada:
+#   poner           no hay, o se rehace;
+#   reparar         al que hay le faltan ficheros;
+#   dejar           el que hay vale;
+#   de-programator  falta porque Programator lo estaba cambiando, y lo termina el.
+decidir_sobre_el_motor() {
+    if [ "$REHACER" -eq 1 ]; then
+        echo poner
+    elif [ -f "$HERRAMIENTAS/llama-server" ]; then
+        if le_faltan_ficheros; then echo reparar; else echo dejar; fi
+    elif [ -e "$HERRAMIENTAS/$MARCA_DE_UN_CAMBIO" ] &&
+        [ ! -d "$HERRAMIENTAS/$CARPETA_DE_LA_PREPARACION" ]; then
+        echo de-programator
+    else
+        echo poner
+    fi
+}
+
+# Si con lo decidido se va a poner el motor de fabrica.
+hay_que_poner_el_motor() {
+    [ "$SOBRE_EL_MOTOR" = poner ] || [ "$SOBRE_EL_MOTOR" = reparar ]
+}
+
+# Cuenta lo decidido sobre el motor. Si el que hay vale, quita lo que quedara de una preparacion cortada
+# antes de cambiarlo y le pone el permiso si le falta.
+atender_el_motor_que_hay() {
+    case "$SOBRE_EL_MOTOR" in
+        reparar)
+            aviso "Al motor de «herramientas/» le faltan ficheros de sus paquetes. Se cambia entero por"
+            aviso "el de fabrica, $VERSION_DEL_MOTOR."
+            ;;
+        dejar)
+            rm -rf "$HERRAMIENTAS/$CARPETA_DE_LA_PREPARACION"
+            bien "«herramientas/llama-server» ya esta. Se salta el motor entero."
+            dar_permiso_al_motor
+            ;;
+        de-programator)
+            aviso "Programator estaba cambiando el motor y se corto a medias. El motor no se toca: lo"
+            aviso "termina Programator la proxima vez que arranque. Si no puede, lanza este script con"
+            aviso "«--rehacer --sin-modelo»: pone el motor de fabrica y no vuelve a bajar el modelo."
+            ;;
+    esac
+}
+
+# Pone el permiso de ejecucion al motor que esta puesto, solo si le falta: sin el no arranca, y se pierde
+# al copiarlo desde otro sistema. El motor puede ser de la persona, asi que no se cambia por otro, y si
+# es un enlace, el fichero esta en otro sitio y no se toca.
+dar_permiso_al_motor() {
+    local motor="$HERRAMIENTAS/llama-server"
+    [ ! -x "$motor" ] || return 0
+    if [ -L "$motor" ]; then
+        aviso "Es un enlace a un fichero que no se puede ejecutar, y sin eso el motor no arranca. No se"
+        aviso "toca, porque puede ser de fuera de esta carpeta: ponle tu el permiso con"
+        aviso "«chmod +x herramientas/llama-server»."
+    elif ! chmod +x "$motor"; then
+        aviso "No tiene permiso de ejecucion y no se le ha podido poner. Sin el no arranca: ponselo"
+        aviso "tu con «chmod +x herramientas/llama-server»."
+    elif [ -x "$motor" ]; then
+        aviso "No tenia permiso de ejecucion y se le ha puesto."
+    else
+        aviso "Tiene permiso de ejecucion, pero este disco no deja ejecutar programas: suele estar"
+        aviso "montado con la opcion «noexec». Pon la carpeta de Programator en otro disco."
+    fi
+}
+
+# Si en la carpeta que se le da se pueden crear enlaces. En un disco exFAT o FAT32, no.
+admite_enlaces() {
+    local prueba="$1/enlace-de-prueba"
+    ln -s destino "$prueba" 2>/dev/null || return 1
+    rm -f "$prueba"
+}
+
+# Aparta las bibliotecas de llama.cpp sueltas en «herramientas/» que no estan en la carpeta que se le
+# da, la del motor nuevo: son de otra compilacion y el motor carga las que encuentra a su lado. Se
+# conocen por el nombre. No se borran, porque pudo ponerlas la persona.
+apartar_las_de_otra_compilacion() {
+    local preparacion="$1" ruta apartado="$HERRAMIENTAS/$CARPETA_DE_LO_APARTADO" numero=1
+    local -a sobran=()
+    while IFS= read -r -d '' ruta; do
+        [ -n "$(find "$preparacion" -name "$(basename "$ruta")" -print -quit)" ] || sobran+=("$ruta")
+    done < <(find "$HERRAMIENTAS" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) \
+        \( -name 'libggml*.so*' -o -name 'libllama*.so*' -o -name 'libmtmd*.so*' \) -print0)
+    [ "${#sobran[@]}" -gt 0 ] || return 0
+    while [ -e "$apartado" ]; do
+        numero=$((numero + 1))
+        apartado="$HERRAMIENTAS/$CARPETA_DE_LO_APARTADO-$numero"
+    done
+    mkdir "$apartado" || return 1
+    for ruta in "${sobran[@]}"; do
+        mv -fT -- "$ruta" "$apartado/$(basename "$ruta")" || return 1
+    done
+    aviso "En «herramientas/» habia bibliotecas de otra compilacion del motor. Se han apartado en"
+    aviso "«herramientas/$(basename "$apartado")/». Si no las quieres, borra esa carpeta."
+}
+
+# Pone en «herramientas/» el motor de los paquetes ya descargados. Se desempaqueta aparte y se sube
+# entero, tambien los enlaces de las bibliotecas. Lo primero que se quita es el «llama-server» que
+# hubiera, y es lo ultimo que llega: si se corta por el medio no hay «llama-server», y la vez
+# siguiente se pone entero.
+poner_el_motor() {
+    local preparacion="$HERRAMIENTAS/$CARPETA_DE_LA_PREPARACION" nombre encontrado ruta habia=0
+    local ficha="$HERRAMIENTAS/$NOMBRE_DE_LA_FICHA_DEL_MOTOR"
+    [ ! -f "$ficha" ] || habia=1
+    rm -rf "$preparacion" && mkdir -p "$preparacion" || return 1
+
+    echo "  Descomprimiendo..."
+    for nombre in "${PAQUETES_NOMBRE[@]}"; do
+        if ! tar -xzf "$DESCARGAS/$nombre" -C "$preparacion"; then
+            if admite_enlaces "$preparacion"; then
+                alto "no se ha podido descomprimir «descargas/$nombre». Mira si hay sitio en el disco."
+            else
+                alto "no se ha podido descomprimir «descargas/$nombre»: en este disco no se pueden"
+                alto "crear enlaces, y el motor los necesita. Pasa en los discos con formato exFAT o"
+                alto "FAT32, como muchos USB: pon la carpeta de Programator en un disco de Linux. Si ya"
+                alto "esta en uno, mira si esta lleno."
+            fi
+            return 1
+        fi
+    done
+
+    # Cada paquete de Linux trae lo suyo dentro de una subcarpeta con su nombre. Se busca solo en lo
+    # recien desempaquetado: en «herramientas/» puede haber otros motores, como el de «motor-anterior/».
+    encontrado=$(find "$preparacion" -type f -name llama-server -print -quit)
+    if [ -z "$encontrado" ]; then
+        alto "los paquetes se han descomprimido pero no aparece «llama-server». Los tienes en"
+        alto "«descargas/»: descomprimelos a mano y pon el binario y sus bibliotecas en la raiz de"
+        alto "«herramientas/»."
+        rm -rf "$preparacion"
         return 1
     fi
+    chmod +x "$encontrado" || return 1
 
-    if ! es_el_fichero_correcto "$destino" "$bytes" "$sha" "$nombre"; then
-        explicar_descarga_manual "$nombre" "$url" "$bytes" "$sha" "$carpeta" \
-            "el fichero descargado no coincide con lo esperado"
-        return 1
-    fi
-
-    bien "«$nombre» descargado y verificado."
+    rm -f "$HERRAMIENTAS/llama-server" "$ficha" || return 1
+    apartar_las_de_otra_compilacion "$preparacion" || return 1
+    # Todo va suelto junto a «llama-server»: es donde busca sus bibliotecas, tambien las de CUDA, que
+    # vienen en el otro paquete.
+    while IFS= read -r -d '' ruta; do
+        mv -fT -- "$ruta" "$HERRAMIENTAS/$(basename "$ruta")" || return 1
+    done < <(find "$preparacion" \( -type f -o -type l \) -not -name llama-server -print0)
+    printf '# Lo escribe el guion de preparacion al instalar el motor en esta carpeta.\ncompilacion = "%s"\nvariante = "%s"\n' \
+        "$VERSION_DEL_MOTOR" "$VARIANTE_DEL_MOTOR" > "$ficha" || return 1
+    mv -f "$encontrado" "$HERRAMIENTAS/llama-server" || return 1
+    # El motor ya esta puesto: lo que no se pueda borrar aqui no lo estropea.
+    rm -rf "$preparacion" || true
+    [ "$habia" -eq 0 ] || quitar_lo_que_quedo_abajo
     return 0
+}
+
+# Quita las subcarpetas de paquete que dejaba la version anterior de este guion: la de las
+# bibliotecas de CUDA, que ya estan arriba, y la del motor si solo tiene enlaces a bibliotecas. Con
+# cualquier otra cosa dentro, o con otro nombre, puede ser de la persona y se queda.
+quitar_lo_que_quedo_abajo() {
+    local carpeta
+    while IFS= read -r -d '' carpeta; do
+        case "$(basename "$carpeta")" in
+            cudart-*) ;;
+            llama-*)
+                [ -z "$(find "$carpeta" -type f -print -quit)" ] || continue
+                [ -n "$(find "$carpeta" -type l -print -quit)" ] || continue
+                [ -z "$(find "$carpeta" -type l -not -name '*.so*' -print -quit)" ] || continue
+                ;;
+            *) continue ;;
+        esac
+        rm -rf "$carpeta"
+    done < <(find "$HERRAMIENTAS" -mindepth 1 -maxdepth 1 -type d -print0)
+}
+
+# Si se va a bajar el modelo: no se pide saltarlo y no esta, o se rehace todo.
+hay_que_bajar_el_modelo() {
+    [ "$SIN_MODELO" -eq 0 ] || return 1
+    [ "$REHACER" -eq 1 ] || [ ! -f "$RUTA_MODELO" ]
+}
+
+# Los bytes de disco que hacen falta: lo que queda por bajar, lo que ocupa el motor descomprimido si se
+# va a poner, y el margen. Cero si no hay que bajar ni poner nada. Lo que dejo una preparacion cortada se
+# descuenta, porque se borra al poner el motor.
+bytes_que_hacen_falta() {
+    local total=0 i
+    if hay_que_poner_el_motor; then
+        for i in "${!PAQUETES_NOMBRE[@]}"; do
+            total=$((total + PAQUETES_BYTES[i] * VECES_EL_PESO_DEL_MOTOR))
+            total=$((total + $(lo_que_falta_de "$DESCARGAS/${PAQUETES_NOMBRE[i]}" "${PAQUETES_BYTES[i]}")))
+        done
+    fi
+    if hay_que_bajar_el_modelo; then
+        total=$((total + $(lo_que_falta_de "$MODELOS/$MODELO_NOMBRE" "$MODELO_BYTES")))
+    fi
+    [ "$total" -eq 0 ] || total=$((total + MARGEN_DE_DISCO_GIB * 1073741824))
+    if hay_que_poner_el_motor; then
+        total=$((total - $(peso_de_la_carpeta "$HERRAMIENTAS/$CARPETA_DE_LA_PREPARACION")))
+        [ "$total" -ge 0 ] || total=0
+    fi
+    echo "$total"
+}
+
+# Pregunta a «nvidia-smi» por las tarjetas y su memoria, y termina con una linea que dice con que codigo
+# acabo. Si no contesta a tiempo se le mata, siempre que el sistema tenga «timeout».
+preguntar_a_nvidia_smi() {
+    local -a con_tope=()
+    ! command -v timeout >/dev/null 2>&1 || con_tope=(timeout -s KILL "$TOPE_DE_NVIDIA_SMI_S")
+    # Una lista vacia, en un bash anterior al 4.4, seria con «set -u» una variable sin definir.
+    ${con_tope[@]+"${con_tope[@]}"} nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+    echo "codigo=$?"
+}
+
+# Las tarjetas que nombra «nvidia-smi», una por linea con su memoria. Falla si el no responde bien y a
+# tiempo o no nombra ninguna: sin tarjeta puede terminar bien y decir «No devices were found». La
+# memoria que no sabe la da entre corchetes.
+#
+# Quien espera es «read», con su propio tope: a un proceso atascado dentro del controlador no lo mata ni
+# «timeout», y esperar a que acabe dejaria el guion colgado.
+tarjetas_de_nvidia() {
+    local dicho=""
+    IFS= read -r -d '' -t "$TOPE_DE_NVIDIA_SMI_S" dicho < <(preguntar_a_nvidia_smi 2>/dev/null)
+    [[ $dicho == *"codigo=0"$'\n' ]] || return 1
+    grep -E ', ([0-9]+ MiB|\[.*\])$' <<< "$dicho"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -273,6 +586,10 @@ titulo "Preparando la carpeta portable de Programator"
 
 AQUI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$AQUI"
+HERRAMIENTAS="$AQUI/herramientas"
+DESCARGAS="$AQUI/descargas"
+MODELOS="$AQUI/modelos"
+RUTA_MODELO="$MODELOS/$MODELO_DESTINO"
 
 if [ ! -f "$AQUI/programator.ejemplo.toml" ]; then
     alto "este script tiene que ejecutarse dentro de la carpeta de Programator, la que trae"
@@ -286,25 +603,30 @@ if ! leer_compilacion_de_fabrica "$AQUI/$LISTA_DE_COMPILACIONES" "$VARIANTE_DEL_
     alto "«$VARIANTE_DEL_MOTOR». Vuelve a descargar el paquete de Programator."
     exit 1
 fi
-PESO_DEL_MOTOR=0
-for bytes in "${PAQUETES_BYTES[@]}"; do
-    PESO_DEL_MOTOR=$((PESO_DEL_MOTOR + bytes))
-done
+SOBRE_EL_MOTOR=$(decidir_sobre_el_motor)
 
-NECESARIO_GIB=$(awk "BEGIN {printf \"%.0f\", $PESO_DEL_MOTOR * 2 / 1073741824 + $MARGEN_DE_DISCO_GIB}")
-if [ "$SIN_MODELO" -eq 0 ]; then
-    NECESARIO_GIB=$(awk "BEGIN {printf \"%.0f\", $NECESARIO_GIB + $MODELO_BYTES / 1073741824}")
-fi
+HACEN_FALTA=$(bytes_que_hacen_falta)
 LIBRE_GIB=$(df -BG --output=avail "$AQUI" | tail -1 | tr -dc '0-9')
-printf '  Espacio libre aqui:  %s GiB     Hace falta: unos %s GiB\n' "$LIBRE_GIB" "$NECESARIO_GIB"
-if [ "$LIBRE_GIB" -lt "$NECESARIO_GIB" ]; then
-    alto "no hay sitio suficiente. Libera espacio o usa «--sin-modelo» si ya tienes uno."
-    exit 1
+if [ "$HACEN_FALTA" -eq 0 ]; then
+    printf '  Espacio libre aqui:  %s GiB     No hay nada que descargar.\n' "$LIBRE_GIB"
+else
+    NECESARIO_GIB=$(awk "BEGIN {printf \"%.0f\", $HACEN_FALTA / 1073741824}")
+    printf '  Espacio libre aqui:  %s GiB     Hace falta: unos %s GiB\n' "$LIBRE_GIB" "$NECESARIO_GIB"
+    if [ "$LIBRE_GIB" -lt "$NECESARIO_GIB" ]; then
+        SALIDA="Libera espacio."
+        ! hay_que_bajar_el_modelo || SALIDA="Libera espacio o usa «--sin-modelo» si ya tienes uno."
+        alto "no hay sitio suficiente. $SALIDA"
+        exit 1
+    fi
 fi
 
-if command -v nvidia-smi >/dev/null 2>&1; then
+if TARJETAS=$(tarjetas_de_nvidia); then
     bien "Tarjeta NVIDIA detectada. El motor podra usar la GPU."
-    nota "$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || true)"
+    nota "$TARJETAS"
+elif command -v nvidia-smi >/dev/null 2>&1; then
+    aviso "«nvidia-smi» esta, pero falla, no contesta o no nombra ninguna tarjeta: o no hay tarjeta"
+    aviso "NVIDIA o su controlador no funciona. Lanzalo tu para ver que dice. La instalacion sigue,"
+    aviso "pero mientras siga asi el modelo correra por CPU y sera muy lento."
 else
     aviso "No se ha encontrado «nvidia-smi», asi que probablemente no hay tarjeta NVIDIA con sus"
     aviso "controladores instalados. La instalacion sigue, pero el modelo correra por CPU y sera"
@@ -318,45 +640,24 @@ fi
 
 titulo "1 de 3. El motor de inferencia ($VERSION_DEL_MOTOR)"
 
-HERRAMIENTAS="$AQUI/herramientas"
-DESCARGAS="$AQUI/descargas"
 mkdir -p "$HERRAMIENTAS" "$DESCARGAS"
 
-if [ -x "$HERRAMIENTAS/llama-server" ] && [ "$REHACER" -eq 0 ]; then
-    bien "«herramientas/llama-server» ya esta. Se salta el motor entero."
-else
+atender_el_motor_que_hay
+if hay_que_poner_el_motor; then
     for i in "${!PAQUETES_NOMBRE[@]}"; do
         asegurar_pieza "${PAQUETES_NOMBRE[i]}" \
             "$PUBLICACIONES_DE_LLAMA/$VERSION_DEL_MOTOR/${PAQUETES_NOMBRE[i]}" \
             "${PAQUETES_SHA[i]}" "${PAQUETES_BYTES[i]}" "$DESCARGAS" || exit 1
     done
-
-    echo "  Descomprimiendo en «herramientas/»..."
-    for nombre in "${PAQUETES_NOMBRE[@]}"; do
-        tar -xzf "$DESCARGAS/$nombre" -C "$HERRAMIENTAS"
-    done
-
-    # Los paquetes de Linux suelen traer los binarios dentro de «build/bin/». Si es asi, se suben
-    # a la raiz de «herramientas/», que es donde apunta el TOML de ejemplo.
-    if [ ! -f "$HERRAMIENTAS/llama-server" ]; then
-        encontrado=$(find "$HERRAMIENTAS" -type f -name llama-server -print -quit)
-        if [ -n "$encontrado" ]; then
-            origen=$(dirname "$encontrado")
-            nota "Los binarios venian en «${origen#"$HERRAMIENTAS"/}». Se suben a «herramientas/»."
-            find "$origen" -maxdepth 1 -type f -exec mv -f {} "$HERRAMIENTAS/" \;
+    if ! poner_el_motor; then
+        alto "el motor no ha quedado puesto. Vuelve a lanzar el script con las mismas opciones."
+        if hay_que_bajar_el_modelo && [ -f "$RUTA_MODELO" ]; then
+            alto "Anade «--sin-modelo» para no volver a bajar el modelo, que ya lo tienes."
         fi
-    fi
-
-    if [ ! -f "$HERRAMIENTAS/llama-server" ]; then
-        alto "los dos paquetes se han descomprimido pero no aparece «llama-server»."
-        alto "Mira dentro de «herramientas/», mueve el binario y sus bibliotecas a la raiz de esa"
-        alto "carpeta y vuelve a lanzar el script."
         exit 1
     fi
-    chmod +x "$HERRAMIENTAS/llama-server"
-    printf '# Lo escribe el guion de preparacion al instalar el motor en esta carpeta.\ncompilacion = "%s"\nvariante = "%s"\n' \
-        "$VERSION_DEL_MOTOR" "$VARIANTE_DEL_MOTOR" > "$HERRAMIENTAS/$NOMBRE_DE_LA_FICHA_DEL_MOTOR"
     bien "Motor colocado en «herramientas/»."
+    dar_permiso_al_motor
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -365,14 +666,12 @@ fi
 
 titulo "2 de 3. El modelo"
 
-MODELOS="$AQUI/modelos"
 mkdir -p "$MODELOS"
-RUTA_MODELO="$MODELOS/$MODELO_DESTINO"
 
 if [ "$SIN_MODELO" -eq 1 ]; then
     aviso "Saltado por «--sin-modelo». Acuerdate de apuntar «[motor] modelo» de tu"
     aviso "«programator.toml» al fichero GGUF que quieras usar."
-elif [ -f "$RUTA_MODELO" ] && [ "$REHACER" -eq 0 ]; then
+elif ! hay_que_bajar_el_modelo; then
     bien "«modelos/$MODELO_DESTINO» ya esta. Se salta."
 else
     asegurar_pieza "$MODELO_NOMBRE" "$MODELO_URL" "$MODELO_SHA" "$MODELO_BYTES" "$MODELOS" || exit 1
@@ -402,6 +701,10 @@ if [ -x "$AQUI/programator" ]; then
     echo
     bien "Si el «Encaje» de arriba dice cuantas capas caben en tu tarjeta, esta listo."
     nota "Arranca con «./programator» y te pedira la carpeta del proyecto."
+elif [ -f "$AQUI/programator" ]; then
+    aviso "«programator» esta en esta carpeta, pero no se puede ejecutar. Ponle el permiso con"
+    aviso "«chmod +x programator». Si ya lo tiene, es que este disco no deja ejecutar programas, como"
+    aviso "los montados con la opcion «noexec»: pon la carpeta de Programator en otro disco."
 else
     aviso "No se ha encontrado el ejecutable «programator» en esta carpeta."
     aviso "Compilalo con «cargo build --release» y copia «target/release/programator» aqui."

@@ -220,7 +220,7 @@ mod pruebas {
         );
         assert_eq!(aviso, AvisoEnElCanal::Publicado);
         let canal = Canal::nuevo(carpeta.path(), "Programator").unwrap();
-        let buzon = std::fs::read_to_string(canal.ruta_buzon("Programator")).unwrap();
+        let buzon = std::fs::read_to_string(canal.ruta_del_buzon_propio()).unwrap();
         assert!(
             buzon.contains("Para Claude 1 y Gemini 1: recordatorio de la tabla de modelos"),
             "{buzon}"

@@ -403,8 +403,7 @@ fn confirmar_las_propuestas(
         .iter()
         .filter_map(|encargo| {
             let confirmacion = reconocer(encargo.cuerpo(agente))?;
-            let quien = canal
-                .cabecera_de(encargo)
+            let quien = super::respuesta::cabecera_o_aviso(canal, encargo, ajustes.terminal)
                 .map(|cabecera| cabecera.identidad().to_string())
                 .unwrap_or_else(|| encargo.de.clone());
             let (texto, cambio_esta) = confirmar(&confirmacion, &encargo.de, &quien, &mut registro);

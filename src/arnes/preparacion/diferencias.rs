@@ -18,6 +18,8 @@ pub enum Diferencias {
     Cambios(String),
     /// Los dos textos no caben en la tabla de comparación: pasan de `tope_de_celdas`.
     DemasiadoGrandes,
+    /// El fichero de la copia no se leyó después de las órdenes; el texto dice por qué.
+    SinLeer(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

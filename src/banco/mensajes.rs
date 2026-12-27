@@ -206,6 +206,38 @@ pub fn tabla_de_red_ilegible(ruta: &std::path::Path, causa: &std::io::Error) -> 
     )
 }
 
+/// Con `exigir_aislamiento_completo`, en Windows, la orden del bash de Git no se lanza: no arranca
+/// dentro de un AppContainer.
+pub fn bash_sin_appcontainer_exigiendo() -> String {
+    "el bash de Git no arranca dentro de un AppContainer, y fuera de él no tiene el aislamiento \
+     completo que pide «exigir_aislamiento_completo»: la orden no se lanza. Con la clave en \
+     false, de fábrica, el bash va con integridad baja y en el Job, y se avisa"
+        .to_string()
+}
+
+/// Por qué no empieza la tanda en Windows con `exigir_aislamiento_completo = true`.
+pub fn mensaje_banco_de_windows_exigiendo() -> String {
+    format!(
+        "no se pueden ejecutar las pruebas ocultas: las fichas van con el bash de Git, que no \
+         arranca dentro de un AppContainer, y fuera de él no tiene el aislamiento completo que pide \
+         exigir_aislamiento_completo = true en [comprobacion_local] de banco.toml. Con la clave en \
+         false, de fábrica, van con integridad baja y en el Job, y se avisa de lo que falta; si no \
+         quieres ejecutar el código del modelo, apaga las pruebas ocultas con {}",
+        como_apagarlas()
+    )
+}
+
+/// Windows no dejó conceder `saltada` al código del modelo, que va en un AppContainer, y por eso
+/// la orden no se lanza así.
+pub fn ruta_saltada_exigiendo(saltada: &crate::aislamiento::RutaSaltada) -> String {
+    format!(
+        "Windows no deja dar permiso de lectura sobre «{}» al código del modelo ({}): la orden \
+         no se lanza en su AppContainer",
+        saltada.ruta(),
+        saltada.causa()
+    )
+}
+
 /// La orden con que se lanza al ayudante aislado salió sin programa.
 pub fn orden_del_ayudante_vacia() -> String {
     "la orden del ayudante salió vacía".to_string()
@@ -249,6 +281,84 @@ pub fn motivo_del_desenlace(desenlace: &DesenlaceDeOrden) -> String {
     }
 }
 
+/// Cuando no se puede ocultar al código del modelo `carpeta`, la de las fichas o la de las
+/// entregas de una tanda: sin eso, una entrega podría copiar lo que resuelve el encargo y sacar la
+/// nota sin hacer nada.
+pub fn mensaje_fichas_sin_ocultar(carpeta: &Path, fallo: &dyn std::fmt::Display) -> String {
+    format!(
+        "no se pudo dejar «{}» fuera del alcance del código del modelo ({fallo}), y sin eso una \
+         entrega podría leer lo que esperan las pruebas, la entrega de referencia o lo que \
+         entregaron otros modelos. No se ha ejecutado nada. Pon la carpeta del banco en un disco \
+         NTFS local del que tu usuario sea dueño",
+        carpeta.display()
+    )
+}
+
+/// Lo que dice una orden de las fichas que llama a `nombre` cuando en esta máquina ese nombre solo
+/// es el alias de la Tienda de Microsoft, que el banco no lanza. Va entre comillas simples en un
+/// fichero de bash: sin comillas simples.
+pub fn mensaje_el_alias_de_la_tienda(nombre: &str) -> String {
+    format!(
+        "{nombre}: en el PATH solo está el alias de la Tienda de Microsoft (en WindowsApps), y el \
+         banco no lo usa. Instala Python o, si es el Python de la Tienda instalado, pon la ruta \
+         completa de su ejecutable en [comprobacion_local.nombres] de banco.toml, por ejemplo \
+         {nombre} = \"C:/ruta/a/python.exe\""
+    )
+}
+
+/// Cuando otra tanda tiene el cerrojo del banco `banco`, tomado sobre `bloqueado`: la propia
+/// carpeta del banco en Linux, o el fichero del cerrojo en Windows. Está en marcha, y esta no
+/// empieza para no borrarle la comprobación.
+pub fn mensaje_otra_tanda_en_marcha(banco: &Path, bloqueado: &Path) -> String {
+    let de_que = if bloqueado == banco {
+        "de esa carpeta".to_string()
+    } else {
+        format!("del fichero «{}»", bloqueado.display())
+    };
+    format!(
+        "hay otra tanda en marcha sobre el banco «{}» (tiene el cerrojo {de_que}), y esta no \
+         empieza para no borrarle lo que está comprobando. No se ha tocado nada. Espera a que \
+         termine, o pasa esta tanda con otra carpeta del banco",
+        banco.display()
+    )
+}
+
+/// Cuando el intérprete (`interprete`), recién copiado, no contesta en `tope` a la primera pregunta
+/// por su sistema y se le pregunta otra vez.
+pub fn aviso_el_interprete_tardo_la_primera_vez(
+    interprete: &str,
+    tope: std::time::Duration,
+) -> String {
+    format!(
+        "«{interprete}» no contestó en {} s a la primera pregunta, que suele ser lenta la primera \
+         vez (un antivirus que lo inspecciona, un disco ocupado); se le pregunta otra vez",
+        tope.as_secs()
+    )
+}
+
+/// Cuando no se puede borrar lo que quedó de la comprobación de otra tanda (`restos`): con eso a
+/// la vista, una entrega podría ejecutar como suya la entrega de referencia o la de otro modelo.
+pub fn mensaje_restos_sin_borrar(restos: &Path, fallo: &dyn std::fmt::Display) -> String {
+    format!(
+        "no se pudo borrar «{}», lo que quedó de la comprobación de otra tanda ({fallo}), y con \
+         eso a la vista una entrega podría ejecutar como suya la entrega de referencia o la de \
+         otro modelo. No se ha ejecutado nada. Bórrala tú y vuelve a lanzar la comprobación",
+        restos.display()
+    )
+}
+
+/// Cuando el bash no arranca porque la carpeta de la comprobación (`raiz`) está en una unidad de
+/// red: Windows no deja lanzar desde ella el código aislado, y no es que falte Git.
+pub fn mensaje_tanda_en_una_unidad_de_red(raiz: &Path, detalle: &str) -> String {
+    format!(
+        "la carpeta de la comprobación («{}») está en una unidad de red, y Windows no deja lanzar \
+         desde ella el código aislado del banco ({detalle}). No se ha ejecutado nada. Pon la \
+         carpeta de Programator en una carpeta local de un disco NTFS del que tu usuario sea \
+         dueño",
+        raiz.display()
+    )
+}
+
 /// Cuando el bash no responde. `sistema` es `std::env::consts::OS`: en Windows hay que decir de
 /// dónde sale el bash, porque una instalación limpia no lo trae.
 pub fn mensaje_interprete_no_responde(interprete: &str, detalle: &str, sistema: &str) -> String {
@@ -271,18 +381,55 @@ pub fn mensaje_aislamiento_no_disponible(envoltorio: &str, detalle: &str) -> Str
     format!(
         "no se pudo aislar la comprobación local con «{envoltorio}»: {detalle}. Algunas \
          distribuciones, como Ubuntu 24.04, no dejan crear espacios de nombres a los usuarios \
-         normales. Puedes permitirlo en el sistema, cambiar «envoltorio» por otro que funcione \
-         aquí, o poner aislamiento = \"ninguno\" sabiendo que el código del modelo correrá con red \
-         y con todos los permisos de tu usuario"
+         normales: puedes permitirlo en el sistema o usar otro envoltorio que funcione aquí, \
+         como bwrap, que sí funciona en ellas. Programator ya prueba el de bwrap de \
+         «envoltorio_de_respaldo», con la marca {}, que tapa las carpetas de los sockets del \
+         equipo, cuando el tuyo no funciona: si llegas aquí, instala bwrap o revisa esa clave. Si \
+         lo que falta es \
+         Landlock, que aísla el código del modelo de tus ficheros, hace falta un núcleo que lo \
+         traiga activo. Queda poner aislamiento = \"ninguno\" sabiendo que \
+         el código del modelo correrá con red y con todos los permisos de tu usuario",
+        crate::aislamiento_linux::tapas::MARCADOR_TAPAS_DE_BWRAP
+    )
+}
+
+/// El detalle de [`mensaje_sin_grupo_de_control`] cuando el grupo lanzó la orden pero sin sus
+/// topes.
+pub fn mensaje_grupo_sin_topes() -> String {
+    "lanzó la orden, pero sin sus topes: el sistema no delega a tu usuario los controladores de \
+     tareas y de memoria"
+        .to_string()
+}
+
+/// Cuando el grupo de control de los topes del conjunto no funciona en este equipo y el código del
+/// modelo va sin él (Linux): con el tope de memoria solo para cada proceso, y el de tareas puesto
+/// por el ayudante. Que el código no ve tus procesos solo se dice si va con su espacio de procesos
+/// propio (`con_espacio_de_procesos`); si no, de eso avisa su propia carencia.
+pub fn mensaje_sin_grupo_de_control(detalle: &str, con_espacio_de_procesos: bool) -> String {
+    let a_salvo = if con_espacio_de_procesos {
+        "así que tus procesos de fuera siguen a salvo: el código no los ve, no les puede mandar \
+         señales ni dejarlos sin procesos"
+    } else {
+        "así que no deja a tus procesos de fuera sin sitio"
+    };
+    format!(
+        "el código del modelo va aislado, pero sin topes para todos sus procesos juntos: el grupo \
+         de control de «grupo_de_control» no funciona en este equipo ({detalle}). Hace falta \
+         systemd 254 o posterior con el gestor de tu usuario, que delega los grupos de control a \
+         tu sesión. Sin él, la memoria tiene tope solo para cada proceso: un programa desbocado \
+         puede comerse la memoria del equipo hasta el tiempo máximo de la comprobación. El tope de \
+         tareas, el mismo que tendría el grupo, se lo pone el código al arrancar, {a_salvo}"
     )
 }
 
 /// Por qué no empieza la tanda cuando la carpeta de comprobación no se puede preparar.
 pub fn mensaje_sin_preparar(fallo: &Error) -> String {
+    let fallo = fallo.to_string();
     format!(
-        "no se puede preparar la carpeta donde se ejecutan las pruebas ocultas: {fallo}. Se \
+        "no se puede preparar la carpeta donde se ejecutan las pruebas ocultas: {}. Se \
          dice ahora, antes de cargar el modelo, para no pasar la tanda entera y no poder \
          comprobarla. Si no quieres ejecutar el código del modelo, apaga las pruebas ocultas con {}",
+        fallo.trim_end_matches('.'),
         como_apagarlas()
     )
 }
@@ -331,8 +478,220 @@ pub fn mensaje_interprete_no_valido(interprete: &str, ostype: &str) -> String {
     )
 }
 
+/// Por qué no funciona ningún envoltorio: lo que dijo el de la configuración, `detalle`, y lo que
+/// dijo el de respaldo, `del_respaldo`.
+pub fn detalle_ni_con_el_de_respaldo(detalle: &str, del_respaldo: &str) -> String {
+    format!("{detalle}; con el envoltorio de respaldo: {del_respaldo}")
+}
+
+/// Por qué no funciona ningún prefijo: lo que dijo el envoltorio, `detalle`, y lo que dijo la
+/// orden sin él, `sin_envoltorio`, que suele ser la causa de fondo, como que falten a la vez el
+/// filtro de sockets y las tapas.
+pub fn detalle_tampoco_sin_envoltorio(detalle: &str, sin_envoltorio: &str) -> String {
+    format!("{detalle}; sin envoltorio: {sin_envoltorio}")
+}
+
+/// Por qué no se lanzó una orden: no se pudo volver a escribir el fichero de nombres que carga
+/// antes.
+pub fn mensaje_nombres_sin_reponer(fallo: &Error) -> String {
+    format!("no se pudo volver a escribir el fichero de nombres de las órdenes: {fallo}")
+}
+
+pub fn mensaje_carpetas_sin_rehacer(fallo: &Error) -> String {
+    format!("no se pudieron volver a crear las carpetas de la orden: {fallo}")
+}
+
+/// El aviso, una vez por tanda, de que no se pudo poner a `carpeta` la etiqueta de integridad que
+/// le toca.
+pub fn mensaje_carpeta_sin_proteger(carpeta: &Path, fallo: &Error) -> String {
+    format!(
+        "⚠️ Aislamiento incompleto. No se pudo poner a {} la etiqueta de integridad que le toca \
+         ({fallo}). Si es una de las comunes, el código del modelo podrá borrarla o renombrarla, y \
+         Programator la vuelve a crear antes de la orden siguiente, con lo que contenía perdido; si \
+         es la de una entrega, el código quizá no pueda escribir en ella. Se corrige poniendo la \
+         carpeta del banco en un disco local NTFS del que tu usuario sea dueño.",
+        carpeta.display()
+    )
+}
+
+/// No se pudo poner a `carpeta`, una en la que escribe el código del modelo, la etiqueta de
+/// integridad baja: con integridad baja, el código no podría escribir en ella.
+pub fn mensaje_entrega_sin_su_etiqueta(carpeta: &Path, fallo: &Error) -> String {
+    format!(
+        "no se pudo poner a {} la etiqueta de integridad baja que deja escribir en ella al código \
+         del modelo ({fallo}); sin ella, sus órdenes fallarían al escribir, y eso no diría nada \
+         de la entrega",
+        carpeta.display()
+    )
+}
+
+/// Exigiendo el aislamiento completo, no se pudo poner a `carpeta` la etiqueta de integridad que
+/// le toca: la tanda no ejecuta el código del modelo.
+pub fn mensaje_carpeta_sin_proteger_exigiendo(carpeta: &Path, fallo: &Error) -> String {
+    format!(
+        "Programator no ejecuta el código del modelo: no se pudo poner a {} la etiqueta de \
+         integridad que le toca ({fallo}), y sin ella el código podría borrar o renombrar las \
+         carpetas que comparten todas las entregas",
+        carpeta.display()
+    )
+}
+
+/// No se pudo borrar `carpeta`, de una entrega ya comprobada: lo que dejó sigue ocupando el disco
+/// hasta que termine la tanda.
+pub fn mensaje_entrega_sin_borrar(carpeta: &Path, fallo: &Error) -> String {
+    format!(
+        "⚠️ No se pudo borrar {}, de una entrega ya comprobada ({fallo}). Lo que dejó su código \
+         sigue ocupando el disco hasta que termine la tanda.",
+        carpeta.display()
+    )
+}
+
+/// No se pudieron borrar las pruebas montadas `carpeta` de un intento anterior: esa entrega no se
+/// evalúa.
+pub fn motivo_pruebas_sin_borrar(carpeta: &Path, fallo: &Error) -> String {
+    format!(
+        "no se pudo borrar {}, lo que quedó de un intento anterior ({fallo}), y sin borrarlo no se \
+         pueden montar las pruebas de nuevo",
+        carpeta.display()
+    )
+}
+
+/// No se pudo borrar la copia de la entrega de referencia montada para comprobar una entrega.
+pub fn mensaje_referencia_sin_borrar(carpeta: &Path, fallo: &Error) -> String {
+    format!(
+        "⚠️ No se pudo borrar {}, la copia de la entrega de referencia con que se comprobó \
+         ({fallo}). Las notas no cambian; bórrala a mano antes de la próxima tanda, porque el \
+         código de otra entrega la podría copiar.",
+        carpeta.display()
+    )
+}
+
+/// No se pudo borrar `carpeta`, la de comprobación, al terminar la tanda.
+pub fn mensaje_comprobacion_sin_borrar(carpeta: &Path, fallo: &Error) -> String {
+    format!(
+        "⚠️ No se pudo borrar {} al terminar la tanda ({fallo}). Las notas no cambian; bórrala \
+         a mano cuando puedas.",
+        carpeta.display()
+    )
+}
+
 pub fn mensaje_no_se_pudo_copiar(fallo: &Error) -> String {
     format!("no se pudo copiar la entrega a la carpeta de comprobación: {fallo}")
+}
+
+/// No se pudieron volver a dejar las pruebas como se llevaron antes de una comprobación.
+pub fn mensaje_no_se_pudo_reponer(fallo: &Error) -> String {
+    format!("no se pudieron reponer las pruebas en la carpeta de comprobación: {fallo}")
+}
+
+/// Por qué falla una comprobación con testigo que terminó bien sin escribirlo.
+pub fn motivo_sin_testigo() -> String {
+    format!(
+        "terminó con código 0 pero sin la línea «{} …» que escriben las pruebas al pasar: el \
+         proceso acabó antes de terminarlas, o algo las cambió",
+        super::comprobacion::LINEA_DEL_TESTIGO
+    )
+}
+
+/// Por qué falla una comprobación con `esperada` que terminó bien pero no observó lo esperado.
+/// Solo dice cuántas líneas casaron por orden, no lo esperado: eso no se enseña.
+pub fn motivo_distinto_de_lo_esperado(observadas: usize, esperadas: usize) -> String {
+    format!(
+        "terminó con código 0, pero lo que observaron las pruebas no es lo esperado: \
+         {observadas} de {esperadas} {}",
+        crate::concordancia::segun(esperadas, "línea", "líneas")
+    )
+}
+
+/// La comprobación pasó, pero tardó más de lo que permite la ficha.
+pub fn motivo_demasiado_lenta(duracion: std::time::Duration, maximo: u64) -> String {
+    format!(
+        "lo observado es lo esperado, pero tardó {:.1} s, más de {maximo} s que permite la \
+         ficha, medidos por Programator",
+        duracion.as_secs_f64()
+    )
+}
+
+/// La entrega de referencia tardó más que lo que permite la comprobación `nombre`: este equipo es
+/// más lento de lo que pide la ficha, y la entrega no se puede juzgar por el tiempo.
+pub fn motivo_la_referencia_demasiado_lenta(
+    nombre: &str,
+    duracion: std::time::Duration,
+    maximo: u64,
+) -> String {
+    format!(
+        "la entrega de referencia tardó {:.1} s en la comprobación «{nombre}», más de los {maximo} s \
+         que permite la ficha: este equipo es más lento de lo que pide, y la entrega no se puede \
+         juzgar por el tiempo. Sube segundos_maximos en la ficha o comprueba en un equipo más \
+         rápido",
+        duracion.as_secs_f64()
+    )
+}
+
+/// La ficha compara con la entrega de referencia, pero no se montó su carpeta.
+pub fn motivo_sin_carpeta_de_la_referencia() -> String {
+    "la ficha compara con la entrega de referencia y no se montó su carpeta de pruebas: es un \
+     fallo de Programator, no del modelo"
+        .to_string()
+}
+
+/// La entrega de referencia no dio lo esperado en `paso` (llevar, preparar, compilar o una
+/// comprobación).
+pub fn motivo_la_referencia_fallo(paso: &str, detalle: &str) -> String {
+    format!(
+        "la entrega de referencia de la ficha falló en «{paso}», así que no hay con qué comparar: \
+         es un fallo de la ficha o del equipo, no del modelo. {}",
+        recortar_el_detalle(detalle)
+    )
+}
+
+/// Lo que se guarda, como mucho, de lo que dijo la referencia al fallar.
+const MAXIMO_DEL_DETALLE_DE_LA_REFERENCIA: usize = 1500;
+
+fn recortar_el_detalle(detalle: &str) -> String {
+    let caracteres = detalle.chars().count();
+    detalle
+        .chars()
+        .skip(caracteres.saturating_sub(MAXIMO_DEL_DETALLE_DE_LA_REFERENCIA))
+        .collect()
+}
+
+/// No se pudo borrar del lugar la copia de la entrega de referencia: el código de la entrega la
+/// podría leer, así que no se lanza.
+pub fn motivo_la_referencia_sin_borrar(queda: &str) -> String {
+    format!(
+        "no se pudo borrar {queda}, la copia de la entrega de referencia con que se sacó lo \
+         esperado, y el código de la entrega la podría copiar: no se ha lanzado"
+    )
+}
+
+/// La referencia terminó bien, pero sus pruebas no observaron nada.
+pub fn detalle_la_referencia_no_observo_nada(salida: &str) -> String {
+    format!("terminó con código 0 sin ninguna línea «OBSERVADO»: {salida}")
+}
+
+/// La orden de la referencia pasó de su tiempo.
+pub fn detalle_la_referencia_se_agoto() -> String {
+    "pasó del tiempo máximo de una comprobación".to_string()
+}
+
+/// No hay azar para la semilla de una comprobación.
+pub fn motivo_sin_azar_para_la_semilla(causa: &getrandom::Error) -> String {
+    format!("el sistema no dio números al azar para la semilla de la comprobación: {causa}")
+}
+
+/// Lo que observaron las pruebas no tiene la huella de la `esperada`.
+pub fn motivo_distinto_de_la_huella(observadas: usize) -> String {
+    format!(
+        "terminó con código 0, pero lo que observaron las pruebas ({observadas} {}) no tiene la \
+         huella de lo esperado",
+        crate::concordancia::segun(observadas, "línea", "líneas")
+    )
+}
+
+/// No hay azar para el testigo de una comprobación.
+pub fn motivo_sin_azar_para_el_testigo(causa: &getrandom::Error) -> String {
+    format!("el sistema no dio números al azar para el testigo de la comprobación: {causa}")
 }
 
 pub fn mensaje_comprobando_en_local(carpeta: &Path) -> String {
@@ -378,8 +737,9 @@ pub fn motivo_pruebas_ocultas_apagadas() -> String {
     ))
 }
 
-/// Por qué no se comprobó una entrega cuya orden no se pudo lanzar o esperar: no dice nada del
-/// código del modelo, porque no llegó a correr.
+/// Por qué no se comprobó una entrega cuya orden Programator no pudo lanzar antes de que corriera
+/// nada de ella: no dice nada del código del modelo. Si algo suyo ya corrió, o la orden llegó a
+/// lanzarse, cuenta como fallo y no se escribe esto (`comprobacion::Comprobador::comprobar`).
 pub fn motivo_orden_sin_ejecutar(motivo: &str) -> String {
     escrito_pero_sin_ejecutar(&format!(
         "una orden de la ficha no se pudo ejecutar ({motivo})"
@@ -398,6 +758,24 @@ pub fn motivo_nombre_de_herramienta_no_valido(nombre: &str) -> String {
     format!(
         "«{nombre}» no vale como nombre de herramienta: tiene que ir en minúsculas y llevar solo \
          letras sin tilde, dígitos, guiones y guiones bajos (por ejemplo «php» o «c-sharp»)"
+    )
+}
+
+/// Las fichas cuyo `[preparar]` puede leer el fichero que entrega el modelo, con su `colocar_en`. Cada
+/// par es (encargo, colocar_en).
+pub fn mensaje_preparar_puede_leer_la_entrega(fichas: &[(String, String)]) -> String {
+    let lineas: String = fichas
+        .iter()
+        .map(|(encargo, colocar_en)| format!("\n  - {encargo}, que entrega «{colocar_en}»"))
+        .collect();
+    format!(
+        "⚠️ El [preparar] de estas fichas puede leer el fichero que entrega el modelo, porque lo \
+         nombra o porque es uno que su herramienta lee por su cuenta:{lineas}\n\
+         [preparar] va con red y fuera del aislamiento del código (en Linux, sin ninguno; en \
+         Windows, solo con integridad baja y un Job), así que el código del \
+         modelo podría ejecutarse así. Cambia la orden o el fichero entregado para que \
+         [preparar] no lo lea ni lo ejecute (lo explica «Como adaptar el banco de modelos», en el \
+         repositorio de Programator)."
     )
 }
 
@@ -524,14 +902,16 @@ pub fn mensaje_carga_agotada(tope: Duration) -> String {
     format!("el motor no terminó de cargar en {} s", tope.as_secs())
 }
 
-pub fn mensaje_motor_cargado(capas: u32, vram_mib: Option<u64>, carga: Duration) -> String {
+/// El motor cargó: en cuánto, con cuántas capas en la tarjeta (`None` si las ajustó
+/// `llama-server` y no se saben) y cuánta VRAM ocupó.
+pub fn mensaje_motor_cargado(capas: Option<u32>, vram_mib: Option<u64>, carga: Duration) -> String {
     let vram = vram_mib
         .map(|v| format!("{v} MiB de VRAM"))
         .unwrap_or_else(|| "VRAM sin medir".into());
-    format!(
-        "Motor cargado en {} s: {capas} capas en la GPU, {vram}.",
-        carga.as_secs()
-    )
+    let capas = capas
+        .map(|capas| format!("{capas} capas en la GPU"))
+        .unwrap_or_else(|| "las capas que ajustó llama-server en la GPU".into());
+    format!("Motor cargado en {} s: {capas}, {vram}.", carga.as_secs())
 }
 
 /// Si un encargo del banco terminó antes de su tiempo máximo.
@@ -888,6 +1268,53 @@ mod pruebas {
     use super::*;
     use crate::banco::comparacion::{ComparacionDePasada, Diferencia};
 
+    /// Si el envoltorio no aísla aquí, se dice la alternativa que funciona en Ubuntu 24.04 y
+    /// posteriores: bwrap, con la marca que tapa las carpetas.
+    #[test]
+    fn sin_aislamiento_se_propone_bwrap_con_su_marca() {
+        let mensaje = mensaje_aislamiento_no_disponible("unshare --net --", "x");
+        assert!(mensaje.contains("como bwrap"), "{mensaje}");
+        assert!(mensaje.contains("envoltorio_de_respaldo"), "{mensaje}");
+        assert!(
+            mensaje.contains(crate::aislamiento_linux::tapas::MARCADOR_TAPAS_DE_BWRAP),
+            "{mensaje}"
+        );
+    }
+
+    /// Sin grupo de control se dice qué tope falta, por qué y que lo de fuera sigue a salvo.
+    #[test]
+    fn sin_grupo_de_control_se_dice_que_topes_faltan() {
+        let mensaje = mensaje_sin_grupo_de_control("Failed to connect to bus", true);
+        for esperado in [
+            "(Failed to connect to bus)",
+            "grupo_de_control",
+            "systemd 254",
+            "solo para cada proceso",
+            "no los ve",
+            "se lo pone el código al arrancar",
+        ] {
+            assert!(mensaje.contains(esperado), "{mensaje}");
+        }
+        // Sin espacio de procesos propio, el código sí ve tus procesos: no se dice lo contrario.
+        let sin_espacio = mensaje_sin_grupo_de_control("x", false);
+        assert!(!sin_espacio.contains("no los ve"), "{sin_espacio}");
+        assert!(sin_espacio.contains("sin sitio"), "{sin_espacio}");
+    }
+
+    /// Con las capas que ajustó llama-server no se inventa ninguna cifra.
+    #[test]
+    fn el_motor_cargado_dice_sus_capas_o_que_las_ajusto_llama_server() {
+        let carga = Duration::from_secs(12);
+        assert_eq!(
+            mensaje_motor_cargado(Some(34), Some(13_000), carga),
+            "Motor cargado en 12 s: 34 capas en la GPU, 13000 MiB de VRAM."
+        );
+        assert_eq!(
+            mensaje_motor_cargado(None, None, carga),
+            "Motor cargado en 12 s: las capas que ajustó llama-server en la GPU, VRAM sin medir."
+        );
+    }
+
     /// Las semillas no salen como `[1, 2, 3]` ni la pasada como su `Debug`.
     #[test]
     fn las_semillas_y_la_pasada_se_cuentan_sin_formato_de_rust() {
@@ -984,6 +1411,20 @@ mod pruebas {
         assert!(en_linux.contains("gestor de paquetes"));
     }
 
+    /// En una unidad de red, el mensaje dice qué pasa y qué hacer, y no manda instalar Git.
+    #[test]
+    fn en_una_unidad_de_red_se_dice_que_se_use_una_carpeta_local() {
+        let texto = mensaje_tanda_en_una_unidad_de_red(
+            Path::new(r"\\servidor\recurso\banco"),
+            "Acceso a la red denegado. (os error 65)",
+        );
+        assert!(texto.contains("unidad de red"), "{texto}");
+        assert!(texto.contains("carpeta local"), "{texto}");
+        assert!(texto.contains("NTFS"), "{texto}");
+        assert!(texto.contains("os error 65"), "{texto}");
+        assert!(!texto.contains("winget"), "{texto}");
+    }
+
     /// El 12/11/2026 una edición perdió las continuaciones de línea de varios mensajes, que
     /// salían con rachas de espacios en mitad de la frase.
     #[test]
@@ -995,6 +1436,7 @@ mod pruebas {
             mensaje_comprobacion_en_otra_maquina(),
             mensaje_interprete_no_responde("bash -c", "x", "windows"),
             mensaje_interprete_no_responde("bash -c", "x", "linux"),
+            mensaje_tanda_en_una_unidad_de_red(carpeta, "x"),
             mensaje_bash_junto_a_git(carpeta),
             mensaje_sin_aislar(),
             mensaje_aislamiento_no_disponible("unshare --net --", "x"),
@@ -1237,5 +1679,69 @@ mod pruebas {
             assert!(!texto.contains("  "), "{texto}");
             assert!(!texto.contains('\n'), "{texto}");
         }
+    }
+
+    /// Un motivo que ya acaba en punto no deja un punto doble.
+    #[test]
+    fn sin_preparar_no_deja_un_punto_doble() {
+        let texto = mensaje_sin_preparar(&Error::Banco("avisa de las que faltan.".into()));
+        assert!(!texto.contains(".."), "{texto}");
+        assert!(
+            texto.contains("avisa de las que faltan. Se dice ahora"),
+            "{texto}"
+        );
+    }
+
+    #[test]
+    fn los_motivos_nombran_lo_que_falta_y_la_ruta() {
+        let bash = bash_sin_appcontainer_exigiendo();
+        for esperado in ["bash de Git", "AppContainer", "exigir_aislamiento_completo"] {
+            assert!(bash.contains(esperado), "{bash}");
+        }
+        let saltada = crate::aislamiento::RutaSaltada::nueva(
+            std::path::Path::new(r"C:\ProgramData\VS"),
+            "Acceso denegado.",
+        );
+        let texto = ruta_saltada_exigiendo(&saltada);
+        for esperado in [r"«C:\ProgramData\VS»", "Acceso denegado.", "no se lanza"] {
+            assert!(texto.contains(esperado), "{texto}");
+        }
+        assert!(mensaje_grupo_sin_topes().contains("sin sus topes"));
+    }
+
+    /// Con el cerrojo de la carpeta del banco (Linux), el texto la nombra con su ruta una vez y no
+    /// habla de ningún fichero; con el del fichero (Windows), nombra el fichero.
+    #[test]
+    fn otra_tanda_en_marcha_nombra_lo_que_tiene_el_cerrojo() {
+        let banco = Path::new("/datos/mi banco");
+        let de_la_carpeta = mensaje_otra_tanda_en_marcha(banco, banco);
+        assert!(de_la_carpeta
+            .contains("sobre el banco «/datos/mi banco» (tiene el cerrojo de esa carpeta)"));
+        assert!(!de_la_carpeta.contains("fichero"), "{de_la_carpeta}");
+        assert_eq!(de_la_carpeta.matches("/datos/mi banco").count(), 1);
+        let fichero = banco.join(".cerrojo-de-tanda");
+        let del_fichero = mensaje_otra_tanda_en_marcha(banco, &fichero);
+        assert!(
+            del_fichero.contains(&format!(
+                "(tiene el cerrojo del fichero «{}»)",
+                fichero.display()
+            )),
+            "{del_fichero}"
+        );
+    }
+
+    /// El texto del alias no dice que no sea un Python (el de la Tienda instalado sí lo es): dice
+    /// que el banco no usa el de WindowsApps y dónde poner la ruta. Va en un fichero de bash entre
+    /// comillas simples: no lleva ninguna.
+    #[test]
+    fn el_texto_del_alias_dice_donde_poner_la_ruta() {
+        let texto = mensaje_el_alias_de_la_tienda("python3");
+        assert!(texto.starts_with("python3: "), "{texto}");
+        assert!(texto.contains("alias de la Tienda"), "{texto}");
+        assert!(texto.contains("WindowsApps"), "{texto}");
+        assert!(texto.contains("[comprobacion_local.nombres]"), "{texto}");
+        assert!(texto.contains("python3 = "), "{texto}");
+        assert!(!texto.contains("no es un Python"), "{texto}");
+        assert!(!texto.contains('\''), "{texto}");
     }
 }

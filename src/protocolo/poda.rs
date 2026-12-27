@@ -388,24 +388,33 @@ pub fn nombre_del_buzon(fichero: &str) -> &str {
 /// `.gestor/candidatos/poda/<agente>-archivo.md`.
 ///
 /// Devuelve las rutas absolutas del fichero podado y del archivo histórico.
+///
+/// No sigue enlaces: la carpeta tiene que quedar, ya resuelta, dentro de la carpeta de trabajo
+/// (si no, [`Error::FueraDeAmbito`]); los dos ficheros se escriben de una vez, con lo que un enlace
+/// en su sitio se sustituye en lugar de escribir a través de él, y un archivo que no es un
+/// fichero corriente no se lee: se empieza de nuevo.
 pub fn guardar_propuesta_poda(
     carpeta_trabajo: &Path,
     agente_origen: &str,
     propuesta: &Propuesta,
 ) -> Resultado<(PathBuf, PathBuf)> {
-    let dir_poda = super::carpetas::carpeta_del_gestor(carpeta_trabajo)
+    let carpeta_de_la_poda = super::carpetas::carpeta_del_gestor(carpeta_trabajo)
         .join(CARPETA_DE_CANDIDATOS)
         .join(CARPETA_DE_LA_PODA);
-    crate::ficheros::crear_carpeta(&dir_poda)?;
+    // Antes de crear nada: si un enlace de por medio lleva fuera, la carpeta se crearía allí.
+    comprobar_que_queda_dentro(lo_que_ya_existe(&carpeta_de_la_poda), carpeta_trabajo)?;
+    crate::ficheros::crear_carpeta(&carpeta_de_la_poda)?;
+    comprobar_que_queda_dentro(&carpeta_de_la_poda, carpeta_trabajo)?;
 
     let nombre_limpio = nombre_del_buzon(agente_origen.trim()).to_lowercase();
-    let ruta_podado = dir_poda.join(format!("{nombre_limpio}.md"));
-    let ruta_archivo = dir_poda.join(format!("{nombre_limpio}-archivo.md"));
+    let ruta_podado = carpeta_de_la_poda.join(format!("{nombre_limpio}.md"));
+    let ruta_archivo = carpeta_de_la_poda.join(format!("{nombre_limpio}-archivo.md"));
 
-    crate::ficheros::escribir(&ruta_podado, &propuesta.podado)?;
+    crate::ficheros::escribir_de_una_vez(&ruta_podado, &propuesta.podado)?;
 
     // Acumular en archivo histórico respetando separaciones previas si ya existía
-    if ruta_archivo.exists() {
+    let es_un_fichero = std::fs::symlink_metadata(&ruta_archivo).is_ok_and(|datos| datos.is_file());
+    if es_un_fichero {
         let mut contenido_archivo = crate::ficheros::leer(&ruta_archivo)?;
         if !contenido_archivo.contains(propuesta.archivo.trim()) {
             if !contenido_archivo.is_empty() && !contenido_archivo.ends_with('\n') {
@@ -415,13 +424,39 @@ pub fn guardar_propuesta_poda(
                 contenido_archivo.push_str("\n---\n\n");
             }
             contenido_archivo.push_str(&propuesta.archivo);
-            crate::ficheros::escribir(&ruta_archivo, &contenido_archivo)?;
+            crate::ficheros::escribir_de_una_vez(&ruta_archivo, &contenido_archivo)?;
         }
     } else {
-        crate::ficheros::escribir(&ruta_archivo, &propuesta.archivo)?;
+        crate::ficheros::escribir_de_una_vez(&ruta_archivo, &propuesta.archivo)?;
     }
 
     Ok((ruta_podado, ruta_archivo))
+}
+
+/// Que `carpeta`, con sus enlaces y uniones resueltos, cuelgue de `raiz`: una carpeta de la poda
+/// que fuera un enlace hacia fuera llevaría allí la escritura.
+/// El ancestro más profundo de `carpeta` que ya existe (ella misma, si existe), sin seguir
+/// enlaces para decidirlo: un enlace existe aunque apunte a algo que no.
+fn lo_que_ya_existe(carpeta: &Path) -> &Path {
+    carpeta
+        .ancestors()
+        .find(|ancestro| std::fs::symlink_metadata(ancestro).is_ok())
+        .unwrap_or(carpeta)
+}
+
+fn comprobar_que_queda_dentro(carpeta: &Path, raiz: &Path) -> Resultado<()> {
+    let canonica = |ruta: &Path| {
+        ruta.canonicalize().map_err(|causa| Error::Lectura {
+            ruta: ruta.to_path_buf(),
+            causa,
+        })
+    };
+    let real = canonica(carpeta)?;
+    if real.starts_with(canonica(raiz)?) {
+        Ok(())
+    } else {
+        Err(Error::FueraDeAmbito(real))
+    }
 }
 
 /// El modelo devolvió menos (o más) clasificaciones que bloques.
@@ -1065,5 +1100,86 @@ Revisa el plan de pruebas.
         let contenido_archivo = std::fs::read_to_string(ruta_archivo).unwrap();
         assert_eq!(contenido_podado, propuesta.podado);
         assert_eq!(contenido_archivo, propuesta.archivo);
+    }
+
+    /// Solo la usan las pruebas de enlaces, que son de Linux.
+    fn propuesta_de_prueba() -> Propuesta {
+        Propuesta {
+            podado: "PODADO".to_string(),
+            archivo: "ARCHIVO".to_string(),
+        }
+    }
+
+    /// Los dos ficheros de la poda que sean enlaces hacia fuera se sustituyen: lo de fuera ni se
+    /// lee ni se reescribe.
+    #[cfg(unix)]
+    #[test]
+    fn guardar_la_poda_no_sigue_un_enlace_en_sus_ficheros() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let fuera = tempfile::tempdir().unwrap();
+        let poda = carpeta.path().join(".gestor/candidatos/poda");
+        std::fs::create_dir_all(&poda).unwrap();
+        for (nombre, enlace) in [("a.txt", "claude.md"), ("b.txt", "claude-archivo.md")] {
+            std::fs::write(fuera.path().join(nombre), "SECRETO").unwrap();
+            std::os::unix::fs::symlink(fuera.path().join(nombre), poda.join(enlace)).unwrap();
+        }
+
+        let (podado, archivo) =
+            guardar_propuesta_poda(carpeta.path(), "claude.md", &propuesta_de_prueba()).unwrap();
+
+        for nombre in ["a.txt", "b.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(fuera.path().join(nombre)).unwrap(),
+                "SECRETO"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(podado).unwrap(), "PODADO");
+        assert_eq!(std::fs::read_to_string(archivo).unwrap(), "ARCHIVO");
+    }
+
+    /// Una carpeta de la poda que es un enlace hacia fuera no se usa: no se escribe nada fuera.
+    #[cfg(unix)]
+    #[test]
+    fn guardar_la_poda_no_escribe_en_una_carpeta_enlazada_fuera() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let fuera = tempfile::tempdir().unwrap();
+        let candidatos = carpeta.path().join(".gestor/candidatos");
+        std::fs::create_dir_all(&candidatos).unwrap();
+        std::os::unix::fs::symlink(fuera.path(), candidatos.join("poda")).unwrap();
+
+        let fallo = guardar_propuesta_poda(carpeta.path(), "claude.md", &propuesta_de_prueba())
+            .unwrap_err();
+
+        assert!(matches!(fallo, Error::FueraDeAmbito(_)), "{fallo}");
+        assert_eq!(std::fs::read_dir(fuera.path()).unwrap().count(), 0);
+    }
+
+    /// Con una carpeta de más arriba enlazada fuera (`.gestor/candidatos`), no se crea nada fuera
+    /// antes de ver que queda fuera: antes, `poda/` ya estaba creada allí cuando llegaba el error.
+    #[cfg(unix)]
+    #[test]
+    fn guardar_la_poda_no_crea_nada_fuera_antes_de_comprobar() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let fuera = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(carpeta.path().join(".gestor")).unwrap();
+        std::os::unix::fs::symlink(fuera.path(), carpeta.path().join(".gestor/candidatos"))
+            .unwrap();
+
+        let fallo = guardar_propuesta_poda(carpeta.path(), "claude.md", &propuesta_de_prueba())
+            .unwrap_err();
+
+        assert!(matches!(fallo, Error::FueraDeAmbito(_)), "{fallo}");
+        assert_eq!(std::fs::read_dir(fuera.path()).unwrap().count(), 0);
+    }
+
+    /// Sin enlaces, la carpeta de la poda se crea entera dentro, aunque falte desde `.gestor`.
+    #[test]
+    fn guardar_la_poda_crea_su_carpeta_si_falta() {
+        let carpeta = tempfile::tempdir().unwrap();
+
+        let (podado, _) =
+            guardar_propuesta_poda(carpeta.path(), "claude.md", &propuesta_de_prueba()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(podado).unwrap(), "PODADO");
     }
 }

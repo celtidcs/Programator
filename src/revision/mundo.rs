@@ -242,9 +242,10 @@ fn ruta_del_sustituto(actual: Option<&str>, carpeta_de_modelos: &str, nombre: &s
 fn puerto_tras_soltar(estado: EstadoServidor, puerto: u16) -> Resultado<()> {
     match estado {
         EstadoServidor::NoDisponible => Ok(()),
-        EstadoServidor::Listo | EstadoServidor::Cargando | EstadoServidor::RechazaLaClave => {
-            Err(Error::Revision(mensajes::motor_ajeno(puerto)))
-        }
+        EstadoServidor::Listo
+        | EstadoServidor::Cargando
+        | EstadoServidor::RechazaLaClave
+        | EstadoServidor::DeOtroUsuario => Err(Error::Revision(mensajes::motor_ajeno(puerto))),
     }
 }
 
@@ -262,6 +263,7 @@ mod pruebas {
             EstadoServidor::Listo,
             EstadoServidor::Cargando,
             EstadoServidor::RechazaLaClave,
+            EstadoServidor::DeOtroUsuario,
         ] {
             assert!(
                 matches!(puerto_tras_soltar(ocupado, 8080), Err(Error::Revision(_))),

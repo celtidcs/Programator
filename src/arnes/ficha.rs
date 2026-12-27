@@ -366,7 +366,7 @@ mod pruebas {
     }
 
     #[test]
-    fn el_orden_de_la_ficha_es_el_del_repertorio_que_ya_fijaba_la_especificacion() {
+    fn el_orden_de_la_ficha_es_el_del_repertorio_de_siempre() {
         // `Repertorio::nombres()` se deriva de aquí y hay una prueba que fija ese orden
         // desde antes de que la ficha existiera. Si los dos órdenes se separan, la derivación
         // cambia el contrato sin que nadie lo pida.

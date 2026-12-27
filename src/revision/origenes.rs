@@ -146,7 +146,7 @@ pub fn anotar_con_su_origen(
     let desenlace = anotar_tanda(tanda, ruta_del_registro)?;
     if matches!(desenlace, Desenlace::Anotada(..)) {
         let listas = de_las_listas(carpeta_de_revisiones)?;
-        let mut registro = modelo::leer(ruta_del_registro)?;
+        let mut registro = modelo::leer_tal_cual(ruta_del_registro)?;
         if completar_origenes(&mut registro, &listas.conocidos) > 0 {
             modelo::escribir(ruta_del_registro, &registro)?;
         }
@@ -500,6 +500,32 @@ mod pruebas {
                 tamano: Some(5_000),
             })
         );
+    }
+
+    /// Ponerle el origen a la tanda anotada no borra del fichero las notas que otra entrada midió
+    /// con un banco anterior.
+    #[test]
+    fn ponerle_el_origen_conserva_las_notas_de_un_banco_anterior() {
+        let raiz = tempfile::tempdir().unwrap();
+        let tanda = tanda_en(raiz.path());
+        let huella = crate::banco::resultados::pruebas::tanda_de_ejemplo()
+            .tanda
+            .huella_sha256;
+        let revisiones = raiz.path().join("revisiones");
+        escribir_lista(
+            &revisiones.join("2026-11"),
+            NOMBRE_DE_LA_LISTA,
+            vec![candidato("alguien/M-GGUF", Some(&huella))],
+            vec![],
+        );
+        let ruta_del_registro = raiz.path().join("registro-de-modelos.toml");
+        let antigua = modelo::pruebas::anadir_una_entrada_de_un_banco_anterior(&ruta_del_registro);
+
+        anotar_con_su_origen(&tanda, &ruta_del_registro, &revisiones).unwrap();
+
+        let leido = modelo::leer(&ruta_del_registro).unwrap();
+        assert!(leido.modelo.iter().any(|e| e.origen.is_some()));
+        assert!(modelo::pruebas::conserva(&ruta_del_registro, &antigua));
     }
 
     #[test]

@@ -109,7 +109,10 @@ fn puntuar_comprobaciones(
             hechos
         }
     };
-    if let HechosDeComprobaciones::Compila { superadas, total } = hechos {
+    if let HechosDeComprobaciones::Compila {
+        superadas, total, ..
+    } = hechos
+    {
         semilla.comprobaciones_superadas = Some(superadas);
         semilla.comprobaciones_total = Some(total);
     }
@@ -259,12 +262,12 @@ mod pruebas {
             ]],
         );
         let mut montadas = Vec::new();
-        let mut pruebas = |_: &Encargo, montada: &Path| {
+        let mut pruebas = |_: &Encargo, montada: &Path, _: Option<&Path>| {
             montadas.push(montada.to_path_buf());
             Comprobado {
                 resultado: ResultadoDePruebas::Compila {
-                    superadas: vec![],
-                    fallidas: vec!["basico".into()],
+                    superadas: vec!["basico".into()],
+                    fallidas: vec!["otra".into()],
                 },
                 intentos_de_red: vec!["pypi.org:443".into()],
             }
@@ -280,12 +283,98 @@ mod pruebas {
         .unwrap();
 
         assert_eq!(semilla.intentos_de_red, ["pypi.org:443"]);
-        assert_eq!(semilla.comprobaciones_superadas, Some(1));
-        assert_eq!(semilla.comprobaciones_total, Some(2));
+        assert_eq!(semilla.comprobaciones_superadas, Some(2));
+        assert_eq!(semilla.comprobaciones_total, Some(3));
+        // Una de dos de resolver, y el requisito de texto en la misma proporción: 1,5 de 3.
         assert_eq!(semilla.nota, Some(2.5));
         assert!(montadas[0].join("src/rangos.rs").is_file());
         assert!(montadas[0].join("tests/t.rs").is_file());
         assert!(montadas[0].ends_with("E03-semilla-42-pruebas"));
+    }
+
+    /// Con una comprobación `con_la_referencia`, las pruebas reciben además la carpeta montada con
+    /// la entrega de referencia, junto a la de la entrega, y al acabar ya no está.
+    #[test]
+    fn con_la_referencia_se_monta_su_carpeta_y_se_borra_al_acabar() {
+        let carpeta_temporal = tempfile::tempdir().unwrap();
+        let mut encargo = oficio(carpeta_temporal.path());
+        encargo.ficha.comprobaciones[0].con_la_referencia = true;
+        encargo.ficha.comprobaciones[0].orden = "cargo test {semilla}".into();
+        std::fs::create_dir_all(encargo.carpeta.join("pruebas")).unwrap();
+        std::fs::create_dir_all(encargo.carpeta.join("referencia")).unwrap();
+        std::fs::write(encargo.carpeta.join("referencia/rangos.rs"), "// buena\n").unwrap();
+        let encargos = vec![encargo];
+        let pasados = pasar_entregando(carpeta_temporal.path(), &encargos);
+        let mut vistas = Vec::new();
+        let mut pruebas = |_: &Encargo, montada: &Path, referencia: Option<&Path>| {
+            let referencia = referencia.map(Path::to_path_buf);
+            let colocada = referencia
+                .as_ref()
+                .and_then(|r| std::fs::read_to_string(r.join("src/rangos.rs")).ok());
+            vistas.push((montada.to_path_buf(), referencia, colocada));
+            Comprobado::from(ResultadoDePruebas::Compila {
+                superadas: vec!["basico".into()],
+                fallidas: vec![],
+            })
+        };
+
+        puntuar(
+            &pasados[0],
+            2,
+            Some(&mut pruebas),
+            carpeta_temporal.path(),
+            &TerminalDeMentira::default(),
+        )
+        .unwrap();
+
+        let (montada, referencia, colocada) = &vistas[0];
+        let referencia = referencia.as_ref().unwrap();
+        assert_eq!(colocada.as_deref(), Some("// buena\n"));
+        assert!(referencia.ends_with("E03-semilla-42-referencia"));
+        assert_eq!(referencia.parent(), montada.parent());
+        assert!(!referencia.exists());
+    }
+
+    /// En la tanda, una comprobación que la ficha marca con `pasa_sin_resolver` y el requisito de
+    /// texto cuentan en proporción a las de resolver: si solo pasa el rechazo, la nota es 0.
+    #[test]
+    fn solo_con_lo_que_pasa_sin_resolver_la_nota_es_cero() {
+        let carpeta_temporal = tempfile::tempdir().unwrap();
+        let mut encargo = oficio(carpeta_temporal.path());
+        encargo
+            .ficha
+            .comprobaciones
+            .push(crate::banco::ficha::Comprobacion {
+                nombre: "rechaza".into(),
+                orden: "cargo test rechaza".into(),
+                esperada: None,
+                testigo: false,
+                pasa_sin_resolver: true,
+                con_la_referencia: false,
+                segundos_maximos: None,
+            });
+        let encargos = vec![encargo];
+        std::fs::create_dir_all(encargos[0].carpeta.join("pruebas")).unwrap();
+        let pasados = pasar_entregando(carpeta_temporal.path(), &encargos);
+        let mut pruebas = |_: &Encargo, _: &Path, _: Option<&Path>| {
+            Comprobado::from(ResultadoDePruebas::Compila {
+                superadas: vec!["rechaza".into()],
+                fallidas: vec!["basico".into()],
+            })
+        };
+
+        let semilla = puntuar(
+            &pasados[0],
+            2,
+            Some(&mut pruebas),
+            carpeta_temporal.path(),
+            &TerminalDeMentira::default(),
+        )
+        .unwrap();
+
+        assert_eq!(semilla.comprobaciones_superadas, Some(2));
+        assert_eq!(semilla.comprobaciones_total, Some(3));
+        assert_eq!(semilla.nota, Some(0.0));
     }
 
     #[test]
@@ -298,7 +387,7 @@ mod pruebas {
             vec![vec![Respuesta::Texto("No sé hacerlo.".into())]],
         );
         let mut lanzadas = 0;
-        let mut pruebas = |_: &Encargo, _: &Path| {
+        let mut pruebas = |_: &Encargo, _: &Path, _: Option<&Path>| {
             lanzadas += 1;
             ResultadoDePruebas::NoEvaluado("no".into()).into()
         };
@@ -411,7 +500,7 @@ mod pruebas {
         let carpeta = tempfile::tempdir().unwrap();
         let encargos = vec![oficio_con_rubrica(carpeta.path())];
         let pasados = pasar_entregando(carpeta.path(), &encargos);
-        let mut pruebas = |_: &Encargo, _: &Path| {
+        let mut pruebas = |_: &Encargo, _: &Path, _: Option<&Path>| {
             ResultadoDePruebas::NoEvaluado("rust no está instalado en este equipo".into()).into()
         };
 
@@ -439,7 +528,7 @@ mod pruebas {
         let carpeta = tempfile::tempdir().unwrap();
         let encargos = vec![oficio_con_rubrica(carpeta.path())];
         let pasados = pasar_entregando(carpeta.path(), &encargos);
-        let mut pruebas = |_: &Encargo, _: &Path| {
+        let mut pruebas = |_: &Encargo, _: &Path, _: Option<&Path>| {
             ResultadoDePruebas::Compila {
                 superadas: vec!["basico".into()],
                 fallidas: vec![],
@@ -467,8 +556,9 @@ mod pruebas {
         let carpeta = tempfile::tempdir().unwrap();
         let encargos = vec![oficio_con_rubrica(carpeta.path())];
         let pasados = pasar_entregando(carpeta.path(), &encargos);
-        let mut pruebas =
-            |_: &Encargo, _: &Path| ResultadoDePruebas::NoCompila("error[E0425]".into()).into();
+        let mut pruebas = |_: &Encargo, _: &Path, _: Option<&Path>| {
+            ResultadoDePruebas::NoCompila("error[E0425]".into()).into()
+        };
 
         let semilla = puntuar(
             &pasados[0],

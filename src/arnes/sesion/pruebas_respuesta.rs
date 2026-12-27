@@ -125,7 +125,7 @@ fn sin_identidad_en_el_buzon_se_responde_igual_y_se_dice_que_falta() {
     escribir_buzon(
         &carpeta,
         "claude-1.md",
-        "LATIDO: 2026-11-22 19:12:03\n\nPara Programator: módulo de operaciones\n",
+        "LATIDO: 2026-11-22 19:10:00\n\nPara Programator: escribe una tabla\n",
     );
 
     pasar(&carpeta, &mut MotoresDeMentira::default());
@@ -149,7 +149,7 @@ fn sin_identidad_en_el_buzon_se_avisa_por_la_terminal_inyectada() {
     escribir_buzon(
         &carpeta,
         "claude-1.md",
-        "LATIDO: 2026-11-22 19:12:03\n\nPara Programator: módulo de operaciones\n",
+        "LATIDO: 2026-11-22 19:10:00\n\nPara Programator: escribe una tabla\n",
     );
     let limites = Limites::default();
     let verificacion = Verificacion::default();
@@ -181,7 +181,7 @@ fn un_buzon_con_nombre_de_gestor_y_sin_cabecera_tampoco_despierta_a_nadie() {
     super::pruebas::escribir_buzon(
         &carpeta,
         "claude2.md",
-        "LATIDO: 2026-11-22 19:12:03\n\nPara Programator: cuenta\n",
+        "LATIDO: 2026-11-22 19:10:00\n\nPara Programator: cuenta\n",
     );
 
     pasar(&carpeta, &mut MotoresDeMentira::default());

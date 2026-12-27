@@ -121,7 +121,10 @@ fn verificar_literal(ambito: &Ambito, fichero: &str, literal: &str) -> Verificac
     let Ok(resuelta) = ambito.resolver(fichero) else {
         return Verificacion::FicheroIlegible;
     };
-    let Ok(contenido) = std::fs::read_to_string(&resuelta) else {
+    let Ok(contenido) = crate::ficheros::abrir_fichero_normal(&resuelta).and_then(|mut fichero| {
+        let mut texto = String::new();
+        std::io::Read::read_to_string(&mut fichero, &mut texto).map(|_| texto)
+    }) else {
         return Verificacion::FicheroIlegible;
     };
 

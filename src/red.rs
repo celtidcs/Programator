@@ -4,6 +4,9 @@
 use ureq::config::ConfigBuilder;
 use ureq::typestate::AgentScope;
 
+#[cfg(test)]
+pub(crate) mod puerto_sin_escucha;
+
 /// La configuración de partida de todo agente HTTP de Programator.
 ///
 /// Sin proxy, como con `ureq` 2, que solo lo usaba si se le pedía. La 3 toma por defecto el de

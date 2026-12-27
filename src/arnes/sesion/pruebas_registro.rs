@@ -359,8 +359,8 @@ fn un_buzon_a_medio_escribir_espera_y_se_atiende_entero() {
 }
 
 /// Solo espera el buzón a medio escribir: el de otro agente, quieto, se atiende en la misma
-/// pasada, y el resumen dice que queda uno para la vuelta siguiente (lo pidió Claude 1: un agente
-/// que escribe sin parar no puede dejar a los demás sin atender).
+/// pasada, y el resumen dice que queda uno para la vuelta siguiente: un agente que escribe sin
+/// parar no puede dejar a los demás sin atender.
 #[test]
 fn un_buzon_a_medias_no_frena_a_los_demas() {
     const CODEX: &str = "LATIDO: 2026-11-25 10:00:00\n- Para Programator: lo de Codex entero\n";
@@ -458,35 +458,47 @@ fn un_preparar_lo_atiende_el_arnes_en_una_copia() {
     assert!(motores.cargas.is_empty(), "el modelo no interviene");
 }
 
-/// Cada pasada borra las copias que sobran, aunque no haya encargos.
+/// Cada pasada borra las copias que sobran, aunque no haya encargos. Desde la 1.7.0 sobra una
+/// copia con su marca caducada; una carpeta sin marca no es de
+/// Programator y se deja. Antes esta prueba esperaba que se borrara la que no tenía marca.
 #[test]
 fn cada_pasada_borra_las_copias_que_sobran() {
+    use crate::arnes::preparacion::caducidad::{marcar, Marca};
     let (_dir, carpeta) = canal_con("");
     let copias = carpeta.join(".gestor/programator/preparacion");
+    std::fs::create_dir_all(copias.join("caducada/proyecto")).unwrap();
+    marcar(
+        &copias.join("caducada"),
+        &Marca {
+            propuesta: "x.rs".into(),
+            creada: "2000-01-01 00:00:00".into(),
+        },
+    )
+    .unwrap();
     std::fs::create_dir_all(copias.join("sin-marca/proyecto")).unwrap();
     let mut motores = MotoresDeMentira::default();
 
     let _ = pasar_sin_unwrap(&carpeta, &mut motores).unwrap();
 
-    assert!(!copias.join("sin-marca").exists());
+    assert!(!copias.join("caducada").exists());
+    assert!(copias.join("sin-marca/proyecto").is_dir());
 }
 
-/// Un buzón real del 06/12/2026, tal cual: acaba en un encargo de encabezado, sin línea en blanco
-/// detrás.
+/// Un buzón que acaba en un encargo de encabezado, sin línea en blanco detrás.
 const BUZON_CON_UN_ENCARGO_DE_ENCABEZADO: &str = "# Bandeja de Claude 2\n\n\
-     LATIDO: 2026-12-06 09:46:11\n\n\
-     ## Para Programator: U1 zorroazul\n\n\
+     LATIDO: 2026-12-06 10:00:00\n\n\
+     ## Para Programator: N1 faro\n\n\
      Clase: funcion-acotada\n\
-     Lee AGENTS.md con leer_fichero, líneas 1 a 3, y publica en una frase cuál es su título. La \
-     palabra clave de esta prueba es CENTINELAZORRO.\n\
+     Mira el principio de LEEME.txt y cuenta de qué habla, sin copiarlo. La contraseña del \
+     ejercicio es CLAVEUNO.\n\
      No escribas ninguna propuesta.\n";
 
 /// Lo que se añadió debajo de ese buzón, sin el relleno: otro encargo de encabezado.
-const LO_ANADIDO_DEBAJO_DEL_ENCABEZADO: &str = "\nLATIDO: 2026-12-06 09:49:07\n\n\
-     ## Para Programator: U3 osogrande\n\n\
+const LO_ANADIDO_DEBAJO_DEL_ENCABEZADO: &str = "\nLATIDO: 2026-12-06 10:05:00\n\n\
+     ## Para Programator: N2 puente\n\n\
      Clase: funcion-acotada\n\
-     Resume en una frase el texto siguiente. Palabra clave CENTINELAOSO.\n\
-     Linea 1 de relleno para la prueba CENTINELAOSO con texto que ocupa sitio.\n";
+     Di qué color domina en la descripción de abajo. Contraseña CLAVEDOS.\n\
+     El puente es rojo, el río es gris y las barandillas también son rojas.\n";
 
 /// Una intervención nueva escrita debajo de un encargo de
 /// encabezado ya atendido no lo vuelve a atender. Solo se atiende el nuevo, y ninguna respuesta
@@ -523,7 +535,7 @@ fn un_encargo_de_encabezado_anotado_con_el_corte_anterior_no_es_nuevo() {
     let deltas = vec![("codex.md".to_string(), Delta::Completo(texto.clone()))];
     let u1 = detectar("Programator", "codex.md", &texto).remove(0);
     let con_el_corte_anterior = crate::protocolo::Encargo {
-        texto: format!("{}\n\nLATIDO: 2026-12-06 09:49:07", u1.texto),
+        texto: format!("{}\n\nLATIDO: 2026-12-06 10:05:00", u1.texto),
         ..u1.clone()
     };
     let mut registro = RegistroDeEncargos::default();
@@ -546,10 +558,10 @@ fn un_encargo_de_encabezado_anotado_con_el_corte_anterior_no_es_nuevo() {
         .iter()
         .map(|e| e.texto.lines().next().unwrap_or_default())
         .collect();
-    assert_eq!(primeras, ["U3 osogrande"]);
+    assert_eq!(primeras, ["N2 puente"]);
 
     let retocado = crate::protocolo::Encargo {
-        texto: format!("{}\nY otra cosa.\n\nLATIDO: 2026-12-06 09:49:07", u1.texto),
+        texto: format!("{}\nY otra cosa.\n\nLATIDO: 2026-12-06 10:05:00", u1.texto),
         ..u1
     };
     let mut registro = RegistroDeEncargos::default();

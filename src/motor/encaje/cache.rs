@@ -25,24 +25,26 @@ pub(super) fn tipo_de_cache(nombre: &str) -> Option<TipoTensor> {
 /// Bytes de caché KV que consume **una** capa alojada en la GPU.
 ///
 /// Son dos tensores, el de claves (`claves`, de `--cache-type-k`) y el de valores (`valores`, de
-/// `--cache-type-v`), de `celdas × cabezas_kv × dim_clave` y `celdas × cabezas_kv × dim_valor`
-/// elementos. El tamaño de cabeza de claves y valores puede ser distinto
-/// (`attention.key_length` y `attention.value_length`). Se calcula reutilizando `bytes_de_tensor`
-/// en vez de repetir la aritmética de bloques: el caché se cuantiza exactamente igual que los pesos.
+/// `--cache-type-v`), de `celdas × claves_por_celda` y `celdas × valores_por_celda` elementos,
+/// como los crea llama.cpp b13368 (`n_embd_k_gqa × kv_size` y `n_embd_v_gqa × kv_size`,
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-kv-cache.cpp#L209-L234). Por celda
+/// son las cabezas KV de la capa por su tamaño de cabeza, que en claves y valores puede ser
+/// distinto (`attention.key_length` y `attention.value_length`). Se calcula reutilizando
+/// `bytes_de_tensor` en vez de repetir la aritmética de bloques: el caché se cuantiza exactamente
+/// igual que los pesos.
 ///
 /// **Por capa y no por modelo, a propósito:** `llama.cpp` aloja el caché de cada capa en el mismo
 /// backend donde vive la capa, así que las que se quedan en CPU no gastan VRAM. Sin esto, el
 /// reparto parcial no se podría calcular.
 pub(super) fn cache_de_una_capa(
     celdas: u64,
-    cabezas_kv: u64,
-    dim_clave: u64,
-    dim_valor: u64,
+    claves_por_celda: u64,
+    valores_por_celda: u64,
     claves: TipoTensor,
     valores: TipoTensor,
 ) -> Option<u64> {
-    let de_claves = bytes_de_tensor(&[celdas, cabezas_kv, dim_clave], claves)?;
-    let de_valores = bytes_de_tensor(&[celdas, cabezas_kv, dim_valor], valores)?;
+    let de_claves = bytes_de_tensor(&[celdas, claves_por_celda], claves)?;
+    let de_valores = bytes_de_tensor(&[celdas, valores_por_celda], valores)?;
     de_claves.checked_add(de_valores)
 }
 
@@ -56,7 +58,7 @@ mod pruebas {
         // de KV. Con q8_0 (34 bytes cada 32 valores) y 32 768 de contexto.
         let cache = tipo_de_cache("q8_0").expect("q8_0 es un tipo de caché válido");
         assert_eq!(
-            cache_de_una_capa(32_768, 8, 160, 160, cache, cache),
+            cache_de_una_capa(32_768, 8 * 160, 8 * 160, cache, cache),
             Some(89_128_960)
         );
     }
@@ -68,11 +70,11 @@ mod pruebas {
     fn el_tamano_de_cabeza_de_claves_y_valores_se_cuenta_por_separado() {
         let q8 = tipo_de_cache("q8_0").unwrap();
         assert_eq!(
-            cache_de_una_capa(32_768, 2, 256, 256, q8, q8),
+            cache_de_una_capa(32_768, 2 * 256, 2 * 256, q8, q8),
             Some(35_651_584)
         );
         assert_eq!(
-            cache_de_una_capa(32_768, 2, 256, 128, q8, q8),
+            cache_de_una_capa(32_768, 2 * 256, 2 * 128, q8, q8),
             Some(17_825_792 + 8_912_896),
             "los valores con su propio tamaño de cabeza"
         );
@@ -82,11 +84,11 @@ mod pruebas {
     fn el_cache_en_f16_pesa_casi_el_doble_que_en_q8_0() {
         let en_f16 = {
             let f16 = tipo_de_cache("f16").unwrap();
-            cache_de_una_capa(32_768, 8, 160, 160, f16, f16).unwrap()
+            cache_de_una_capa(32_768, 8 * 160, 8 * 160, f16, f16).unwrap()
         };
         let en_q8 = {
             let q8 = tipo_de_cache("q8_0").unwrap();
-            cache_de_una_capa(32_768, 8, 160, 160, q8, q8).unwrap()
+            cache_de_una_capa(32_768, 8 * 160, 8 * 160, q8, q8).unwrap()
         };
         assert_eq!(en_f16, 167_772_160);
         assert!(en_f16 > en_q8 && en_f16 < en_q8 * 2);
@@ -95,8 +97,8 @@ mod pruebas {
     #[test]
     fn el_cache_crece_en_proporcion_al_contexto() {
         let cache = tipo_de_cache("q8_0").unwrap();
-        let corto = cache_de_una_capa(4_096, 8, 160, 160, cache, cache).unwrap();
-        let largo = cache_de_una_capa(32_768, 8, 160, 160, cache, cache).unwrap();
+        let corto = cache_de_una_capa(4_096, 8 * 160, 8 * 160, cache, cache).unwrap();
+        let largo = cache_de_una_capa(32_768, 8 * 160, 8 * 160, cache, cache).unwrap();
         assert_eq!(largo, corto * 8);
     }
 
@@ -117,7 +119,7 @@ mod pruebas {
     fn un_contexto_absurdo_no_entra_en_panico() {
         let cache = tipo_de_cache("f16").unwrap();
         assert_eq!(
-            cache_de_una_capa(u64::MAX, u64::MAX, u64::MAX, u64::MAX, cache, cache),
+            cache_de_una_capa(u64::MAX, u64::MAX, u64::MAX, cache, cache),
             None
         );
     }
@@ -129,11 +131,11 @@ mod pruebas {
         let mitad_f16 = 167_772_160 / 2;
         let mitad_q8 = 89_128_960 / 2;
         assert_eq!(
-            cache_de_una_capa(32_768, 8, 160, 160, f16, q8),
+            cache_de_una_capa(32_768, 8 * 160, 8 * 160, f16, q8),
             Some(mitad_f16 + mitad_q8)
         );
         assert_eq!(
-            cache_de_una_capa(32_768, 8, 160, 160, q8, f16),
+            cache_de_una_capa(32_768, 8 * 160, 8 * 160, q8, f16),
             Some(mitad_q8 + mitad_f16)
         );
     }

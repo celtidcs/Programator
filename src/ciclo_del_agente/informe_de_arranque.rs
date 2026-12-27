@@ -89,17 +89,17 @@ mod pruebas {
     #[test]
     fn el_informe_nombra_la_carpeta_pedida_con_ruta() {
         let pedida = Orden::Ejecutar {
-            ruta: Some("M:/proyecto".into()),
+            ruta: Some("D:/proyecto".into()),
         };
         let sin = Orden::Ejecutar { ruta: None };
 
         assert_eq!(
-            carpeta_para_el_informe(&pedida, Some("M:/otra")),
-            Some(Path::new("M:/proyecto"))
+            carpeta_para_el_informe(&pedida, Some("D:/otra")),
+            Some(Path::new("D:/proyecto"))
         );
         assert_eq!(
-            carpeta_para_el_informe(&sin, Some("M:/otra")),
-            Some(Path::new("M:/otra"))
+            carpeta_para_el_informe(&sin, Some("D:/otra")),
+            Some(Path::new("D:/otra"))
         );
         assert_eq!(carpeta_para_el_informe(&sin, None), None);
     }

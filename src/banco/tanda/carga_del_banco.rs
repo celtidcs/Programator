@@ -25,7 +25,29 @@ pub(super) fn cargar_banco(
     };
     let encargos = cargar_encargos(&carpeta_banco.join(CARPETA_DE_ENCARGOS))?;
     exigir_ordenes_de_herramientas(&banco, &encargos)?;
+    avisar_de_las_preparaciones(&banco, &encargos, terminal);
     Ok((banco, encargos))
+}
+
+/// Si el banco ejecuta código, avisa de las fichas cuyo `[preparar]`, que va sin aislar, puede
+/// leer el fichero que entrega el modelo.
+fn avisar_de_las_preparaciones(banco: &ConfigBanco, encargos: &[Encargo], terminal: &dyn Terminal) {
+    if !matches!(banco.modo_de_comprobacion(), ModoDeComprobacion::Local(_)) {
+        return;
+    }
+    let fichas: Vec<(String, String)> = encargos
+        .iter()
+        .filter(|encargo| encargo.ficha.preparar_puede_leer_la_entrega())
+        .map(|encargo| {
+            (
+                encargo.ficha.id.clone(),
+                encargo.ficha.colocar_en.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    if !fichas.is_empty() {
+        terminal.avisar(&mensajes::mensaje_preparar_puede_leer_la_entrega(&fichas));
+    }
 }
 
 /// Si el banco ejecuta código, cada herramienta que pidan las fichas tiene que tener una orden
@@ -105,6 +127,34 @@ mod pruebas {
             "{fallo}"
         );
         assert!(fallo.contains("php = \"php --version\""), "{fallo}");
+    }
+
+    /// Una ficha cuyo `[preparar]` puede leer el fichero entregado se avisa al cargar el banco, con
+    /// su encargo; las demás, no. Aquí la orden no lo nombra: es el `package.json` que npm lee por
+    /// su cuenta en la carpeta donde corre.
+    #[test]
+    fn un_preparar_que_puede_leer_la_entrega_se_avisa_al_cargar() {
+        let carpeta = tempfile::tempdir().unwrap();
+        oficio(carpeta.path());
+        super::super::dobles_de_prueba::encargo(
+            carpeta.path(),
+            "id = \"N01\"\ntitulo = \"t\"\nfamilia = \"oficio\"\nentrega = \"package.json\"\n\
+             colocar_en = \"web/package.json\"\nherramientas = [\"node\"]\n\
+             [preparar]\norden = \"cd web && npm ci\"\n\
+             [[comprobaciones]]\nnombre = \"b\"\norden = \"npm test\"\n",
+            None,
+        );
+        let terminal = TerminalDeMentira::default();
+
+        cargar_banco(carpeta.path(), &terminal).unwrap();
+
+        let avisos = terminal.avisos();
+        assert_eq!(avisos.len(), 2, "{avisos:?}");
+        assert!(
+            avisos[1].contains("N01, que entrega «web/package.json»"),
+            "{avisos:?}"
+        );
+        assert!(!avisos[1].contains("E03"), "{avisos:?}");
     }
 
     #[test]

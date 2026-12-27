@@ -47,8 +47,14 @@ pub enum FinDeLaSesion {
     Normal,
     /// Un error la paró.
     PorError,
-    /// La persona pulsó Ctrl+C en la consola (`motor::proceso::registrar_cierre_ordenado`).
+    /// La persona pulsó Ctrl+C en la terminal (`motor::proceso::registrar_cierre_ordenado`).
     PorCtrlC,
+    /// En Linux, llegó `SIGTERM`: un `kill`, o el sistema que se apaga.
+    PorSenalDeTerminar,
+    /// En Linux, llegó `SIGHUP`: se cerró la terminal.
+    PorCierreDeLaTerminal,
+    /// En Windows, un aviso de la consola: Ctrl+C, Ctrl+Break o su cierre, que no se distinguen.
+    PorAvisoDeLaConsola,
 }
 
 /// Por qué cortó el arnés un encargo antes de que el modelo cerrara. Lo que no cabía en la ventana
@@ -142,12 +148,12 @@ impl Huella {
 }
 
 /// El tipo de un rechazo de `llama-server`, contrastado con una lista fija: los `type_str` de
-/// `format_error_response` en `tools/server/server-common.cpp`, etiqueta `b12977` de
+/// `format_error_response` en `tools/server/server-common.cpp`, etiqueta `b13368` de
 /// ggml-org/llama.cpp
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-common.cpp#L99-L142),
-/// los mismos ocho que en b10993. Son también los únicos `…_error` que escribe a mano el resto de
-/// `tools/server` de b12977 (el 401 de la clave y el 403 de `--cors-origins` en
-/// `server-http.cpp`).
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/server-common.cpp#L100-L143),
+/// los mismos ocho que en b10993 y b12977. Son también los únicos `…_error` que escribe a mano el
+/// resto de `tools/server` de b13368 (el 401 de la clave y el 403 de `--cors-origins` en
+/// `server-http.cpp`, y los avisos de la transcripción en tiempo real de `server-context.cpp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TipoDeRechazo {
     /// `invalid_request_error` (HTTP 400).
@@ -170,7 +176,7 @@ pub enum TipoDeRechazo {
     Otro,
 }
 
-/// La lista fija: el `type` del JSON de error de llama-server b12977 y su tipo.
+/// La lista fija: el `type` del JSON de error de llama-server b13368 y su tipo.
 pub const TIPOS_DE_RECHAZO: [(&str, TipoDeRechazo); 8] = [
     ("invalid_request_error", TipoDeRechazo::PeticionInvalida),
     ("authentication_error", TipoDeRechazo::Autenticacion),
@@ -326,6 +332,14 @@ pub enum EventoTecnico {
         nueva: NumeroDeCompilacion,
         resultado: ResultadoDeLaPuestaAlDia,
     },
+    /// Falta una capa del aislamiento del código del modelo y se ejecuta igualmente: solo su
+    /// nombre, de una lista cerrada (`aislamiento::Carencia`).
+    AislamientoIncompleto {
+        carencia: crate::aislamiento::Carencia,
+    },
+    /// Una ruta de las que lee el código del modelo no se le pudo dar y se saltó: ni la ruta ni la
+    /// causa, que van solo a la terminal.
+    RutaDelCodigoSaltada,
     /// Terminó la sesión.
     SesionTerminada { fin: FinDeLaSesion },
 }
@@ -370,6 +384,8 @@ impl EventoTecnico {
             | Self::CuentaNoDisponible
             | Self::NovedadesRecortadas { .. }
             | Self::EncargoCortado { .. }
+            | Self::AislamientoIncompleto { .. }
+            | Self::RutaDelCodigoSaltada
             | Self::MotorPuestoAlDia {
                 resultado: ResultadoDeLaPuestaAlDia::Rechazada,
                 ..

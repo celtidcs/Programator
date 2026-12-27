@@ -159,7 +159,7 @@ impl EntradaDeModelo {
     /// Sin las notas que la regla anterior pudo inflar: la del fichero limpio y la de la familia
     /// uso. Las demás no cambian. No se pueden volver a puntuar, porque el enunciado de entonces no
     /// pedía la línea `SIN HALLAZGOS`: hay que volver a medir el modelo.
-    fn sin_notas_de_un_banco_anterior(mut self) -> Self {
+    pub(super) fn sin_notas_de_un_banco_anterior(mut self) -> Self {
         if self.de_un_banco_anterior() {
             self.familias.uso = None;
             for nota in &mut self.clase {
@@ -209,22 +209,36 @@ fn es_anterior(version: &str, umbral: [u64; 3]) -> bool {
     }
 }
 
-/// Lee el registro. Un fichero que no existe es un registro vacío: todavía no se ha anotado nada.
-/// Las notas que el banco de antes de la 1.4.0 pudo inflar se leen como sin medir.
-pub fn leer(ruta: &Path) -> Resultado<Registro> {
-    let texto = ficheros::leer_si_existe(ruta)?;
-    let registro: Registro = toml::from_str(&texto)
-        .map_err(|causa| Error::Registro(super::mensajes::registro_que_no_se_lee(ruta, &causa)))?;
-    Ok(Registro {
-        modelo: registro
-            .modelo
-            .into_iter()
-            .map(EntradaDeModelo::sin_notas_de_un_banco_anterior)
-            .collect(),
-    })
+impl Registro {
+    /// El registro con que se decide: sin las notas que el banco de antes de la 1.4.0 pudo
+    /// inflar, que cuentan como sin medir.
+    pub fn para_decidir(self) -> Registro {
+        Registro {
+            modelo: self
+                .modelo
+                .into_iter()
+                .map(EntradaDeModelo::sin_notas_de_un_banco_anterior)
+                .collect(),
+        }
+    }
 }
 
-/// Escribe el registro entero.
+/// Lee el registro para decidir con él ([`Registro::para_decidir`]). Un fichero que no existe es
+/// un registro vacío: todavía no se ha anotado nada. Quien lo vaya a reescribir lee con
+/// [`leer_tal_cual`]: con este, [`escribir`] borraría del fichero las notas de un banco anterior.
+pub fn leer(ruta: &Path) -> Resultado<Registro> {
+    Ok(leer_tal_cual(ruta)?.para_decidir())
+}
+
+/// Lee el registro tal como está en el fichero, con las notas de un banco anterior: son medidas
+/// del usuario, y reescribir el registro no las quita.
+pub fn leer_tal_cual(ruta: &Path) -> Resultado<Registro> {
+    let texto = ficheros::leer_si_existe(ruta)?;
+    toml::from_str(&texto)
+        .map_err(|causa| Error::Registro(super::mensajes::registro_que_no_se_lee(ruta, &causa)))
+}
+
+/// Escribe el registro entero. Si se leyó para reescribirlo, con [`leer_tal_cual`].
 pub fn escribir(ruta: &Path, registro: &Registro) -> Resultado<()> {
     let texto = toml::to_string(registro)
         .map_err(|causa| Error::Registro(super::mensajes::registro_sin_componer(&causa)))?;
@@ -448,6 +462,42 @@ pub(crate) mod pruebas {
         assert_eq!(leer(&ruta).unwrap(), registro);
     }
 
+    /// Añade al registro de `ruta` (o a uno vacío) una entrada medida con el banco de la 1.2.0, con
+    /// la nota de la familia uso y la del fichero limpio, para ver que quien reescribe el registro
+    /// las conserva.
+    pub(crate) fn anadir_una_entrada_de_un_banco_anterior(ruta: &Path) -> EntradaDeModelo {
+        let mut antigua = con_fichero_limpio("1.2.0");
+        antigua.nombre = "medido-con-un-banco-anterior".into();
+        antigua.huella_sha256 = "huella-de-un-banco-anterior".into();
+        let mut registro = leer_tal_cual(ruta).unwrap();
+        registro.modelo.push(antigua.clone());
+        escribir(ruta, &registro).unwrap();
+        antigua
+    }
+
+    /// Si el fichero de `ruta` conserva tal cual la entrada `antigua`, con sus notas.
+    pub(crate) fn conserva(ruta: &Path, antigua: &EntradaDeModelo) -> bool {
+        leer_tal_cual(ruta).unwrap().modelo.iter().any(|e| {
+            e.huella_sha256 == antigua.huella_sha256
+                && e.familias == antigua.familias
+                && e.clase == antigua.clase
+        })
+    }
+
+    /// Leer y escribir el registro tal cual no quita nada; `leer` sigue dando sin medir lo de un
+    /// banco anterior.
+    #[test]
+    fn reescribir_el_registro_conserva_las_notas_de_un_banco_anterior() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let ruta = carpeta.path().join("registro-de-modelos.toml");
+        let antigua = anadir_una_entrada_de_un_banco_anterior(&ruta);
+
+        escribir(&ruta, &leer_tal_cual(&ruta).unwrap()).unwrap();
+
+        assert!(conserva(&ruta, &antigua));
+        assert_eq!(leer(&ruta).unwrap().modelo[0].familias.uso, None);
+    }
+
     fn con_fichero_limpio(version: &str) -> EntradaDeModelo {
         let mut entrada = entrada_de_ejemplo();
         entrada.version_programator = version.into();
@@ -460,7 +510,7 @@ pub(crate) mod pruebas {
         entrada
     }
 
-    /// Auditoría de la 1.4.0: el banco de antes daba un 5 en el fichero limpio a una respuesta
+    /// El banco anterior a la 1.4.0 daba un 5 en el fichero limpio a una respuesta
     /// sin hallazgos que no decía nada. Esa nota y la de la familia uso, que la promedia, se leen
     /// como sin medir; las demás, igual. Desde la 1.4.0, tal cual.
     #[test]

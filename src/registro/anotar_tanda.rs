@@ -30,7 +30,7 @@ pub fn anotar_tanda(carpeta: &Path, ruta_del_registro: &Path) -> Resultado<Desen
         Ok(entrada) => entrada,
         Err(motivo) => return Ok(Desenlace::NoSeAnota(motivo)),
     };
-    let mut registro = modelo::leer(ruta_del_registro)?;
+    let mut registro = modelo::leer_tal_cual(ruta_del_registro)?;
     let anotacion = anotar(&mut registro, entrada.clone());
     modelo::escribir(ruta_del_registro, &registro)?;
     Ok(Desenlace::Anotada(anotacion, Box::new(entrada)))
@@ -75,6 +75,22 @@ pub(crate) mod pruebas {
         let leido = modelo::leer(&registro).unwrap();
         assert_eq!(leido.modelo.len(), 1);
         assert_eq!(leido.modelo[0].tanda, "2026-11-12-1219-modelo");
+    }
+
+    /// Anotar una tanda no borra del fichero las notas que otra entrada midió con un banco
+    /// anterior.
+    #[test]
+    fn anotar_una_tanda_conserva_las_notas_de_un_banco_anterior() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let tanda = carpeta.path().join("2026-11-12-1219-modelo");
+        guardar_tanda(&tanda, true);
+        let registro = carpeta.path().join("registro-de-modelos.toml");
+        let antigua = modelo::pruebas::anadir_una_entrada_de_un_banco_anterior(&registro);
+
+        let desenlace = anotar_tanda(&tanda, &registro).unwrap();
+
+        assert!(matches!(desenlace, Desenlace::Anotada(Anotacion::Nueva, _)));
+        assert!(modelo::pruebas::conserva(&registro, &antigua));
     }
 
     #[test]

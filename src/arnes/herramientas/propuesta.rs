@@ -63,7 +63,7 @@ impl Repertorio<'_> {
         // escritura por un error de compilación perdería el trabajo y gastaría intentos del tope de
         // herramientas, y una propuesta que no compila sigue sirviendo para que una persona vea por
         // dónde iba.
-        let veredicto = self.verificar_propuesta(&destino.fichero);
+        let veredicto = self.verificar_propuesta(&destino.fichero, &contenido);
         let nombre_real = self.dar_cuenta_de_la_entrega(nombre, &destino, &contenido, &veredicto);
 
         Decision::Concedida(mensajes::propuesta_escrita(
@@ -167,7 +167,7 @@ impl Repertorio<'_> {
 /// lo que haya con ese nombre, aunque apareciera entre buscar el nombre libre y escribir.
 fn escribir_en_su_destino(destino: &Destino, contenido: &str) -> Result<(), Decision> {
     if let Some(padre) = destino.fichero.parent() {
-        std::fs::create_dir_all(padre).map_err(|e| {
+        crate::ficheros::crear_carpeta_o_su_fallo(padre).map_err(|e| {
             Decision::denegada(
                 CategoriaDeLaDenegacion::de_la_entrada_salida(&e),
                 mensajes::carpeta_no_creada(&e),
@@ -265,7 +265,7 @@ fn relativa_a(escrita: &Path, carpeta: &Path, nombre_real: &str) -> String {
 ///
 /// Si `siguiente_libre` movió la entrega a `calculo-002.rs`, tanto el veredicto que se publica como
 /// el aviso al modelo tienen que decir ese nombre. Si dijeran el pedido, quien revise buscaría el
-/// fichero equivocado — el mismo fallo que costó el encargo 006.
+/// fichero equivocado — un fallo visto en uso real.
 fn nombre_real(escrita: &Path, pedido: &str) -> String {
     escrita
         .file_name()

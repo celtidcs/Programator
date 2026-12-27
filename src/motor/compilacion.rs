@@ -20,9 +20,10 @@ const LISTA_INCLUIDA: &str = include_str!("../../motor/compatibles.toml");
 
 /// Lo que escribe `llama-server --version` delante del número de su compilación:
 /// `version: %s (build %d, commit %s)`, en `llama_print_build_info`
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/common/build-info.cpp.in#L33). El motor de
-/// fábrica contesta `version: 1.1.1-dev (build 12977, commit 1579b0254)` (paquete de Linux para
-/// CPU, 07/12/2026); la b10993 contestaba `version: 0.4.1-dev (build 10993, commit 583926e3a)`.
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/common/build-info.cpp.in#L33). El motor de
+/// fábrica contesta `version: 1.2.0-dev (build 13368, commit 7b923e60a)` (paquete de Linux para
+/// CPU, 16/12/2026); la b12977 contestaba `version: 1.1.1-dev (build 12977, commit 1579b0254)` y
+/// la b10993, `version: 0.4.1-dev (build 10993, commit 583926e3a)`.
 const PREFIJO_DE_LA_VERSION: &str = "(build ";
 
 /// La lista con que se compiló esta versión, ya validada; `None` si no vale, que una prueba
@@ -34,7 +35,7 @@ pub fn lista_incluida() -> Option<ListaDeCompatibles> {
 /// La compilación de llama.cpp que instala esta versión de Programator: la que nombra `fabrica`
 /// en `motor/compatibles.toml`, que es donde se cambia. La prueba
 /// `la_constante_coincide_con_la_de_fabrica_del_fichero` falla si las dos no coinciden.
-pub const COMPILACION_DEL_MOTOR_DE_FABRICA: &str = "b12977";
+pub const COMPILACION_DEL_MOTOR_DE_FABRICA: &str = "b13368";
 
 /// Caracteres hexadecimales de una huella SHA-256: 32 bytes, dos caracteres por byte
 /// (FIPS 180-4, https://csrc.nist.gov/pubs/fips/180-4/upd1/final).
@@ -108,14 +109,20 @@ impl fmt::Display for NumeroDeCompilacion {
 }
 
 /// La versión MAYOR.MENOR.PARCHE de Programator con que se comprobó una compilación. Solo cuentan
-/// la mayor y la menor: una compilación vale para todos los parches de su versión.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// la mayor y la menor: una compilación vale para todos los parches de su versión. Se ordenan por
+/// la mayor y luego por la menor: la más antigua es la menor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VersionDeProgramator {
     mayor: u32,
     menor: u32,
 }
 
 impl VersionDeProgramator {
+    /// La serie `MAYOR.MENOR`, para nombrar en el código una serie fija.
+    pub const fn de_la_serie(mayor: u32, menor: u32) -> VersionDeProgramator {
+        VersionDeProgramator { mayor, menor }
+    }
+
     /// Lee `MAYOR.MENOR.PARCHE`, con o sin un sufijo `-algo` detrás del parche (Semantic
     /// Versioning 2.0.0, https://semver.org/lang/es/); `None` si no tiene esa forma.
     pub fn desde_texto(texto: &str) -> Option<VersionDeProgramator> {
@@ -140,6 +147,12 @@ impl VersionDeProgramator {
     /// Si es de la misma versión MAYOR.MENOR que `otra`.
     pub fn misma_serie_que(self, otra: VersionDeProgramator) -> bool {
         self.mayor == otra.mayor && self.menor == otra.menor
+    }
+
+    /// La primera versión de su serie, `MAYOR.MENOR.0`, como texto: la que se escribe en la ficha
+    /// de una descarga para decir con qué serie se comprobó, porque el parche no cuenta.
+    pub fn primera_de_la_serie(self) -> String {
+        format!("{}.{}.0", self.mayor, self.menor)
     }
 }
 
@@ -180,6 +193,9 @@ pub struct Compilacion {
     version: NumeroDeCompilacion,
     fecha: String,
     programator: VersionDeProgramator,
+    /// Las demás versiones con que se comprobó (`tambien_comprobada_con`), además de
+    /// `programator`.
+    tambien_comprobada_con: Vec<VersionDeProgramator>,
     arquitecturas: Vec<String>,
     pre_tokenizadores: Vec<String>,
     paquetes: Vec<Paquete>,
@@ -197,6 +213,25 @@ impl Compilacion {
     /// La versión de Programator con que se comprobó.
     pub fn programator(&self) -> VersionDeProgramator {
         self.programator
+    }
+    /// La más antigua de las versiones con que se comprobó (la de `programator` o una de
+    /// `tambien_comprobada_con`) que no sea anterior a la serie de `desde`; `None` si todas lo
+    /// son.
+    pub fn la_version_mas_antigua_desde(
+        &self,
+        desde: VersionDeProgramator,
+    ) -> Option<VersionDeProgramator> {
+        std::iter::once(self.programator)
+            .chain(self.tambien_comprobada_con.iter().copied())
+            .filter(|version| *version >= desde)
+            .min()
+    }
+    /// Si se comprobó con alguna versión de la serie MAYOR.MENOR de `version`: la de
+    /// `programator` o una de `tambien_comprobada_con`.
+    pub fn comprobada_con_la_serie_de(&self, version: VersionDeProgramator) -> bool {
+        std::iter::once(&self.programator)
+            .chain(&self.tambien_comprobada_con)
+            .any(|comprobada| comprobada.misma_serie_que(version))
     }
     /// Si reconoce la arquitectura `nombre` (`general.architecture` de la cabecera GGUF).
     pub fn reconoce_arquitectura(&self, nombre: &str) -> bool {
@@ -250,6 +285,8 @@ pub enum ListaInvalida {
     SinPaquetes(String),
     #[error("la compilación {0} no dice qué arquitecturas reconoce")]
     SinArquitecturas(String),
+    #[error("la compilación {0} no dice qué pre-tokenizadores reconoce")]
+    SinPreTokenizadores(String),
     #[error("el paquete «{nombre}» de {compilacion} no tiene un nombre de fichero válido")]
     NombreDePaquete { compilacion: String, nombre: String },
     #[error("el paquete «{nombre}» de {compilacion} no tiene una huella SHA-256 de 64 caracteres hexadecimales")]
@@ -304,7 +341,8 @@ impl ListaDeCompatibles {
         &self.compilaciones
     }
 
-    /// La compilación más nueva que se comprobó con la misma versión MAYOR.MENOR que `version` y
+    /// La compilación más nueva que se comprobó con la misma versión MAYOR.MENOR que `version`
+    /// (en `programator` o en `tambien_comprobada_con`) y
     /// que publica paquetes de `variante`. `None` si no hay ninguna: Programator se queda con la
     /// que trae.
     pub fn la_mas_nueva_para(
@@ -314,7 +352,7 @@ impl ListaDeCompatibles {
     ) -> Option<&Compilacion> {
         self.compilaciones
             .iter()
-            .filter(|compilacion| compilacion.programator.misma_serie_que(version))
+            .filter(|compilacion| compilacion.comprobada_con_la_serie_de(version))
             .filter(|compilacion| !compilacion.paquetes_de(variante).is_empty())
             .max_by_key(|compilacion| compilacion.version)
     }
@@ -335,9 +373,14 @@ struct CompilacionCruda {
     version: String,
     fecha: String,
     programator: String,
-    arquitecturas: Vec<String>,
+    /// Opcional: las versiones de una entrada anterior a la 1.7.0 no la traen, y las anteriores la
+    /// ignoran, así que una compilación anotada con una serie sigue valiendo para ella.
     #[serde(default)]
-    pre_tokenizadores: Vec<String>,
+    tambien_comprobada_con: Vec<String>,
+    arquitecturas: Vec<String>,
+    /// Obligatoria, como `arquitecturas`, pero leída como opción: así la clave ausente se rechaza
+    /// con `SinPreTokenizadores`, que nombra la compilación, y no con un fallo genérico del TOML.
+    pre_tokenizadores: Option<Vec<String>>,
     #[serde(default)]
     paquete: Vec<PaqueteCrudo>,
 }
@@ -359,12 +402,20 @@ fn numero_de_compilacion(texto: &str) -> Result<NumeroDeCompilacion, ListaInvali
 fn validar_compilacion(cruda: CompilacionCruda) -> Result<Compilacion, ListaInvalida> {
     let version = numero_de_compilacion(&cruda.version)?;
     let nombre = version.to_string();
-    let programator = VersionDeProgramator::desde_texto(&cruda.programator).ok_or_else(|| {
-        ListaInvalida::VersionDeProgramator {
-            compilacion: nombre.clone(),
-            texto: cruda.programator.clone(),
-        }
-    })?;
+    let version_de = |texto: &String| {
+        VersionDeProgramator::desde_texto(texto).ok_or_else(|| {
+            ListaInvalida::VersionDeProgramator {
+                compilacion: nombre.clone(),
+                texto: texto.clone(),
+            }
+        })
+    };
+    let programator = version_de(&cruda.programator)?;
+    let tambien_comprobada_con = cruda
+        .tambien_comprobada_con
+        .iter()
+        .map(version_de)
+        .collect::<Result<Vec<_>, _>>()?;
     if !es_fecha(&cruda.fecha) {
         return Err(ListaInvalida::Fecha {
             compilacion: nombre,
@@ -374,6 +425,11 @@ fn validar_compilacion(cruda: CompilacionCruda) -> Result<Compilacion, ListaInva
     if cruda.arquitecturas.is_empty() {
         return Err(ListaInvalida::SinArquitecturas(nombre));
     }
+    // Sin pre-tokenizadores, todo modelo que nombra el suyo saldría «el motor no lo carga».
+    let pre_tokenizadores = match cruda.pre_tokenizadores {
+        Some(pre_tokenizadores) if !pre_tokenizadores.is_empty() => pre_tokenizadores,
+        _ => return Err(ListaInvalida::SinPreTokenizadores(nombre)),
+    };
     if cruda.paquete.is_empty() {
         return Err(ListaInvalida::SinPaquetes(nombre));
     }
@@ -391,8 +447,9 @@ fn validar_compilacion(cruda: CompilacionCruda) -> Result<Compilacion, ListaInva
         version,
         fecha: cruda.fecha,
         programator,
+        tambien_comprobada_con,
         arquitecturas: cruda.arquitecturas,
-        pre_tokenizadores: cruda.pre_tokenizadores,
+        pre_tokenizadores,
         paquetes,
     })
 }
@@ -662,6 +719,38 @@ mod pruebas {
         );
     }
 
+    /// Una compilación sin pre-tokenizadores haría que todo modelo con `tokenizer.ggml.pre`
+    /// saliera «el motor no lo carga»: la lista entera se rechaza, como sin arquitecturas.
+    #[test]
+    fn una_compilacion_con_los_pre_tokenizadores_vacios_se_rechaza() {
+        let texto = lista("b100", &[entrada("b100", "1.5.0", &LAS_DOS)])
+            .replace("pre_tokenizadores = [\"qwen2\"]", "pre_tokenizadores = []");
+        assert_eq!(
+            ListaDeCompatibles::leer(&texto),
+            Err(ListaInvalida::SinPreTokenizadores("b100".into()))
+        );
+    }
+
+    #[test]
+    fn una_compilacion_sin_la_clave_de_pre_tokenizadores_se_rechaza() {
+        let texto = lista("b100", &[entrada("b100", "1.5.0", &LAS_DOS)])
+            .replace("pre_tokenizadores = [\"qwen2\"]\n", "");
+        assert!(!texto.contains("pre_tokenizadores"));
+        assert_eq!(
+            ListaDeCompatibles::leer(&texto),
+            Err(ListaInvalida::SinPreTokenizadores("b100".into()))
+        );
+    }
+
+    /// El texto del error nombra la compilación, para que quien lea el registro sepa qué entrada
+    /// de la lista falla.
+    #[test]
+    fn el_error_sin_pre_tokenizadores_nombra_la_compilacion() {
+        let texto = ListaInvalida::SinPreTokenizadores("b13368".into()).to_string();
+        assert!(texto.contains("b13368"), "{texto}");
+        assert!(texto.contains("pre-tokenizadores"), "{texto}");
+    }
+
     #[test]
     fn un_toml_roto_se_rechaza() {
         assert!(matches!(
@@ -712,6 +801,188 @@ mod pruebas {
         assert_eq!(elegida("2.6.0", Variante::LinuxCuda128X64), None);
     }
 
+    /// Una entrada comprobada con dos series vale para las dos, y para ninguna más; un valor mal
+    /// escrito en `tambien_comprobada_con` invalida la lista, como en `programator`.
+    #[test]
+    fn una_entrada_comprobada_tambien_con_otra_serie_vale_para_las_dos() {
+        let con_las_dos = entrada("b200", "1.6.0", &LAS_DOS).replace(
+            "programator = \"1.6.0\"\n",
+            "programator = \"1.6.0\"\ntambien_comprobada_con = [\"1.7.0\"]\n",
+        );
+        let texto = lista("b100", &[entrada("b100", "1.6.0", &LAS_DOS), con_las_dos]);
+        let leida = ListaDeCompatibles::leer(&texto).unwrap();
+        let elegida = |v: &str| {
+            leida
+                .la_mas_nueva_para(version(v), Variante::LinuxCuda128X64)
+                .map(|c| c.version().to_string())
+        };
+        assert_eq!(elegida("1.6.2").as_deref(), Some("b200"));
+        assert_eq!(elegida("1.7.0").as_deref(), Some("b200"));
+        assert_eq!(elegida("1.8.0"), None);
+
+        let mal = texto.replace("[\"1.7.0\"]", "[\"1.7\"]");
+        assert!(matches!(
+            ListaDeCompatibles::leer(&mal),
+            Err(ListaInvalida::VersionDeProgramator { texto, .. }) if texto == "1.7"
+        ));
+    }
+
+    /// La más antigua desde una serie cuenta la de `programator` y las de
+    /// `tambien_comprobada_con`, la propia serie incluida, y pasa por alto las anteriores. Compara
+    /// por número: la 1.10 no es anterior a la 1.6 ni a la 1.9, aunque como texto lo sería, y la
+    /// 2.0 no es anterior a la 1.11, aunque su menor sea más baja.
+    #[test]
+    fn la_version_mas_antigua_desde_una_serie_pasa_por_alto_las_anteriores() {
+        let comprobada_con = |programator: &str, tambien: &str| {
+            let con_tambien = entrada("b200", programator, &LAS_DOS).replace(
+                &format!("programator = \"{programator}\"\n"),
+                &format!("programator = \"{programator}\"\ntambien_comprobada_con = [{tambien}]\n"),
+            );
+            ListaDeCompatibles::leer(&lista("b200", &[con_tambien])).unwrap()
+        };
+        let mas_antigua = |lista: &ListaDeCompatibles, desde: &str| {
+            lista
+                .de_fabrica()
+                .unwrap()
+                .la_version_mas_antigua_desde(version(desde))
+                .map(VersionDeProgramator::primera_de_la_serie)
+        };
+        let c = comprobada_con("1.7.0", "\"1.5.0\", \"1.6.0\"");
+        assert_eq!(mas_antigua(&c, "1.6.0").as_deref(), Some("1.6.0"));
+        assert_eq!(mas_antigua(&c, "1.5.0").as_deref(), Some("1.5.0"));
+        assert_eq!(mas_antigua(&c, "1.7.4").as_deref(), Some("1.7.0"));
+        assert_eq!(mas_antigua(&c, "1.8.0"), None);
+        let primero_la_1_6 = comprobada_con("1.6.0", "\"1.7.0\"");
+        assert_eq!(
+            mas_antigua(&primero_la_1_6, "1.6.0").as_deref(),
+            Some("1.6.0")
+        );
+        let sola = comprobada_con("1.7.0", "");
+        assert_eq!(mas_antigua(&sola, "1.6.0").as_deref(), Some("1.7.0"));
+        let con_dos_cifras = comprobada_con("2.0.0", "\"1.10.0\"");
+        assert_eq!(
+            mas_antigua(&con_dos_cifras, "1.6.0").as_deref(),
+            Some("1.10.0")
+        );
+        assert_eq!(
+            mas_antigua(&con_dos_cifras, "1.11.0").as_deref(),
+            Some("2.0.0")
+        );
+        let una_y_dos_cifras = comprobada_con("1.10.0", "\"1.9.0\"");
+        assert_eq!(
+            mas_antigua(&una_y_dos_cifras, "1.6.0").as_deref(),
+            Some("1.9.0")
+        );
+    }
+
+    /// Las versiones se ordenan por número, primero la mayor y luego la menor: una mayor nueva va
+    /// después de cualquier menor de la anterior, y la 1.10 va después de la 1.9, aunque como
+    /// texto iría antes. El parche no cuenta.
+    #[test]
+    fn las_versiones_se_ordenan_por_la_mayor_y_luego_por_la_menor_como_numeros() {
+        for (antes, despues) in [
+            ("1.9.0", "1.10.0"),
+            ("1.10.0", "2.0.0"),
+            ("1.99.0", "2.0.0"),
+            ("1.6.9", "1.7.0"),
+            ("2.0.0", "2.1.0"),
+        ] {
+            assert!(version(antes) < version(despues), "{antes} < {despues}");
+            assert!(version(despues) > version(antes), "{despues} > {antes}");
+        }
+        assert_eq!(
+            version("1.6.0").cmp(&version("1.6.7")),
+            std::cmp::Ordering::Equal
+        );
+        let mas_antigua = [version("2.0.0"), version("1.10.0"), version("1.9.3")]
+            .into_iter()
+            .min()
+            .map(VersionDeProgramator::primera_de_la_serie);
+        assert_eq!(mas_antigua.as_deref(), Some("1.9.0"));
+    }
+
+    /// Una versión son tres números, solo con cifras y que quepan; el sufijo empieza en el primer
+    /// guion. La mayor y la menor se conservan cada una en su sitio.
+    #[test]
+    fn una_version_son_tres_numeros_y_un_sufijo() {
+        for mala in [
+            "",
+            "1",
+            "1.6.x",
+            "1.6.",
+            "1..0",
+            ".6.0",
+            "+1.6.0",
+            "1.+6.0",
+            "1.6.+0",
+            "1.6.0.",
+            "1.6.0.1",
+            "4294967296.6.0",
+            "1.4294967296.0",
+            "1.6.4294967296",
+            "-1.6.0",
+        ] {
+            assert_eq!(VersionDeProgramator::desde_texto(mala), None, "{mala}");
+        }
+        for (texto, serie) in [("1.6.0-rc-1", "1.6.0"), ("2.11.3-a.1-b.2", "2.11.0")] {
+            assert_eq!(version(texto).primera_de_la_serie(), serie, "{texto}");
+        }
+        assert_eq!(VersionDeProgramator::de_la_serie(2, 11), version("2.11.0"));
+        assert_eq!(
+            VersionDeProgramator::de_la_serie(2, 11).primera_de_la_serie(),
+            "2.11.0"
+        );
+    }
+
+    /// La serie es la mayor y la menor juntas: ni una sola de las dos, ni un orden entre ellas. Y
+    /// una menor de tres cifras no pasa por encima de la mayor.
+    #[test]
+    fn la_serie_es_la_mayor_y_la_menor() {
+        for (una, otra) in [("1.6.0", "2.6.0"), ("1.6.0", "1.7.0"), ("1.7.0", "2.6.0")] {
+            assert!(!version(una).misma_serie_que(version(otra)), "{una} {otra}");
+            assert!(!version(otra).misma_serie_que(version(una)), "{otra} {una}");
+            assert_ne!(version(una), version(otra));
+        }
+        assert!(version("1.6.0").misma_serie_que(version("1.6.7")));
+        assert!(version("1.100.0") < version("2.0.0"));
+        assert_eq!(
+            version("1.100.0").cmp(&version("2.0.0")),
+            std::cmp::Ordering::Less
+        );
+    }
+
+    /// La más antigua desde una serie, con otra mayor y con más de dos versiones en
+    /// `tambien_comprobada_con`: cuentan todas, en el orden que sea.
+    #[test]
+    fn la_mas_antigua_desde_mira_todas_las_series_y_la_mayor_primero() {
+        let comprobada_con = |programator: &str, tambien: &str| {
+            let con_tambien = entrada("b200", programator, &LAS_DOS).replace(
+                &format!("programator = \"{programator}\"\n"),
+                &format!("programator = \"{programator}\"\ntambien_comprobada_con = [{tambien}]\n"),
+            );
+            ListaDeCompatibles::leer(&lista("b200", &[con_tambien])).unwrap()
+        };
+        for (programator, tambien, desde, esperada) in [
+            ("2.0.0", "\"1.10.0\"", "2.0.0", "2.0.0"),
+            ("2.0.0", "\"1.100.0\"", "1.6.0", "1.100.0"),
+            ("2.0.0", "\"1.7.0\"", "1.100.0", "2.0.0"),
+            ("2.0.0", "\"1.100.0\"", "2.0.0", "2.0.0"),
+            ("1.9.0", "\"1.8.0\", \"1.7.0\", \"1.6.0\"", "1.6.0", "1.6.0"),
+        ] {
+            let lista = comprobada_con(programator, tambien);
+            assert_eq!(
+                lista
+                    .de_fabrica()
+                    .unwrap()
+                    .la_version_mas_antigua_desde(version(desde))
+                    .map(VersionDeProgramator::primera_de_la_serie)
+                    .as_deref(),
+                Some(esperada),
+                "{programator} {tambien} desde {desde}"
+            );
+        }
+    }
+
     #[test]
     fn el_numero_de_compilacion_y_la_version_se_leen() {
         assert_eq!(
@@ -726,6 +997,10 @@ mod pruebas {
         assert!(VersionDeProgramator::desde_texto("1.6").is_none());
         assert!(VersionDeProgramator::desde_texto("1.6.0.1").is_none());
         assert!(VersionDeProgramator::desde_texto("1.x.0").is_none());
+        assert_eq!(
+            VersionDeProgramator::desde_texto("1.16.3-rc.1").map(|v| v.primera_de_la_serie()),
+            Some("1.16.0".to_string())
+        );
         for variante in Variante::TODAS {
             assert_eq!(Variante::desde_nombre(variante.nombre()), Some(variante));
         }
@@ -786,6 +1061,26 @@ mod pruebas {
         for variante in Variante::TODAS {
             assert!(
                 !fabrica.paquetes_de(variante).is_empty(),
+                "{}",
+                variante.nombre()
+            );
+        }
+    }
+
+    /// Esta versión de Programator tiene en la lista incluida una compilación comprobada con su serie
+    /// en cada variante, la de fábrica: si no, quien venga de la anterior no se pone al día nunca
+    /// («no hay ninguna compilación comprobada con esta versión de Programator para tu motor»), y
+    /// la comprobación diaria no vuelve a comprobar una compilación que ya está en la lista. Al
+    /// subir de serie, la entrada de fábrica tiene que decir que se comprobó también con ella.
+    #[test]
+    fn esta_version_se_pone_al_dia_a_la_compilacion_de_fabrica() {
+        let leida = lista_incluida().unwrap();
+        let esta = version(env!("CARGO_PKG_VERSION"));
+        for variante in Variante::TODAS {
+            let elegida = leida.la_mas_nueva_para(esta, variante);
+            assert_eq!(
+                elegida.map(|c| c.version().to_string()).as_deref(),
+                Some(COMPILACION_DEL_MOTOR_DE_FABRICA),
                 "{}",
                 variante.nombre()
             );

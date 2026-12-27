@@ -456,6 +456,24 @@ pub(super) fn aviso_cortado_en_la_terminal(propuestas: &[String], de: &str) -> S
     format!("{} (encargo de «{de}»)", aviso_cortado(propuestas))
 }
 
+/// Lo que se dice en la terminal cuando el buzón de quien encargó existe pero no se deja leer:
+/// se sigue sin saber quién es, como con un buzón sin cabecera.
+pub(super) fn mensaje_buzon_de_origen_sin_leer(buzon: &str, fallo: &crate::error::Error) -> String {
+    format!(
+        "⚠️ No se pudo leer el buzón «{buzon}» para saber quién encarga: {fallo}. Se sigue sin \
+         saberlo."
+    )
+}
+
+/// Lo que se dice en la terminal cuando no se pudo dejar la propuesta de poda del buzón de quien
+/// encargó: la respuesta sale igual, sin ella.
+pub(super) fn mensaje_poda_sin_guardar(buzon: &str, fallo: &crate::error::Error) -> String {
+    format!(
+        "⚠️ No se pudo dejar la propuesta de poda del buzón «{buzon}»: {fallo}. La respuesta se \
+         publica sin ella."
+    )
+}
+
 /// Lo que se dice en la terminal cuando un encargo llega de un buzón que no dice quién lo escribe.
 pub(super) fn mensaje_sin_identidad(buzon: &str) -> String {
     format!(
@@ -534,12 +552,12 @@ mod pruebas {
 
     #[test]
     fn hasta_donde_se_leyo_reconoce_el_latido_del_canal() {
-        let contenido = "LATIDO: 2026-11-13 12:22:06\n\nPara Gemini 1: algo.\n\n\
+        let contenido = "LATIDO: 2026-11-13 12:00:00\n\nPara Gemini 1: algo.\n\n\
                           > LATIDO: 1999-01-01 00:00:00\n\n\
-                          LATIDO: 2026-11-13 13:19:25\n\nOtra cosa.\n";
+                          LATIDO: 2026-11-13 13:00:00\n\nOtra cosa.\n";
         assert_eq!(
             hasta_donde_se_leyo(contenido),
-            "hasta su latido 2026-11-13 13:19:25"
+            "hasta su latido 2026-11-13 13:00:00"
         );
     }
 

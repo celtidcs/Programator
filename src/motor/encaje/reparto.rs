@@ -3,10 +3,10 @@
 //! se prueba entera con números inventados, sin disco ni GPU delante.
 //!
 //! El convenio de `--n-gpu-layers` es el de llama.cpp (`load_tensors`,
-//! https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-model.cpp#L1928-1953, igual en
-//! b10993): con `n` entre 1 y el número de capas, suben las `n - 1` últimas capas y la de salida;
-//! con uno más que las capas, todas y la salida; con cero, nada. La salida sube siempre que suba
-//! algo, así que una carga con capas en la tarjeta y la salida en la CPU no existe.
+//! https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-model.cpp#L1954-1979, igual en
+//! b10993 y b12977): con `n` entre 1 y el número de capas, suben las `n - 1` últimas capas y la
+//! de salida; con uno más que las capas, todas y la salida; con cero, nada. La salida sube siempre
+//! que suba algo, así que una carga con capas en la tarjeta y la salida en la CPU no existe.
 
 use super::Encaje;
 use crate::motor::gguf::tensores::PesoDelModelo;
@@ -107,16 +107,31 @@ pub(super) fn capas_para_llama(encaje: &Encaje, configuradas: u32) -> u32 {
         Encaje::Completo { total } => total.saturating_add(1),
         Encaje::Parcial { en_gpu, .. } => en_gpu.saturating_add(1),
         Encaje::NadaEnGpu => 0,
-        Encaje::NoCalculable { .. } => configuradas,
+        Encaje::SinCalcularLaMemoria { .. } | Encaje::NoCalculable { .. } => configuradas,
     }
 }
 
 /// El `--n-gpu-layers` más alto que cabe según el encaje, o `None` si caben todas (no hay que
-/// bajar nada, se pida el número que se pida) o no se pudo calcular.
+/// bajar nada, se pida el número que se pida) o no se pudo calcular la memoria.
 pub(super) fn capas_que_caben(encaje: &Encaje) -> Option<u32> {
     match encaje {
-        Encaje::Completo { .. } | Encaje::NoCalculable { .. } => None,
+        Encaje::Completo { .. }
+        | Encaje::SinCalcularLaMemoria { .. }
+        | Encaje::NoCalculable { .. } => None,
         Encaje::Parcial { .. } | Encaje::NadaEnGpu => Some(capas_para_llama(encaje, 0)),
+    }
+}
+
+/// Con una arquitectura cuya memoria no se calcula, el `--n-gpu-layers` más alto que cabe contando
+/// solo los pesos y la salida: una cota, porque con la caché y el búfer de cálculo nunca caben más.
+/// `None` si por los pesos caben todas, o con cualquier otro encaje (para esos está
+/// [`capas_que_caben`]).
+pub(super) fn capas_que_caben_por_los_pesos(encaje: &Encaje) -> Option<u32> {
+    match encaje {
+        Encaje::SinCalcularLaMemoria { por_los_pesos, .. } => {
+            capas_que_caben(&super::encaje_de_los_pesos(*por_los_pesos))
+        }
+        _ => None,
     }
 }
 
@@ -135,7 +150,7 @@ pub(super) fn coste_de_la_decision(
         // Ninguna capa cupo, ni siquiera la última —la más barata de intentar, porque `decidir`
         // prueba de más capas a menos—: es la cifra del aviso «pide tanto y no había ni eso».
         Encaje::NadaEnGpu => coste_de_las_ultimas(pesos, reservas, 1),
-        Encaje::NoCalculable { .. } => None,
+        Encaje::SinCalcularLaMemoria { .. } | Encaje::NoCalculable { .. } => None,
     }
 }
 
@@ -393,6 +408,26 @@ mod pruebas {
         assert_eq!(capas_que_caben(&parcial), Some(3));
         assert_eq!(capas_que_caben(&Encaje::NadaEnGpu), Some(0));
         assert_eq!(capas_que_caben(&Encaje::Completo { total: 4 }), None);
+    }
+
+    /// Sin calcular la memoria, lo que cabe por los pesos se dice en el mismo número: algunas
+    /// capas, uno más que ellas; ninguna, cero; todas, sin cota. Con los demás encajes no hay
+    /// cota por los pesos.
+    #[test]
+    fn lo_que_cabe_por_los_pesos_se_dice_en_el_numero_de_llama() {
+        let sin_calcular = |en_gpu| Encaje::SinCalcularLaMemoria {
+            arquitectura: "kimi-linear".into(),
+            por_los_pesos: super::super::CapasPorLosPesos { en_gpu, total: 4 },
+        };
+        assert_eq!(capas_que_caben_por_los_pesos(&sin_calcular(2)), Some(3));
+        assert_eq!(capas_que_caben_por_los_pesos(&sin_calcular(0)), Some(0));
+        assert_eq!(capas_que_caben_por_los_pesos(&sin_calcular(4)), None);
+        let parcial = Encaje::Parcial {
+            en_gpu: 2,
+            total: 4,
+        };
+        assert_eq!(capas_que_caben_por_los_pesos(&parcial), None);
+        assert_eq!(capas_que_caben_por_los_pesos(&Encaje::NadaEnGpu), None);
     }
 
     #[test]

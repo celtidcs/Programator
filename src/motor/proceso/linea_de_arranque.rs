@@ -1,20 +1,34 @@
 //! Compone los argumentos con que se lanza `llama-server`. Solo calcula: no lanza nada.
 
 use crate::config::{ModoDeCarga, MotorConfig, RepartoDeMemoria};
-use crate::motor::encaje::EnCpu;
+use crate::motor::encaje::{CapasPedidas, EnCpu};
 use std::path::Path;
 
+/// El valor de `--n-gpu-layers` que deja las capas al ajuste de `llama-server`: `auto` es -1, el
+/// de fábrica, el único con el que el ajuste no se cancela
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/common/arg.cpp#L2797-L2806 y
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/common/fit.cpp#L550-L551; igual en b10993,
+/// `common/arg.cpp#L2785-L2794` y `common/fit.cpp#L463-L464`, y en b12977).
+const CAPAS_QUE_AJUSTA_EL_MOTOR: &str = "auto";
+
+/// `--fit` enciende o apaga el ajuste de `llama-server` a la memoria de la tarjeta
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/common/arg.cpp#L2876-L2885; b10993, #L2864).
+/// Está encendido por defecto (`common/common.h#L510`); apagado, `llama-server` no mide la memoria
+/// para luego no tocar las capas que ya fijó Programator.
+const AJUSTE_ENCENDIDO: &str = "on";
+const AJUSTE_APAGADO: &str = "off";
+
 /// El nombre del tipo de búfer de la memoria del equipo en `--override-tensor`:
-/// `ggml_backend_cpu_buffer_type_get_name` en `ggml/src/ggml-backend.cpp:2998-2999` de b12977.
+/// `ggml_backend_cpu_buffer_type_get_name` en `ggml/src/ggml-backend.cpp:3169-3170` de b13368.
 const BUFER_DE_CPU: &str = "CPU";
 
-/// El valor especial de `--cors-origins` con que `llama-server` b12977 solo admite peticiones del
+/// El valor especial de `--cors-origins` con que `llama-server` b13368 solo admite peticiones del
 /// mismo origen: no da la cabecera de CORS a nadie y rechaza con 403 la que trae el `Origin` de
 /// otro sitio, aunque sea otro puerto de este equipo, y la que llega a la interfaz de bucle local
 /// con un `Host` que no es de bucle local, la de una página que se hace pasar por él
 /// (`request_host_is_allowed` y `request_origin_is_allowed`,
-/// https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-http.cpp#L109-L168; la
-/// cabecera, #L440-L456, y el 403, #L465-L480). Sin él vale `*` (`common/common.h:679`), y
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/server-http.cpp#L109-L168; la
+/// cabecera, #L440-L456, y el 403, #L465-L480). Sin él vale `*` (`common/common.h:684`), y
 /// `llama-server` da la cabecera a cualquier origen. Programator llama a `127.0.0.1` sin `Origin`,
 /// como un cliente que no es un navegador, y pasa (#L116 y #L162-L167).
 const ORIGENES_PERMITIDOS: &str = "localhost";
@@ -28,10 +42,10 @@ pub fn linea_de_arranque(
     config: &MotorConfig,
     binario: &Path,
     modelo: &Path,
-    capas_gpu: u32,
+    capas_gpu: CapasPedidas,
     en_cpu: EnCpu,
 ) -> Vec<String> {
-    vec![
+    let hasta_el_puerto = vec![
         binario.display().to_string(),
         "--model".into(),
         modelo.display().to_string(),
@@ -46,8 +60,8 @@ pub fn linea_de_arranque(
         ORIGENES_PERMITIDOS.into(),
         "--port".into(),
         config.puerto.to_string(),
-        "--n-gpu-layers".into(),
-        capas_gpu.to_string(),
+    ];
+    let desde_el_contexto = vec![
         "--ctx-size".into(),
         config.contexto.to_string(),
         // Explícito y no heredado del motor. `llama-server` reserva por defecto caché para cuatro
@@ -57,7 +71,7 @@ pub fn linea_de_arranque(
         "--parallel".into(),
         config.paralelo.to_string(),
         // Lleva valor a propósito. En las builds modernas de llama.cpp —la empaquetada es la
-        // b12977— «--flash-attn» dejó de ser una bandera suelta y exige «on», «off» o «auto»: sin
+        // b13368— «--flash-attn» dejó de ser una bandera suelta y exige «on», «off» o «auto»: sin
         // valor se traga el argumento siguiente y el servidor muere antes de cargar el modelo.
         "--flash-attn".into(),
         config.atencion_rapida.palabra().into(),
@@ -68,14 +82,40 @@ pub fn linea_de_arranque(
         // Sin esta bandera, la API compatible-OpenAI no emite `tool_calls`: el modelo solo
         // devolvería texto suelto y el repertorio confinado no vería una sola solicitud.
         "--jinja".into(),
-    ]
-    .into_iter()
-    .chain(opciones_del_reparto(&config.reparto, en_cpu))
-    .collect()
+    ];
+    hasta_el_puerto
+        .into_iter()
+        .chain(opciones_de_las_capas(capas_gpu))
+        .chain(desde_el_contexto)
+        .chain(opciones_del_reparto(&config.reparto, en_cpu))
+        .collect()
+}
+
+/// Las opciones de las capas en la tarjeta: el número que decidió Programator, con el ajuste de
+/// `llama-server` apagado, o `auto` con el ajuste encendido y lo que tiene que dejar libre en
+/// `--fit-target`, en MiB
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/common/arg.cpp#L2904-L2927; b10993, #L2892).
+fn opciones_de_las_capas(capas: CapasPedidas) -> Vec<String> {
+    match capas {
+        CapasPedidas::Fijas(numero) => vec![
+            "--n-gpu-layers".into(),
+            numero.to_string(),
+            "--fit".into(),
+            AJUSTE_APAGADO.into(),
+        ],
+        CapasPedidas::AjustaElMotor { margen_mib } => vec![
+            "--n-gpu-layers".into(),
+            CAPAS_QUE_AJUSTA_EL_MOTOR.into(),
+            "--fit".into(),
+            AJUSTE_ENCENDIDO.into(),
+            "--fit-target".into(),
+            margen_mib.to_string(),
+        ],
+    }
 }
 
 /// Las opciones del reparto de memoria. Con los valores por defecto no hay ninguna, y la línea es
-/// la de la 1.1.0. Los nombres son los de `common/arg.cpp` de b12977: `--no-kv-offload` (2411),
+/// la de la 1.1.0. Los nombres son los de `common/arg.cpp` de b13368: `--no-kv-offload` (2411),
 /// `--load-mode` (2678), `--override-tensor` (2741), `--n-cpu-moe` (2754) y `--n-cpu-ffn` (2785).
 ///
 /// Las capas de `--n-cpu-moe` y `--n-cpu-ffn` llegan en `en_cpu`, como `capas_gpu`: con `"auto"`
@@ -119,7 +159,7 @@ mod pruebas {
 
     /// Con la verbosidad por defecto de llama-server (3) ninguna línea lleva la conversación;
     /// la subirían `-lv`/`--verbosity`/`--verbose`, y `--log-prompts-dir` escribiría cada petición
-    /// en ficheros (b10993; siguen en b12977, `common/arg.cpp:3978`, `:4007` y `:4022`). El
+    /// en ficheros (b10993; siguen en b13368, `common/arg.cpp:3997`, `:4026` y `:4041`). El
     /// registro técnico solo puede no llevar la conversación si el motor
     /// no la escribe.
     #[test]
@@ -128,7 +168,7 @@ mod pruebas {
             &config_de_prueba(),
             std::path::Path::new("llama-server.exe"),
             std::path::Path::new("devstral.gguf"),
-            99,
+            CapasPedidas::Fijas(99),
             EnCpu::default(),
         );
         for prohibida in [
@@ -154,19 +194,19 @@ mod pruebas {
             &config,
             std::path::Path::new("llama-server.exe"),
             std::path::Path::new("devstral.gguf"),
-            99,
+            CapasPedidas::Fijas(99),
             EnCpu::default(),
         );
         assert!(linea.join(" ").contains("--flash-attn off"), "{linea:?}");
     }
 
     #[test]
-    fn la_linea_de_arranque_lleva_los_parametros_que_fija_la_especificacion() {
+    fn la_linea_de_arranque_lleva_los_parametros_fijados() {
         let linea = linea_de_arranque(
             &config_de_prueba(),
             std::path::Path::new("llama-server.exe"),
             std::path::Path::new("devstral.gguf"),
-            99,
+            CapasPedidas::Fijas(99),
             EnCpu::default(),
         );
 
@@ -197,7 +237,7 @@ mod pruebas {
             &config_de_prueba(),
             std::path::Path::new("llama-server.exe"),
             std::path::Path::new("devstral.gguf"),
-            99,
+            CapasPedidas::Fijas(99),
             EnCpu::default(),
         );
 
@@ -216,7 +256,7 @@ mod pruebas {
             &config_de_prueba(),
             std::path::Path::new("llama.exe"),
             std::path::Path::new("devstral.gguf"),
-            40,
+            CapasPedidas::Fijas(40),
             EnCpu::default(),
         )
         .join(" ");
@@ -233,7 +273,7 @@ mod pruebas {
             &config,
             std::path::Path::new("llama.exe"),
             std::path::Path::new("devstral.gguf"),
-            40,
+            CapasPedidas::Fijas(40),
             EnCpu::default(),
         )
         .join(" ");
@@ -253,7 +293,7 @@ mod pruebas {
             &config_de_prueba(),
             std::path::Path::new("llama.exe"),
             std::path::Path::new("devstral.gguf"),
-            35,
+            CapasPedidas::Fijas(35),
             EnCpu::default(),
         );
         comprobar_que_ninguna_opcion_se_queda_sin_valor(&linea);
@@ -262,7 +302,7 @@ mod pruebas {
             &config_con_todo_el_reparto(),
             std::path::Path::new("llama.exe"),
             std::path::Path::new("devstral.gguf"),
-            35,
+            CapasPedidas::Fijas(35),
             EN_CPU_DE_TODO_EL_REPARTO,
         );
         comprobar_que_ninguna_opcion_se_queda_sin_valor(&linea);
@@ -286,7 +326,7 @@ mod pruebas {
     fn comprobar_que_ninguna_opcion_se_queda_sin_valor(linea: &[String]) {
         // Las únicas banderas que de verdad van sin valor. La lista es explícita a propósito:
         // añadir una obliga a pasar por aquí y a comprobar que esa opción sigue siendo booleana
-        // en la versión del motor que se empaqueta. `--no-kv-offload` lo es en b12977: es la
+        // en la versión del motor que se empaqueta. `--no-kv-offload` lo es en b13368: es la
         // negación de `--kv-offload` (`common/arg.cpp:2410-2411`).
         const SIN_VALOR: &[&str] = &["--jinja", "--no-kv-offload"];
 
@@ -305,13 +345,15 @@ mod pruebas {
     }
 
     #[test]
-    fn con_el_reparto_por_defecto_la_linea_es_la_de_la_version_anterior() {
-        // La línea que componía la 1.1.0 con esta misma configuración, argumento a argumento.
+    fn con_el_reparto_por_defecto_la_linea_es_la_de_la_1_1_0_con_el_ajuste_apagado() {
+        // La línea que componía la 1.1.0 con esta misma configuración, argumento a argumento, con
+        // el ajuste de llama-server apagado detrás de las capas: desde la 1.7.0, cuando las decide
+        // Programator, `--fit off` evita que llama-server mida la memoria para nada.
         let linea = linea_de_arranque(
             &config_de_prueba(),
             std::path::Path::new("llama.exe"),
             std::path::Path::new("m.gguf"),
-            40,
+            CapasPedidas::Fijas(40),
             EnCpu::default(),
         );
         let de_la_1_1_0: Vec<String> = [
@@ -326,6 +368,8 @@ mod pruebas {
             "8080",
             "--n-gpu-layers",
             "40",
+            "--fit",
+            "off",
             "--ctx-size",
             "32768",
             "--parallel",
@@ -350,7 +394,7 @@ mod pruebas {
             &config_con_todo_el_reparto(),
             std::path::Path::new("llama.exe"),
             std::path::Path::new("m.gguf"),
-            40,
+            CapasPedidas::Fijas(40),
             EN_CPU_DE_TODO_EL_REPARTO,
         );
         let resto: Vec<&str> = linea
@@ -391,7 +435,7 @@ mod pruebas {
             &config,
             std::path::Path::new("llama.exe"),
             std::path::Path::new("m.gguf"),
-            40,
+            CapasPedidas::Fijas(40),
             EnCpu::default(),
         )
         .join(" ");
@@ -402,7 +446,7 @@ mod pruebas {
             &config,
             std::path::Path::new("llama.exe"),
             std::path::Path::new("m.gguf"),
-            40,
+            CapasPedidas::Fijas(40),
             EnCpu {
                 expertos: 0,
                 ffn: 1,
@@ -422,7 +466,7 @@ mod pruebas {
             &config_de_prueba(),
             std::path::Path::new("llama.exe"),
             std::path::Path::new("m.gguf"),
-            34,
+            CapasPedidas::Fijas(34),
             EnCpu::default(),
         )
         .join(" ");
@@ -431,6 +475,41 @@ mod pruebas {
         assert!(
             !unida.contains("--n-gpu-layers 99"),
             "el 99 del TOML no puede colarse por detrás: {unida}"
+        );
+    }
+
+    /// Cuando las capas las decide Programator, el ajuste de llama-server va apagado; cuando las
+    /// ajusta llama-server, `auto` con el ajuste encendido y lo que tiene que dejar libre, en MiB.
+    #[test]
+    fn las_capas_que_ajusta_el_motor_van_con_auto_y_lo_que_deja_libre() {
+        let linea = |capas| {
+            linea_de_arranque(
+                &config_de_prueba(),
+                std::path::Path::new("llama.exe"),
+                std::path::Path::new("m.gguf"),
+                capas,
+                EnCpu::default(),
+            )
+        };
+        let fijas = linea(CapasPedidas::Fijas(40)).join(" ");
+        assert!(
+            fijas.contains("--port 8080 --n-gpu-layers 40 --fit off --ctx-size"),
+            "{fijas}"
+        );
+        assert!(!fijas.contains("--fit-target"), "{fijas}");
+
+        let ajuste = linea(CapasPedidas::AjustaElMotor { margen_mib: 1_536 });
+        comprobar_que_ninguna_opcion_se_queda_sin_valor(&ajuste);
+        let ajuste = ajuste.join(" ");
+        assert!(
+            ajuste
+                .contains("--port 8080 --n-gpu-layers auto --fit on --fit-target 1536 --ctx-size"),
+            "{ajuste}"
+        );
+        assert!(!ajuste.contains("--fit off"), "{ajuste}");
+        assert!(
+            ajuste.contains("--ctx-size 32768"),
+            "el contexto sigue fijado: el ajuste no lo toca"
         );
     }
 }

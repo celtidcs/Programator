@@ -151,7 +151,7 @@ pub(crate) fn velocidad_de_lectura<'a>(
 
 fn velocidad(medidas: impl Iterator<Item = (u64, f64)>) -> Option<f64> {
     let (tokens, ms) = medidas.fold((0u64, 0.0f64), |(t, m), (tokens, ms)| (t + tokens, m + ms));
-    (ms > 0.0).then(|| tokens as f64 * MS_POR_SEGUNDO / ms)
+    (ms > 0.0).then_some(tokens as f64 * MS_POR_SEGUNDO / ms)
 }
 
 /// Las filas de desempeño, calculadas a partir de los encargos.

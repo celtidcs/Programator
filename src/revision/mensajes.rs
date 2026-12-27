@@ -943,6 +943,10 @@ pub fn motivo_sin_reponer(motivo: &MotivoSinReponer) -> String {
                                              huella, y no se pisa"
             .into(),
         MotivoSinReponer::FalloAlDescargar(causa) => format!("falló la descarga: {causa}"),
+        MotivoSinReponer::NombreNoValido(motivo) => format!(
+            "su nombre del registro no vale como fichero de «modelos» ({motivo}): saldría de la \
+             carpeta o no valdría igual en todos los sistemas"
+        ),
     }
 }
 
@@ -1021,6 +1025,28 @@ pub(crate) fn descarga_cortada_por(
     causa: &dyn std::fmt::Display,
 ) -> String {
     format!("{}: {causa}", descarga_cortada(llevados, total, parcial))
+}
+
+/// El servidor mandó más bytes de los que anunció: la descarga se cortó en el tamaño anunciado y
+/// el `.parcial` se borró.
+pub(crate) fn descarga_mas_larga(total: u64, parcial: &Path) -> String {
+    format!(
+        "el servidor mandó más de los {total} bytes anunciados; se cortó ahí y se borró «{}»: lo \
+         que llegaba no es el fichero de la lista",
+        parcial.display()
+    )
+}
+
+/// El nombre de un fichero que no se puede usar como ruta dentro de la carpeta de los modelos.
+pub(crate) fn nombre_de_fichero_no_valido(
+    fichero: &str,
+    motivo: &crate::plataforma::nombres::RutaRelativaNoValida,
+) -> String {
+    format!(
+        "el fichero «{}» no se descarga: {motivo}. Su nombre saldría de la carpeta de los modelos \
+         o no valdría igual en todos los sistemas",
+        fichero.escape_debug()
+    )
 }
 
 /// La petición de descarga de un fichero falló.
@@ -1534,6 +1560,10 @@ También puedes dejar tú un modelo"
             (
                 MotivoSinReponer::FalloAlDescargar("se cortó".into()),
                 "falló la descarga: se cortó",
+            ),
+            (
+                MotivoSinReponer::NombreNoValido("lleva un tramo «..»".into()),
+                "no vale como fichero de «modelos» (lleva un tramo «..»)",
             ),
         ];
         for (motivo, clave) in casos {

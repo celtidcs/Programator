@@ -70,7 +70,7 @@ fn lista_en_toml(clave: &str, nombres: &[String]) -> String {
 }
 
 /// La tabla de nombres de arquitectura en `src/llama-arch.cpp`
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-arch.cpp#L9): cada línea es
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-arch.cpp#L9): cada línea es
 /// `{ LLM_ARCH_X, "nombre" },` y la tabla termina con `};`.
 const INICIO_DE_LAS_ARQUITECTURAS: &str = "LLM_ARCH_NAMES = {";
 
@@ -84,7 +84,7 @@ const ARQUITECTURA_DESCONOCIDA: &str = "LLM_ARCH_UNKNOWN";
 const FIN_DE_LA_TABLA: &str = "};";
 
 /// Cada pre-tokenizador que reconoce `src/llama-vocab.cpp` se compara así
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-vocab.cpp#L2469).
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-vocab.cpp#L2503).
 const COMPARACION_DEL_PRE_TOKENIZADOR: &str = "tokenizer_pre == \"";
 
 /// Los nombres de arquitectura de `llama-arch.cpp`, en su orden, sin la desconocida.
@@ -169,9 +169,9 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
     }
 
     /// La tabla termina en su `};`: una línea posterior con la forma de una entrada no es una
-    /// arquitectura. En las fuentes de b10993 y b12977 ninguna línea tras la tabla tiene esa forma,
-    /// así que el trozo es de mentira; es el caso que el final de la tabla tiene que cubrir si
-    /// llama.cpp añade detrás otra tabla indexada por arquitectura.
+    /// arquitectura. En las fuentes de b10993, b12977 y b13368 ninguna línea tras la tabla tiene
+    /// esa forma, así que el trozo es de mentira; es el caso que el final de la tabla tiene que
+    /// cubrir si llama.cpp añade detrás otra tabla indexada por arquitectura.
     #[test]
     fn lo_que_sigue_al_final_de_la_tabla_no_cuenta() {
         let arch = "LLM_ARCH_NAMES = {\n    { LLM_ARCH_LLAMA, \"llama\" },\n};\n\n\

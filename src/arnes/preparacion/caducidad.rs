@@ -1,6 +1,8 @@
 //! Cuándo sobra la copia de un `preparar:`: en la pasada
 //! siguiente a que el agente diga que aceptó o rechazó la propuesta, o pasados
-//! `[preparacion] dias_de_vida`. Cada copia lleva una marca con la propuesta y la fecha.
+//! `[preparacion] dias_de_vida`. Cada copia lleva una marca con la propuesta y la fecha, escrita
+//! antes de copiar nada. Solo se borra lo que lleva una marca que se entiende: lo demás no lo hizo
+//! Programator, y en la carpeta de las copias puede haber de todo si alguien la configuró mal.
 
 use crate::arnes::entregas::{EstadoDeLaPropuesta, RegistroDeEntregas};
 use crate::calendario::FechaHora;
@@ -10,6 +12,11 @@ use std::path::Path;
 
 /// El fichero de la marca, en la carpeta de cada copia.
 pub const FICHERO_DE_LA_MARCA: &str = "preparacion.toml";
+
+/// Lo más que se lee de una marca: la que escribe Programator lleva el nombre de la propuesta y una
+/// fecha, unos cientos de bytes. Las órdenes aisladas escriben en la misma carpeta y podrían poner
+/// en su lugar un fichero enorme.
+const TOPE_DE_LA_MARCA: u64 = 64 * 1024;
 
 /// El formato de [`Marca::creada`]: el del latido, con segundos.
 pub const FORMATO_DE_LA_FECHA: &str = crate::protocolo::canal::FORMATO_DE_LA_HORA_DEL_LATIDO;
@@ -21,8 +28,9 @@ pub struct Marca {
     pub creada: String,
 }
 
-/// Si la copia con esta marca sobra. Sin marca, o con una que no se entiende, sobra: es lo que
-/// quedó de una preparación cortada, y lo de dentro no lo pidió nadie.
+/// Si la copia con esta marca sobra. Sin marca, o con una que no se entiende, no sobra: no es una
+/// copia de Programator, que escribe la marca antes de copiar, y borrarla podría borrar lo que no
+/// es suyo (con `[preparacion] carpeta = "."` se borraba el proyecto en cada pasada).
 pub fn sobra(
     marca: Option<&Marca>,
     registro: &RegistroDeEntregas,
@@ -30,10 +38,10 @@ pub fn sobra(
     dias_de_vida: u64,
 ) -> bool {
     let Some(marca) = marca else {
-        return true;
+        return false;
     };
     let Ok(creada) = crate::calendario::leer(&marca.creada, FORMATO_DE_LA_FECHA) else {
-        return true;
+        return false;
     };
     let vida =
         i64::try_from(dias_de_vida).map_or(crate::calendario::Lapso::MAX, crate::calendario::dias);
@@ -60,7 +68,7 @@ pub fn marcar(carpeta: &Path, marca: &Marca) -> Resultado<()> {
 }
 
 /// Borra de `carpeta_de_las_copias` las copias que sobran y devuelve sus nombres. Lo que no es
-/// una carpeta se deja.
+/// una carpeta, o no lleva una marca que se entienda, se deja.
 pub fn limpiar(
     carpeta_de_las_copias: &Path,
     registro: &RegistroDeEntregas,
@@ -80,9 +88,17 @@ pub fn limpiar(
         if !ruta.is_dir() {
             continue;
         }
-        let marca = std::fs::read_to_string(ruta.join(FICHERO_DE_LA_MARCA))
-            .ok()
-            .and_then(|texto| toml::from_str::<Marca>(&texto).ok());
+        // La carpeta la escriben también las órdenes aisladas: la marca se lee sin seguir enlaces
+        // y con tope, y si no es un fichero normal la copia no tiene marca.
+        let marca = match crate::ficheros::leer_sin_seguir_enlaces(
+            &ruta.join(FICHERO_DE_LA_MARCA),
+            TOPE_DE_LA_MARCA,
+        ) {
+            Ok(crate::ficheros::LecturaAcotada::Texto(texto)) => {
+                toml::from_str::<Marca>(&texto).ok()
+            }
+            _ => None,
+        };
         if sobra(marca.as_ref(), registro, ahora, dias_de_vida) {
             crate::ficheros::borrar_si_existe(&ruta)?;
             if let Some(nombre) = ruta.file_name() {
@@ -170,16 +186,40 @@ mod pruebas {
         assert!(!sobra(Some(&m), &registro, ahora, 2));
     }
 
+    /// Contrato cambiado en la 1.7.0: antes sobraba, y una carpeta
+    /// de las copias mal configurada borraba lo que no era de Programator.
     #[test]
-    fn sin_marca_o_con_una_rota_sobra() {
+    fn sin_marca_o_con_una_rota_no_sobra() {
         let registro = RegistroDeEntregas::default();
         let ahora = hora("2026-11-25 11:00:00");
-        assert!(sobra(None, &registro, ahora, 2));
+        assert!(!sobra(None, &registro, ahora, 2));
         let rota = Marca {
             creada: "ayer".into(),
             ..marca("x.rs")
         };
-        assert!(sobra(Some(&rota), &registro, ahora, 2));
+        assert!(!sobra(Some(&rota), &registro, ahora, 2));
+    }
+
+    /// Si la carpeta de las copias fuera el
+    /// proyecto, `limpiar` no borra `src` ni `.git`, que no llevan marca.
+    #[test]
+    fn limpiar_no_borra_las_carpetas_sin_marca_aunque_sean_el_proyecto() {
+        let proyecto = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(proyecto.path().join("src")).unwrap();
+        std::fs::write(proyecto.path().join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::create_dir_all(proyecto.path().join(".git")).unwrap();
+
+        let borradas = limpiar(
+            proyecto.path(),
+            &RegistroDeEntregas::default(),
+            hora("2026-11-25 11:00:00"),
+            2,
+        )
+        .unwrap();
+
+        assert!(borradas.is_empty(), "{borradas:?}");
+        assert!(proyecto.path().join("src/lib.rs").is_file());
+        assert!(proyecto.path().join(".git").is_dir());
     }
 
     #[test]
@@ -196,7 +236,8 @@ mod pruebas {
 
         let borradas = limpiar(carpeta, &registro, hora("2026-11-25 11:00:00"), 2).unwrap();
 
-        assert_eq!(borradas, ["resuelta", "sin-marca"]);
+        assert_eq!(borradas, ["resuelta"]);
+        assert!(carpeta.join("sin-marca").is_dir());
         assert!(carpeta.join("viva/proyecto").is_dir());
         assert!(carpeta.join("suelto.txt").exists());
         assert!(limpiar(

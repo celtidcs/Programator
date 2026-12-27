@@ -23,7 +23,9 @@ pub fn cargar<T: DeserializeOwned>(ruta: &Path) -> Resultado<Option<T>> {
 }
 
 /// Guarda `valor` en `ruta` como JSON con sangría, creando la carpeta si falta. `sin_serializar`
-/// compone el motivo si `valor` no se puede pasar a JSON.
+/// compone el motivo si `valor` no se puede pasar a JSON. Se escribe de una vez
+/// ([`crate::ficheros::escribir_de_una_vez`]): quien lea el latido mientras tanto ve el anterior o
+/// el nuevo, nunca uno a medias o vacío.
 ///
 /// Errores: [`Error::Configuracion`] con ese motivo, y [`Error::Escritura`] si no se puede crear
 /// la carpeta o escribir el fichero.
@@ -32,12 +34,9 @@ pub fn guardar<T: Serialize>(
     ruta: &Path,
     sin_serializar: fn(&serde_json::Error) -> String,
 ) -> Resultado<()> {
-    if let Some(padre) = ruta.parent() {
-        crate::ficheros::crear_carpeta(padre)?;
-    }
     let texto = serde_json::to_string_pretty(valor)
         .map_err(|e| Error::Configuracion(sin_serializar(&e)))?;
-    crate::ficheros::escribir(ruta, &texto)
+    crate::ficheros::escribir_de_una_vez(ruta, &texto)
 }
 
 #[cfg(test)]
@@ -60,6 +59,26 @@ mod pruebas {
 
         assert_eq!(cargar::<Vec<u32>>(&ruta).unwrap(), Some(vec![1, 2, 3]));
         assert!(std::fs::read_to_string(&ruta).unwrap().contains('\n'));
+    }
+
+    /// Se guarda de una vez, con temporal y cambio de nombre: un `latido.json` que sea un enlace
+    /// se sustituye y lo de fuera no se reescribe (con la escritura directa se truncaba y se
+    /// escribía a través del enlace).
+    #[cfg(unix)]
+    #[test]
+    fn se_guarda_de_una_vez_sin_escribir_a_traves_de_un_enlace() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let fuera = tempfile::tempdir().unwrap();
+        let ajeno = fuera.path().join("ajeno.json");
+        std::fs::write(&ajeno, "[9]").unwrap();
+        let ruta = carpeta.path().join("latido.json");
+        std::os::unix::fs::symlink(&ajeno, &ruta).unwrap();
+
+        guardar(&vec![1u32], &ruta, sin_serializar).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&ajeno).unwrap(), "[9]");
+        assert_eq!(cargar::<Vec<u32>>(&ruta).unwrap(), Some(vec![1]));
+        assert!(!crate::ficheros::ruta_del_temporal(&ruta).exists());
     }
 
     /// Un fichero que no es el JSON esperado es un error que nombra la ruta.

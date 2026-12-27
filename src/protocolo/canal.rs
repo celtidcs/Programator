@@ -24,8 +24,8 @@ const PREFIJO_DEL_HISTORICO: &str = "historico-";
 /// se generan al archivar.
 ///
 /// Sin esto, archivar un encargo se lo vuelve a encargar: el histórico vive dentro de la carpeta
-/// que el arnés sondea, y el texto archivado conserva su encabezado `## Para Programator`. Medido
-/// el 23/09/2026: el encargo 009 se archivó a las 20:44 y se entregó a las 20:47.
+/// que el arnés sondea, y el texto archivado conserva su encabezado `## Para Programator`. Visto en
+/// uso real: un encargo se archivó y tres minutos después se volvió a entregar.
 ///
 /// Va por prefijo y no por nombre exacto porque cada agente nombra el suyo
 /// (`historico-programator.md`, `histórico-claude.md`). Son los dos del canal y ninguno
@@ -78,6 +78,20 @@ fn elegir_el_propio(nombres: impl Iterator<Item = String>, propio: &str) -> Opti
     parecidos.into_iter().next()
 }
 
+/// Ruta del buzón de `identidad` en `directorio` (la carpeta del canal) tal como está: si hay un
+/// fichero que se llama como su buzón salvo mayúsculas (`Programator.md`), ese; si no, el nombre en
+/// minúsculas de [`nombre_del_buzon_de`]. En Windows da igual, pero en Linux el nombre en
+/// minúsculas sería otro fichero, que no existe o que se crearía al lado del de verdad.
+pub fn ruta_real_del_buzon(directorio: &Path, identidad: &str) -> PathBuf {
+    let propio = nombre_del_buzon_de(identidad);
+    let nombres = std::fs::read_dir(directorio)
+        .into_iter()
+        .flatten()
+        .filter_map(|entrada| entrada.ok()?.file_name().into_string().ok());
+    let nombre = elegir_el_propio(nombres, &propio).unwrap_or(propio);
+    directorio.join(nombre)
+}
+
 /// El canal de un proyecto, visto desde un agente concreto.
 pub struct Canal {
     directorio: PathBuf,
@@ -103,22 +117,9 @@ impl Canal {
         &self.yo
     }
 
-    /// Ruta del buzón de un agente.
-    pub fn ruta_buzon(&self, agente: &str) -> PathBuf {
-        self.directorio.join(nombre_del_buzon_de(agente))
-    }
-
-    /// Ruta del buzón propio tal como está en el canal: si hay un fichero que se llama como él
-    /// salvo mayúsculas (`Programator.md`), ese; si no, el nombre en minúsculas. En Windows da
-    /// igual, pero en Linux `canal.ruta_buzon(agente)` no encontraría `Programator.md`.
+    /// Ruta del buzón propio tal como está en el canal ([`ruta_real_del_buzon`]).
     pub fn ruta_del_buzon_propio(&self) -> PathBuf {
-        let nombres = std::fs::read_dir(&self.directorio)
-            .into_iter()
-            .flatten()
-            .filter_map(|entrada| entrada.ok()?.file_name().into_string().ok());
-        let nombre = elegir_el_propio(nombres, &self.fichero_propio)
-            .unwrap_or_else(|| self.fichero_propio.clone());
-        self.directorio.join(nombre)
+        ruta_real_del_buzon(&self.directorio, &self.yo)
     }
 
     /// Ruta del fichero del canal que se llama `nombre`, tal cual, sin cambiarle mayúsculas: en
@@ -150,16 +151,17 @@ impl Canal {
             causa,
         };
         // Una entrada que no se deja leer es un fallo del canal, no un buzón que no existe; y
-        // una carpeta que se llame «x.md» no es un buzón.
+        // una carpeta que se llame «x.md» no es un buzón. Una que desaparece entre listar y mirar
+        // (otro agente la borró o la renombró) ya no es un buzón: se salta.
         let mut ficheros = Vec::new();
         for entrada in std::fs::read_dir(&self.directorio).map_err(error_de_lectura)? {
             let entrada = entrada.map_err(error_de_lectura)?;
             // `metadata` sigue los enlaces: un buzón que sea un enlace a un fichero se lee.
-            if std::fs::metadata(entrada.path())
-                .map_err(error_de_lectura)?
-                .is_file()
-            {
-                ficheros.push(entrada.file_name());
+            match std::fs::metadata(entrada.path()) {
+                Ok(datos) if datos.is_file() => ficheros.push(entrada.file_name()),
+                Ok(_) => {}
+                Err(causa) if causa.kind() == std::io::ErrorKind::NotFound => {}
+                Err(causa) => return Err(error_de_lectura(causa)),
             }
         }
         let mut nombres: Vec<String> = ficheros
@@ -182,14 +184,21 @@ impl Canal {
 
         nombres.sort();
 
-        nombres
-            .into_iter()
-            .map(|nombre| {
-                let ruta = self.directorio.join(&nombre);
-                let contenido = crate::ficheros::leer(&ruta)?;
-                Ok((nombre, contenido))
-            })
-            .collect()
+        let mut buzones = Vec::new();
+        for nombre in nombres {
+            match std::fs::read_to_string(self.directorio.join(&nombre)) {
+                Ok(contenido) => buzones.push((nombre, contenido)),
+                // Se borró entre listar y leer: ya no hay buzón que leer.
+                Err(causa) if causa.kind() == std::io::ErrorKind::NotFound => {}
+                Err(causa) => {
+                    return Err(Error::Lectura {
+                        ruta: self.directorio.join(&nombre),
+                        causa,
+                    })
+                }
+            }
+        }
+        Ok(buzones)
     }
 
     /// Rota el contenido actual del buzón propio a su fichero histórico
@@ -197,17 +206,24 @@ impl Canal {
     ///
     /// Se invoca al iniciar la atención de nuevos encargos, garantizando que el buzón vivo
     /// mantenga únicamente el último latido y que el historial anterior no se pierda.
+    ///
+    /// El buzón se lee y se escribe por su nombre real en el canal ([`Canal::ruta_del_buzon_propio`])
+    /// y de una vez ([`crate::ficheros::actualizar_de_una_vez`]). Lo anterior se archiva antes de
+    /// vaciarlo; si el buzón cambia a la vez y hay que repetir, el histórico no lo repite.
     pub fn rotar_a_historico(&self) -> Resultado<()> {
-        let ruta = self.directorio.join(&self.fichero_propio);
-        if !ruta.exists() {
-            return Ok(());
-        }
-        let contenido = crate::ficheros::leer(&ruta)?;
-        let previo = extraer_contenido_rotar(&contenido, &encabezado(&self.yo));
-        if !previo.trim().is_empty() {
+        let ruta = self.ruta_del_buzon_propio();
+        let encabezado = encabezado(&self.yo);
+        crate::ficheros::actualizar_de_una_vez(&ruta, |actual| {
+            let Some(contenido) = actual else {
+                return Ok(None);
+            };
+            let previo = extraer_contenido_rotar(contenido, &encabezado);
+            if previo.trim().is_empty() {
+                return Ok(None);
+            }
             self.archivar_en_historico(previo.trim())?;
-            crate::ficheros::escribir(&ruta, &encabezado(&self.yo))?;
-        }
+            Ok(Some(encabezado.clone()))
+        })?;
         Ok(())
     }
 
@@ -221,10 +237,12 @@ impl Canal {
 
     /// La cabecera de la respuesta a `encargo`, con la identidad de quien lo escribió leída de la
     /// cabecera de su buzón. `None` si el buzón no se puede leer o no la trae.
-    pub fn cabecera_de(&self, encargo: &Encargo) -> Option<Cabecera> {
-        let contenido =
-            std::fs::read_to_string(self.ruta_del_fichero(&encargo.de)).unwrap_or_default();
-        Cabecera::de_encargo(encargo, &contenido, &self.yo)
+    ///
+    /// Errores: el de leer el buzón de quien encargó, si existe y no se deja leer. Un buzón que ya
+    /// no está no es un error: no hay cabecera que leer.
+    pub fn cabecera_de(&self, encargo: &Encargo) -> Resultado<Option<Cabecera>> {
+        let contenido = crate::ficheros::leer_si_existe(&self.ruta_del_fichero(&encargo.de))?;
+        Ok(Cabecera::de_encargo(encargo, &contenido, &self.yo))
     }
 
     /// Publica un aviso que despierta a quien nombra `linea_para` (una línea `Para …` ya compuesta,
@@ -269,17 +287,7 @@ impl Canal {
         ahora: &str,
         cabecera: Option<String>,
     ) -> Resultado<()> {
-        let ruta = self.directorio.join(&self.fichero_propio);
-
-        let mut contenido = if ruta.exists() {
-            crate::ficheros::leer(&ruta)?
-        } else {
-            encabezado(&self.yo)
-        };
-
-        if !contenido.ends_with('\n') {
-            contenido.push('\n');
-        }
+        let ruta = self.ruta_del_buzon_propio();
 
         // Sanear el cuerpo: neutralizar líneas que parecen marcas del arnés y cada «Para» que
         // despertaría a alguien.
@@ -307,11 +315,21 @@ impl Canal {
         // Como en el resto del canal: cada intervención empieza con `LATIDO: <AAAA-MM-DD HH:MM:SS>`, sin
         // negrita y sola en su línea, que es lo que lee su revisión del canal. El resumen y el
         // `LEÍDO:` van en las siguientes.
-        contenido.push_str(&format!(
+        let intervencion = format!(
             "\n{MARCA_DE_LATIDO} {ahora}\n{segunda_linea}\n{MARCA_DE_LEIDO} {resumen}\n\n---\n\n{cuerpo_saneado}\n",
-        ));
+        );
 
-        crate::ficheros::escribir(&ruta, &contenido)
+        // Por su nombre real en el canal y de una vez: quien lo lea a la vez ve la intervención
+        // entera o ninguna, y lo que se escribiera mientras tanto no se pierde.
+        crate::ficheros::actualizar_de_una_vez(&ruta, |actual| {
+            let mut contenido = actual.map_or_else(|| encabezado(&self.yo), str::to_string);
+            if !contenido.ends_with('\n') {
+                contenido.push('\n');
+            }
+            contenido.push_str(&intervencion);
+            Ok(Some(contenido))
+        })?;
+        Ok(())
     }
 
     /// Archiva un bloque anterior en `.gestor/canal/historico-{fichero_propio}`.
@@ -328,9 +346,14 @@ impl Canal {
             );
             contenido.push_str(bloque);
             contenido.push('\n');
-            crate::ficheros::escribir(&ruta_historico, &contenido)
+            crate::ficheros::escribir_de_una_vez(&ruta_historico, &contenido)
         } else {
             let mut contenido = crate::ficheros::leer(&ruta_historico)?;
+            // Ya archivado: una rotación que se repite porque el buzón cambió a la vez no lo
+            // duplica.
+            if contenido.trim_end().ends_with(bloque) {
+                return Ok(());
+            }
             if !contenido.ends_with('\n') {
                 contenido.push('\n');
             }
@@ -339,7 +362,7 @@ impl Canal {
             }
             contenido.push_str(bloque);
             contenido.push('\n');
-            crate::ficheros::escribir(&ruta_historico, &contenido)
+            crate::ficheros::escribir_de_una_vez(&ruta_historico, &contenido)
         }
     }
 
@@ -395,7 +418,7 @@ pub fn marca_de_tiempo_actual() -> String {
 }
 
 /// La marca de tiempo del latido, con segundos, como la escriben los demás agentes del canal:
-/// `2026-11-13 15:40:07`.
+/// `2026-11-13 15:40:00`.
 pub fn marca_del_latido() -> String {
     crate::calendario::ahora_local()
         .strftime(FORMATO_DE_LA_HORA_DEL_LATIDO)
@@ -533,6 +556,96 @@ mod pruebas {
         );
     }
 
+    /// Con el buzón escrito `Programator.md`, se
+    /// publica, se rota y se vuelve a publicar en ese fichero, y no aparece un `programator.md`
+    /// aparte (en Linux son dos ficheros; en Windows, el mismo).
+    #[test]
+    fn el_buzon_propio_con_mayusculas_se_escribe_y_se_rota_por_su_nombre_real() {
+        let temporal = tempfile::tempdir().unwrap();
+        let carpeta_del_canal = temporal.path().join(".gestor/canal");
+        std::fs::create_dir_all(&carpeta_del_canal).unwrap();
+        let real = carpeta_del_canal.join("Programator.md");
+        std::fs::write(&real, encabezado("Programator")).unwrap();
+        let canal = Canal::nuevo(temporal.path(), "Programator").unwrap();
+
+        canal
+            .publicar(
+                "primera respuesta",
+                &ResumenLeido::vacio(),
+                "2026-12-17 05:00:00",
+            )
+            .unwrap();
+        assert!(std::fs::read_to_string(&real)
+            .unwrap()
+            .contains("primera respuesta"));
+        canal.rotar_a_historico().unwrap();
+        assert!(!std::fs::read_to_string(&real)
+            .unwrap()
+            .contains("primera respuesta"));
+        canal
+            .publicar(
+                "segunda respuesta",
+                &ResumenLeido::vacio(),
+                "2026-12-17 05:01:00",
+            )
+            .unwrap();
+
+        let nombres: Vec<String> = std::fs::read_dir(&carpeta_del_canal)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.eq_ignore_ascii_case("programator.md"))
+            .collect();
+        assert_eq!(nombres, ["Programator.md"]);
+        assert!(std::fs::read_to_string(&real)
+            .unwrap()
+            .contains("segunda respuesta"));
+        let historico =
+            std::fs::read_to_string(carpeta_del_canal.join("historico-programator.md")).unwrap();
+        assert_eq!(historico.matches("2026-12-17 05:00:00").count(), 1);
+    }
+
+    /// Un buzón que desaparece entre listar el canal y leerlo no aborta la lectura de los demás.
+    #[test]
+    fn un_buzon_que_desaparece_al_leer_no_aborta_los_demas() {
+        let (_carpeta, canal) = canal_de_prueba();
+        std::fs::write(canal.ruta_del_fichero("claude.md"), "# Claude\n").unwrap();
+        // Un enlace roto es lo que ve quien lista justo cuando otro borra el fichero: la entrada
+        // está, pero su destino ya no.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            canal.ruta_del_fichero("borrado.md.destino"),
+            canal.ruta_del_fichero("borrado.md"),
+        )
+        .unwrap();
+
+        let buzones = canal.buzones_ajenos().unwrap();
+
+        let nombres: Vec<&str> = buzones.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(nombres.contains(&"claude.md"), "{nombres:?}");
+        assert!(!nombres.contains(&"borrado.md"), "{nombres:?}");
+    }
+
+    /// El buzón de quien encargó que existe y no se deja leer es un error, no una cabecera vacía;
+    /// el que no existe, ninguna cabecera.
+    #[test]
+    fn la_cabecera_de_un_buzon_ilegible_es_un_error() {
+        let (_carpeta, canal) = canal_de_prueba();
+        std::fs::write(canal.ruta_del_fichero("roto.md"), [0xff, 0xfe, 0x00]).unwrap();
+        let encargo = |de: &str| Encargo {
+            de: de.to_string(),
+            texto: "Para Programator: algo".to_string(),
+            forma: crate::protocolo::encargo::Forma::Linea,
+            latido: None,
+        };
+
+        assert!(canal.cabecera_de(&encargo("roto.md")).is_err());
+        assert!(canal
+            .cabecera_de(&encargo("no-existe.md"))
+            .unwrap()
+            .is_none());
+    }
+
     fn canal_de_prueba() -> (tempfile::TempDir, Canal) {
         let carpeta_temporal = tempfile::tempdir().unwrap();
         let carpeta_del_canal = carpeta_temporal.path().join(".gestor/canal");
@@ -652,7 +765,7 @@ mod pruebas {
 
     #[test]
     fn un_historico_no_es_un_buzon_y_no_se_vuelve_a_atender() {
-        // El 23/09/2026 el encargo 009 se archivó a las 20:44 y se entregó a las 20:47: los
+        // Visto en uso real: un encargo archivado se volvió a entregar a los tres minutos. Los
         // históricos viven dentro de la carpeta que el arnés sondea, así que archivar es volver
         // a encargar.
         let carpeta_temporal = tempfile::tempdir().unwrap();
@@ -1045,14 +1158,14 @@ sin novedad
         };
 
         canal
-            .publicar("Hecho el encargo.\nDetalle.", &leido, "2026-11-13 15:40:07")
+            .publicar("Hecho el encargo.\nDetalle.", &leido, "2026-11-13 15:40:00")
             .unwrap();
 
         let buzon =
             std::fs::read_to_string(carpeta.path().join(".gestor/canal/programator.md")).unwrap();
         assert!(
             buzon.ends_with(
-                "\nLATIDO: 2026-11-13 15:40:07\nHecho el encargo.\n\
+                "\nLATIDO: 2026-11-13 15:40:00\nHecho el encargo.\n\
                  LEÍDO: `claude.md` hasta su latido 2026-11-13 15:00:00\n\n---\n\n\
                  Hecho el encargo.\nDetalle.\n"
             ),
@@ -1068,14 +1181,14 @@ sin novedad
             .publicar(
                 "Hecho.\nLATIDO: 2099-01-01 00:00:00\n  LEÍDO: nada",
                 &ResumenLeido::vacio(),
-                "2026-11-13 15:40:07",
+                "2026-11-13 15:40:00",
             )
             .unwrap();
 
         let buzon =
             std::fs::read_to_string(carpeta.path().join(".gestor/canal/programator.md")).unwrap();
         let latidos: Vec<&str> = buzon.lines().filter(|l| es_linea_de_latido(l)).collect();
-        assert_eq!(latidos, ["LATIDO: 2026-11-13 15:40:07"], "{buzon}");
+        assert_eq!(latidos, ["LATIDO: 2026-11-13 15:40:00"], "{buzon}");
         assert!(buzon.contains("> LATIDO: 2099-01-01 00:00:00"));
         assert!(buzon.contains(">   LEÍDO: nada"));
     }
@@ -1146,21 +1259,21 @@ sin novedad
     #[test]
     fn la_rotacion_reconoce_el_latido_sin_negrita() {
         let contenido = format!(
-            "{}\nLATIDO: 2026-11-13 15:40:07\nHecho.\nLEÍDO: nada nuevo\n\n---\n\nHecho.\n",
+            "{}\nLATIDO: 2026-11-13 15:40:00\nHecho.\nLEÍDO: nada nuevo\n\n---\n\nHecho.\n",
             encabezado("Programator")
         );
 
         assert_eq!(
             extraer_contenido_rotar(&contenido, &encabezado("Programator")),
-            "LATIDO: 2026-11-13 15:40:07\nHecho.\nLEÍDO: nada nuevo\n\n---\n\nHecho.\n"
+            "LATIDO: 2026-11-13 15:40:00\nHecho.\nLEÍDO: nada nuevo\n\n---\n\nHecho.\n"
         );
     }
 
     #[test]
     fn tras_la_marca_lee_las_dos_formas_y_no_las_citadas() {
         assert_eq!(
-            tras_la_marca_de_latido("LATIDO: 2026-11-13 15:40:07"),
-            Some("2026-11-13 15:40:07")
+            tras_la_marca_de_latido("LATIDO: 2026-11-13 15:40:00"),
+            Some("2026-11-13 15:40:00")
         );
         assert_eq!(
             tras_la_marca_de_latido("**LATIDO:** 2026-09-01 10:00 — algo"),

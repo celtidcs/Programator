@@ -47,13 +47,11 @@ pub fn evaluar_reintento(
         return DecisionReintento::Abortar(mensajes::peticion_que_no_cabe(error));
     }
     match salud {
-        EstadoServidor::NoDisponible | EstadoServidor::RechazaLaClave => {
-            DecisionReintento::Abortar(mensajes::motor_no_disponible(
-                reintentos_realizados,
-                salud,
-                error,
-            ))
-        }
+        EstadoServidor::NoDisponible
+        | EstadoServidor::RechazaLaClave
+        | EstadoServidor::DeOtroUsuario => DecisionReintento::Abortar(
+            mensajes::motor_no_disponible(reintentos_realizados, salud, error),
+        ),
         EstadoServidor::Listo | EstadoServidor::Cargando => {
             if reintentos_realizados < max_reintentos {
                 DecisionReintento::Reintentar {

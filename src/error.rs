@@ -40,6 +40,12 @@ pub enum Error {
     #[error("ruta fuera del ámbito permitido: «{0}»")]
     FueraDeAmbito(PathBuf),
 
+    /// Una ruta pedida dentro del ámbito con un tramo que Windows leería como otro fichero (acaba
+    /// en punto o espacio, lleva `:` o un carácter reservado, o es un dispositivo como `NUL`).
+    /// Lleva la ruta y el motivo de `plataforma::nombres`.
+    #[error("nombre de fichero no válido en «{ruta}»: {motivo}")]
+    NombreNoValido { ruta: PathBuf, motivo: String },
+
     #[error("el motor local no respondió: {0}")]
     MotorSinRespuesta(String),
 
@@ -92,6 +98,12 @@ pub enum Error {
     /// La puesta al día del motor no pudo traer la lista, descargar, adoptar o volver atrás.
     #[error("puesta al día del motor: {0}")]
     PuestaAlDiaDelMotor(String),
+
+    /// Un cambio del motor no se pudo terminar ni deshacer: sus ficheros están repartidos entre dos
+    /// carpetas y hay una marca que lo dice, con la que el arranque siguiente lo termina. Lleva la
+    /// causa. Es aparte de [`Error::PuestaAlDiaDelMotor`] porque aquí el motor no sigue como estaba.
+    #[error("el cambio del motor se quedó a medias: {0}")]
+    MotorAMedias(String),
 }
 
 /// Alias corto para los resultados del proyecto.

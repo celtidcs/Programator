@@ -173,12 +173,26 @@ pub fn texto_del_evento(evento: &EventoTecnico) -> String {
             cifra(*anterior),
             resultado.nombre()
         ),
+        EventoTecnico::AislamientoIncompleto { carencia } => format!(
+            "aislamiento incompleto: {}; el código del modelo se ejecuta igualmente",
+            carencia.nombre()
+        ),
+        EventoTecnico::RutaDelCodigoSaltada => {
+            "ruta del código saltada: no se le pudo dar al código del modelo una de las rutas que \
+             lee; la ruta y la causa, en la terminal"
+                .to_string()
+        }
         EventoTecnico::SesionTerminada { fin } => format!(
             "sesión terminada: {}",
             match fin {
                 FinDeLaSesion::Normal => "normal",
                 FinDeLaSesion::PorError => "por error",
                 FinDeLaSesion::PorCtrlC => "por Ctrl+C",
+                FinDeLaSesion::PorSenalDeTerminar => "por una señal de terminar (SIGTERM)",
+                FinDeLaSesion::PorCierreDeLaTerminal => "por el cierre de la terminal (SIGHUP)",
+                FinDeLaSesion::PorAvisoDeLaConsola => {
+                    "por un aviso de la consola (Ctrl+C, Ctrl+Break o su cierre)"
+                }
             }
         ),
     }
@@ -396,11 +410,13 @@ mod pruebas {
             EventoTecnico::Panico { .. } => 20,
             EventoTecnico::SesionTerminada { .. } => 21,
             EventoTecnico::MotorPuestoAlDia { .. } => 22,
+            EventoTecnico::AislamientoIncompleto { .. } => 23,
+            EventoTecnico::RutaDelCodigoSaltada => 24,
         }
     }
 
     /// Cuántas variantes numera [`numero_de_la_variante`].
-    const VARIANTES_DEL_EVENTO: usize = 23;
+    const VARIANTES_DEL_EVENTO: usize = 25;
 
     fn uno_de_cada_evento() -> Vec<EventoTecnico> {
         let encargo = Huella::de("0123456789abcdef");
@@ -497,6 +513,10 @@ mod pruebas {
                 nueva: NumeroDeCompilacion::desde_texto("b12977").unwrap(),
                 resultado: ResultadoDeLaPuestaAlDia::Rechazada,
             },
+            EventoTecnico::AislamientoIncompleto {
+                carencia: crate::aislamiento::Carencia::SinLandlock,
+            },
+            EventoTecnico::RutaDelCodigoSaltada,
         ]
     }
 
@@ -533,6 +553,23 @@ mod pruebas {
             fin: FinDeLaSesion::PorCtrlC,
         });
         assert_eq!(texto, "sesión terminada: por Ctrl+C");
+        for (fin, esperado) in [
+            (
+                FinDeLaSesion::PorSenalDeTerminar,
+                "sesión terminada: por una señal de terminar (SIGTERM)",
+            ),
+            (
+                FinDeLaSesion::PorCierreDeLaTerminal,
+                "sesión terminada: por el cierre de la terminal (SIGHUP)",
+            ),
+            (
+                FinDeLaSesion::PorAvisoDeLaConsola,
+                "sesión terminada: por un aviso de la consola (Ctrl+C, Ctrl+Break o su cierre)",
+            ),
+        ] {
+            let texto = texto_del_evento(&EventoTecnico::SesionTerminada { fin });
+            assert_eq!(texto, esperado);
+        }
         let texto = texto_del_evento(&EventoTecnico::MotorPuestoAlDia {
             anterior: None,
             nueva: NumeroDeCompilacion::desde_texto("b12977").unwrap(),

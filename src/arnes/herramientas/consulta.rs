@@ -5,7 +5,7 @@
 //! los dos verbos escribe nada.
 
 use super::error::denegacion_por_el_fallo;
-use super::lectura::{preparar_lectura, Numeracion};
+use super::lectura::{leer_para_el_modelo, Numeracion};
 use super::{argumentos, mensajes, CategoriaDeLaDenegacion, Decision, Repertorio};
 use crate::motor::SolicitudHerramienta;
 
@@ -53,17 +53,25 @@ impl Repertorio<'_> {
         };
         let ruta = pedido.ruta;
 
-        match self.ambito.resolver(ruta) {
-            Err(e) => denegacion_por_el_fallo(ruta, &e),
-            Ok(resuelta) => match std::fs::read_to_string(&resuelta) {
-                Ok(contenido) => Decision::Concedida(preparar_lectura(
+        // Se lee por trozos y solo se guarda lo que se va a devolver (`leer_para_el_modelo`): un
+        // fichero enorme del proyecto no se carga entero en memoria para enseñar unos miles de
+        // bytes.
+        let leido = self.ambito.resolver(ruta).map(|resuelta| {
+            crate::ficheros::abrir_fichero_normal(&resuelta).and_then(|fichero| {
+                leer_para_el_modelo(
+                    fichero,
                     ruta,
-                    &contenido,
                     self.tope_lectura,
                     pedido.desde_linea,
                     pedido.hasta_linea,
                     pedido.numeracion,
-                )),
+                )
+            })
+        });
+        match leido {
+            Err(e) => denegacion_por_el_fallo(ruta, &e),
+            Ok(leido) => match leido {
+                Ok(texto) => Decision::Concedida(texto),
                 Err(e) => Decision::denegada(
                     CategoriaDeLaDenegacion::de_la_entrada_salida(&e),
                     mensajes::lectura_fallida(ruta, &e),

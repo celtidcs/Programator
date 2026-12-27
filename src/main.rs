@@ -24,9 +24,22 @@ const CODIGO_DE_USO_INCORRECTO: i32 = 2;
 /// de las herramientas de línea de órdenes que acompaña al 2 de arriba.
 const CODIGO_DE_FALLO: i32 = 1;
 
+/// El propio ejecutable, tal como lo ve el sistema aunque se haya movido o sustituido mientras
+/// corre: «this file is a symbolic link containing the actual pathname of the executed command»
+/// (<https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html>). Lanzado desde el hijo recién
+/// creado, `/proc/self` es él, que todavía es Programator. Es el vigía de las órdenes en Linux.
+#[cfg(target_os = "linux")]
+const ESTE_EJECUTABLE: &str = "/proc/self/exe";
+
 fn main() {
-    let argumentos: Vec<String> = std::env::args().skip(1).collect();
-    let Some(orden) = ordenes_sin_ciclo::atender(argumentos::interpretar(&argumentos)) else {
+    // En Linux, cada orden que lance Programator va con su vigía (`arbol_de_procesos::vigia`): no
+    // sobrevive a Programator y nada de lo que lance escapa del corte.
+    #[cfg(target_os = "linux")]
+    programator::arbol_de_procesos::vigilar_las_ordenes_con(PathBuf::from(ESTE_EJECUTABLE));
+    // Tal como los da el sistema: el lanzador ligado recibe así la ruta del motor, que en Linux
+    // puede no ser UTF-8 (`argumentos::interpretar_crudos`).
+    let crudos = std::env::args_os().skip(1).collect();
+    let Some(orden) = ordenes_sin_ciclo::atender(argumentos::interpretar_crudos(crudos)) else {
         return;
     };
     if let Err(fallo) = ciclo_del_agente::ejecutar(orden) {

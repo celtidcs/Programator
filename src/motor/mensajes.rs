@@ -10,7 +10,7 @@ use std::path::Path;
 use super::compatibilidad::{Desconocido, ModeloMasNuevo};
 use super::compilacion::NumeroDeCompilacion;
 use super::comprobacion::{Estado, Punto};
-use super::encaje::{Encaje, MedidaDelBanco, CAPAS_SI_NO_SE_SABE};
+use super::encaje::{CapasPorLosPesos, Encaje, MedidaDelBanco, CAPAS_SI_NO_SE_SABE};
 use super::hardware::Gpu;
 
 /// El motor mandó una llamada a herramienta sin nombre.
@@ -46,6 +46,9 @@ pub(crate) fn estado_del_servidor(estado: &super::proceso::EstadoServidor) -> &'
         EstadoServidor::Cargando => "el servidor sigue cargando el modelo",
         EstadoServidor::NoDisponible => "el servidor no está disponible",
         EstadoServidor::RechazaLaClave => "el servidor no acepta la clave de Programator",
+        EstadoServidor::DeOtroUsuario => {
+            "el servidor que contesta en el puerto no es de tu usuario, o no se pudo saber de quién es"
+        }
     }
 }
 
@@ -146,6 +149,15 @@ pub(crate) fn modelo_sin_pesar(fallo: &dyn std::fmt::Display) -> String {
 /// usuario para saber qué mirar en el fichero.
 pub(crate) fn falta_en_la_cabecera(clave: &str) -> String {
     format!("a la cabecera del GGUF le falta «{clave}»")
+}
+
+/// La arquitectura reserva una memoria que el cálculo no sabe reproducir: se dice en vez de dar una
+/// cifra que podría quedarse corta.
+pub(crate) fn memoria_sin_calcular(arquitectura: &str) -> String {
+    format!(
+        "llama.cpp reserva la memoria de la arquitectura «{arquitectura}» de una forma que \
+         Programator no sabe calcular todavía"
+    )
 }
 
 /// `cache_kv` no es un tipo que `llama-server` admita.
@@ -286,6 +298,21 @@ pub(crate) fn aviso_capas_bajadas(aviso: &str, tope_mib: u64, fijadas: u32, cabe
     )
 }
 
+/// Las capas fijadas no caben en el tope ni contando solo los pesos de una arquitectura cuya
+/// memoria no se calcula: se piden las que caben por los pesos, que son las más que pueden caber.
+pub(crate) fn aviso_capas_bajadas_por_los_pesos(
+    aviso: &str,
+    tope_mib: u64,
+    fijadas: u32,
+    caben: u32,
+) -> String {
+    format!(
+        "{aviso}; las {fijadas} capas de capas_gpu no caben en el tope de {tope_mib} MiB de \
+         vram_maxima_mib ni contando solo sus pesos, así que se piden {caben} capas, las más que \
+         pueden caber (la caché va aparte)"
+    )
+}
+
 /// Qué contarle al usuario. Un texto por cada desenlace del encaje, con las cifras en GiB para que
 /// se puedan comparar de un vistazo con lo que dice el administrador de tareas. `coste` trae lo que
 /// pedía la decisión tomada —`None` en `NoCalculable`, que no llegó a calcular nada—: es el número
@@ -326,11 +353,55 @@ pub(crate) fn redactar_aviso(encaje: &Encaje, coste: Option<u64>, gpu: Option<&G
         Encaje::NadaEnGpu => format!(
             "ni la primera capa cabe en {donde}: pide {pide} y el modelo irá entero por CPU"
         ),
+        Encaje::SinCalcularLaMemoria {
+            arquitectura,
+            por_los_pesos,
+        } => memoria_sin_calcular_con_los_pesos(arquitectura, *por_los_pesos, &donde),
         Encaje::NoCalculable { motivo } => format!(
             "no se ha podido calcular el encaje ({motivo}), así que se piden \
              {CAPAS_SI_NO_SE_SABE} capas como hasta ahora"
         ),
     }
+}
+
+/// El aviso de un modelo cuya memoria no se calcula: lo único que se sabe, cuántas capas caben
+/// contando solo los pesos, que son las más que pueden caber.
+fn memoria_sin_calcular_con_los_pesos(
+    arquitectura: &str,
+    por_los_pesos: CapasPorLosPesos,
+    donde: &str,
+) -> String {
+    let CapasPorLosPesos { en_gpu, total } = por_los_pesos;
+    let cuantas = if en_gpu >= total {
+        format!("caben sus {total} capas en {donde}")
+    } else {
+        format!("caben como mucho {en_gpu} de sus {total} capas en {donde}")
+    };
+    format!(
+        "{}; contando solo los pesos, {cuantas}",
+        memoria_sin_calcular(arquitectura)
+    )
+}
+
+/// El aviso, con las capas que ajusta `llama-server` (`CapasPedidas::AjustaElMotor`) y lo que deja
+/// libre en la tarjeta.
+pub(crate) fn aviso_con_el_ajuste_del_motor(aviso: &str, margen_mib: u64) -> String {
+    format!(
+        "{aviso}; con capas_gpu = \"auto\", las capas las ajusta llama-server al cargar el \
+         modelo, midiendo la memoria con el propio llama.cpp y dejando libres {margen_mib} MiB de \
+         la tarjeta"
+    )
+}
+
+/// Por qué no se trabaja con un modelo cuya memoria no se calcula y del que algo va a la CPU, con
+/// `capas_gpu = "auto"`. Va sin punto final: se escribe dentro de otra frase.
+pub(crate) fn necesita_capas_fijas(arquitectura: &str) -> String {
+    format!(
+        "{}, y con lo que [motor] deja en la CPU (expertos_en_cpu, ffn_en_cpu o \
+         tensores_en_cpu) llama-server no puede ajustar las capas por su cuenta: escribe en \
+         capas_gpu cuántas capas subir a la tarjeta",
+        memoria_sin_calcular(arquitectura)
+    )
 }
 
 /// `encaje_historico` la toma de aquí: el historial habla de VRAM con la misma cifra que el aviso
@@ -407,6 +478,16 @@ pub fn mensaje_puerto_con_otra_clave(puerto: u16) -> String {
     )
 }
 
+/// En el puerto del motor contesta algo que no es de tu usuario: no se le manda la clave.
+pub fn mensaje_puerto_de_otro_usuario(puerto: u16) -> String {
+    format!(
+        "en el puerto {puerto} contesta un servidor que no es de tu usuario, o del que no se pudo \
+         saber de quién es: Programator no le manda su clave ni le pasa los encargos, porque \
+         podría ser de otra persona del equipo que se hace pasar por llama-server. Ciérralo, \
+         lánzalo con tu usuario o cambia [motor] puerto"
+    )
+}
+
 /// El error cuando no hay motor y no se sabe arrancar uno.
 pub fn mensaje_sin_motor_que_arrancar() -> String {
     "no hay ningún motor escuchando en el puerto configurado, y la configuración no trae \
@@ -475,7 +556,7 @@ pub(crate) fn respuesta_sin_terminar_a_tiempo(segundos: u64) -> String {
 
 /// No se pudo instalar el manejador de Ctrl+C que apaga el motor al salir.
 pub(crate) fn manejador_de_ctrl_c_sin_instalar(causa: &dyn std::fmt::Display) -> String {
-    format!("no se pudo instalar el manejador de Ctrl+C: {causa}")
+    format!("no se pudo instalar el manejador de Ctrl+C y de las señales de terminar: {causa}")
 }
 
 /// Lo que se escribe en la tabla de la comprobación de un punto que pasó.

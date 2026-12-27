@@ -25,13 +25,19 @@ pub struct Informe {
     pub dias_de_vida: u64,
     /// Si el envoltorio no funciona aquí y por eso no se lanzó ninguna orden.
     pub sin_aislamiento: Option<SinAislamiento>,
+    /// Si las órdenes aisladas fueron sin el grupo de control de los topes del conjunto, lo que
+    /// dijo al probarlo.
+    pub sin_grupo_de_control: Option<String>,
+    /// Si no se lanzaron las previas porque leerían la propuesta sin aislar.
+    pub previas_saltadas: bool,
 }
 
-/// El envoltorio que no funcionó y lo que dijo.
+/// El envoltorio que no funcionó y lo que dijo, y si se exigía el aislamiento completo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SinAislamiento {
     pub envoltorio: String,
     pub detalle: String,
+    pub exigencia: crate::aislamiento::Exigencia,
 }
 
 /// Cómo se pide, para quien escribió `preparar:` sin la propuesta o sin la ruta.
@@ -65,6 +71,24 @@ pub fn pasa_del_tope(bytes: u64, tope: u64) -> String {
     )
 }
 
+/// Tras las órdenes, en lugar del fichero de la copia hay otra cosa, como un enlace que puso el
+/// código de la propuesta: no se lee, para no sacar al canal lo que el código no podía leer.
+pub fn ya_no_es_un_fichero_normal(ruta: &str) -> String {
+    format!(
+        "Tras las órdenes, «{ruta}» ya no es un fichero normal en la copia (lo cambió el código de \
+         la propuesta, por ejemplo por un enlace): Programator no lo lee ni enseña su contenido."
+    )
+}
+
+/// Tras las órdenes, el fichero de la copia pasa del tope de lo que se copia.
+pub fn la_copia_paso_del_tope(ruta: &str, tope: u64) -> String {
+    format!(
+        "Tras las órdenes, «{ruta}» pasa en la copia de {} MiB ([preparacion] tope_mib): \
+         Programator no lo lee entero ni enseña sus diferencias.",
+        tope / BYTES_POR_MIB
+    )
+}
+
 pub fn fallo(motivo: &crate::error::Error) -> String {
     format!("No se pudo preparar la propuesta: {motivo}.")
 }
@@ -88,6 +112,12 @@ pub fn informe(informe: &Informe) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     });
+    if informe.previas_saltadas {
+        partes.push(previas_saltadas(&informe.ruta));
+    }
+    if let Some(detalle) = &informe.sin_grupo_de_control {
+        partes.push(sin_grupo_de_control(detalle));
+    }
     partes.push(texto_de_las_diferencias(informe));
     if !informe.intentos_de_red.is_empty() {
         partes.push(format!(
@@ -106,12 +136,41 @@ pub fn informe(informe: &Informe) -> String {
 
 /// Por qué no se lanzó ninguna orden: el envoltorio no aísla en este equipo.
 fn sin_aislamiento(sin: &SinAislamiento) -> String {
+    crate::aislamiento::mensajes::con_la_exigencia(
+        &format!(
+            "No se ha lanzado ninguna orden: no se pudieron aislar con «{}» ({}). Algunas \
+             distribuciones, como Ubuntu 24.04 y posteriores, no dejan crear espacios de nombres a \
+             los usuarios normales. Se puede permitir en el sistema o usar otro envoltorio que \
+             funcione aquí, como bwrap, que sí funciona en ellas. Programator ya prueba el de bwrap \
+             de envoltorio_de_respaldo, con la marca {}, que tapa las carpetas de los sockets del \
+             equipo, cuando el de [preparacion] no funciona: si llegas aquí, instala bwrap o revisa \
+             esa clave.",
+            sin.envoltorio,
+            sin.detalle,
+            crate::aislamiento_linux::tapas::MARCADOR_TAPAS_DE_BWRAP
+        ),
+        sin.exigencia,
+    )
+}
+
+/// No se lanzaron las previas: leerían la propuesta sin aislar.
+fn previas_saltadas(ruta: &str) -> String {
     format!(
-        "No se ha lanzado ninguna orden: no se pudieron aislar con «{}» ({}). Algunas \
-         distribuciones, como Ubuntu 24.04 y posteriores, no dejan crear espacios de nombres a los \
-         usuarios normales. Se puede permitir en el sistema o poner en [preparacion] envoltorio otro \
-         que funcione aquí; las órdenes de preparar nunca se lanzan sin aislar.",
-        sin.envoltorio, sin.detalle
+        "No se han lanzado las órdenes previas: «{ruta}» es un fichero que sus herramientas leen \
+         por su cuenta, y como van sin aislar ejecutarían lo que escribió el modelo, como los \
+         guiones de un package.json con npm install. Las demás órdenes han ido con lo que ya \
+         había en el equipo. Si tus previas solo descargan, como cargo fetch, pon \
+         previas_sin_ejecutar_codigo = true en las órdenes de esa extensión."
+    )
+}
+
+/// Las órdenes aisladas fueron sin topes para todos sus procesos juntos.
+fn sin_grupo_de_control(detalle: &str) -> String {
+    format!(
+        "Las órdenes aisladas fueron sin topes para todos sus procesos juntos: el grupo de control \
+         de grupo_de_control no funciona en este equipo ({detalle}). La memoria tuvo tope solo \
+         para cada proceso, y el de tareas, el mismo que tendría el grupo, se lo puso cada orden al \
+         arrancar."
     )
 }
 
@@ -137,7 +196,24 @@ fn linea_de_la_orden(resultado: &ResultadoDeOrden) -> String {
             linea.push_str(renglon);
         }
     }
+    if !resultado.paso() {
+        for saltada in &resultado.vigilancia.rutas_saltadas {
+            linea.push_str("\n    ");
+            linea.push_str(&ruta_saltada_de_la_orden(saltada));
+        }
+    }
     linea
+}
+
+/// Una ruta que no se le pudo dar a una orden que falló: puede ser la causa, y en el canal se ve
+/// con la orden, no solo en la terminal.
+fn ruta_saltada_de_la_orden(saltada: &crate::aislamiento::RutaSaltada) -> String {
+    format!(
+        "(Programator no pudo darle a esta orden «{}»: {}. Si la necesitaba, falla por eso; \
+         DEFECTOS-CONOCIDOS.md cuenta cómo dársela.)",
+        saltada.ruta(),
+        saltada.causa()
+    )
 }
 
 /// Si la propuesta de la copia pasó por una orden de formatear que terminó bien. Sin ella, la
@@ -167,6 +243,7 @@ fn texto_de_las_diferencias(informe: &Informe) -> String {
         (Diferencias::Iguales, _) => {
             format!("La propuesta queda igual que lo que hay en «{ruta}».")
         }
+        (Diferencias::SinLeer(motivo), _) => motivo.clone(),
         (Diferencias::DemasiadoGrandes, _) => {
             let propuesta = if formateada {
                 "la propuesta formateada"
@@ -214,6 +291,35 @@ mod pruebas {
         }
     }
 
+    /// Si una orden falla y se le saltó una ruta, la respuesta la nombra con la orden; si pasó, no.
+    #[test]
+    fn la_ruta_saltada_de_una_orden_que_falla_va_en_la_respuesta() {
+        let saltada = crate::aislamiento::RutaSaltada::nueva(
+            std::path::Path::new(r"C:\ProgramData\Microsoft\VisualStudio"),
+            "Acceso denegado.",
+        );
+        let con_la_ruta = |desenlace| ResultadoDeOrden {
+            vigilancia: Vigilancia {
+                rutas_saltadas: vec![saltada.clone()],
+                ..Vigilancia::default()
+            },
+            ..orden(Clase::Aislada, "cargo test", desenlace, "error: link.exe")
+        };
+
+        let fallida = linea_de_la_orden(&con_la_ruta(Desenlace::Fallo(Some(101))));
+        let pasada = linea_de_la_orden(&con_la_ruta(Desenlace::Paso));
+
+        assert!(
+            fallida.contains(&ruta_saltada_de_la_orden(&saltada)),
+            "{fallida}"
+        );
+        assert!(
+            fallida.contains(r"C:\ProgramData\Microsoft\VisualStudio"),
+            "{fallida}"
+        );
+        assert!(!pasada.contains("VisualStudio"), "{pasada}");
+    }
+
     fn base() -> Informe {
         Informe {
             propuesta: "lib-002.rs".into(),
@@ -235,7 +341,44 @@ mod pruebas {
             intentos_de_red: Vec::new(),
             dias_de_vida: 2,
             sin_aislamiento: None,
+            sin_grupo_de_control: None,
+            previas_saltadas: false,
         }
+    }
+
+    /// Sin las previas, se dice por qué y cómo lanzarlas si solo descargan.
+    #[test]
+    fn sin_las_previas_se_dice_por_que() {
+        let texto = informe(&Informe {
+            previas_saltadas: true,
+            ..base()
+        });
+        assert!(
+            texto.contains("No se han lanzado las órdenes previas"),
+            "{texto}"
+        );
+        assert!(
+            texto.contains("previas_sin_ejecutar_codigo = true"),
+            "{texto}"
+        );
+        assert!(!informe(&base()).contains("órdenes previas"));
+    }
+
+    /// Sin el grupo de control, se dice que no hubo topes del conjunto y por qué; con él, nada.
+    #[test]
+    fn sin_grupo_de_control_se_dice_que_no_hubo_topes_del_conjunto() {
+        let texto = informe(&Informe {
+            sin_grupo_de_control: Some("Failed to connect to bus".into()),
+            ..base()
+        });
+        assert!(
+            texto.contains("sin topes para todos sus procesos juntos"),
+            "{texto}"
+        );
+        assert!(texto.contains("(Failed to connect to bus)"), "{texto}");
+        assert!(texto.contains("se lo puso cada orden al"), "{texto}");
+        assert!(texto.contains("Órdenes:"), "{texto}");
+        assert!(!informe(&base()).contains("grupo de control"));
     }
 
     /// Sin aislamiento no hay lista de órdenes: se dice por qué y cómo arreglarlo.
@@ -246,6 +389,7 @@ mod pruebas {
             sin_aislamiento: Some(SinAislamiento {
                 envoltorio: "unshare --net".into(),
                 detalle: "Operation not permitted".into(),
+                exigencia: crate::aislamiento::Exigencia::Completa,
             }),
             ..base()
         });
@@ -256,9 +400,19 @@ mod pruebas {
             ),
             "{texto}"
         );
-        assert!(texto.contains("[preparacion] envoltorio"), "{texto}");
+        assert!(texto.contains("[preparacion]"), "{texto}");
+        assert!(texto.contains("envoltorio_de_respaldo"), "{texto}");
+        assert!(texto.contains("como bwrap"), "{texto}");
+        assert!(
+            texto.contains(crate::aislamiento_linux::tapas::MARCADOR_TAPAS_DE_BWRAP),
+            "{texto}"
+        );
         assert!(!texto.contains("Órdenes:"), "{texto}");
         assert!(texto.contains("    - a\n    + b"), "{texto}");
+        assert!(
+            texto.contains("Lo pide exigir_aislamiento_completo = true"),
+            "{texto}"
+        );
     }
 
     /// La respuesta: cada orden con su desenlace, y la salida solo de las que fallan.

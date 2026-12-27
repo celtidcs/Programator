@@ -73,6 +73,31 @@ pub(super) fn lista_demasiado_larga(longitud: u64, limite: u64) -> String {
     format!("un array de la cabecera dice tener {longitud} elementos, más del límite de {limite}")
 }
 
+/// Un tensor con más dimensiones que el límite.
+pub(super) fn demasiadas_dimensiones(nombre: &str, dimensiones: u32, limite: u32) -> String {
+    format!("el tensor «{nombre}» dice tener {dimensiones} dimensiones, más del límite de {limite}")
+}
+
+/// Un tensor de una capa que no cabe: más de las que declara la cabecera (`declaradas`) o, si no
+/// las declara, más del límite que se usa entonces.
+pub(super) fn capa_de_mas(
+    nombre: &str,
+    capa: usize,
+    declaradas: Option<u64>,
+    limite: u64,
+) -> String {
+    match declaradas {
+        Some(declaradas) => format!(
+            "el tensor «{nombre}» declara la capa {capa}, pero la cabecera solo declara \
+             {declaradas} capas (`block_count`)"
+        ),
+        None => format!(
+            "el tensor «{nombre}» declara la capa {capa}, más del límite de {limite} capas que se \
+             usa cuando la cabecera no trae `block_count`"
+        ),
+    }
+}
+
 /// Un tensor con un tipo que no está en la tabla de ggml.
 pub(super) fn tipo_de_tensor_desconocido(nombre: &str, codigo: u32) -> String {
     format!("tipo de tensor desconocido en «{nombre}»: código {codigo}")

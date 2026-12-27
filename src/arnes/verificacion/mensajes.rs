@@ -14,6 +14,28 @@ pub(super) fn no_se_lanzo(programa: &str, causa: &dyn Display) -> String {
     format!("no se pudo lanzar «{programa}»: {causa}")
 }
 
+/// Por qué no se muestra la salida de un rechazo: podría traer un fichero de fuera del proyecto o
+/// el valor de una variable de entorno.
+pub(super) fn salida_retenida(motivo: super::fugas::Retencion) -> String {
+    let porque = match motivo {
+        super::fugas::Retencion::IncluyeFicheros => {
+            "la propuesta usa include!, include_str! o include_bytes!, que meten otro fichero en \
+             la compilación"
+        }
+        super::fugas::Retencion::LeeVariablesDeEntorno => {
+            "la propuesta usa env! u option_env!, que meten una variable de entorno en la \
+             compilación"
+        }
+        super::fugas::Retencion::CitaFicherosDeFuera => {
+            "cita un fichero de fuera de la carpeta de trabajo, o una ruta de red o de dispositivo"
+        }
+    };
+    format!(
+        "no se muestra lo que dijo el comprobador: {porque}, y su salida podría traer su \
+         contenido. Corrige la propuesta sin leer ficheros ni variables de fuera"
+    )
+}
+
 /// El comprobador pasó del tiempo máximo y se cortó.
 pub(super) fn cortado(programa: &str, tope: Duration) -> String {
     format!(

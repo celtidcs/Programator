@@ -20,9 +20,11 @@ use super::ficha::Herramienta;
 use super::mensajes;
 use crate::config::{CapasGpu, Config};
 use crate::error::{Error, Resultado};
+pub use local::permitir_sockets_unix_con_tapas_por_defecto;
 pub use local::{
-    Aislamiento, ComprobacionLocal, CLAVE_ACTIVA, MAQUINA_LOCAL, MARCADOR_CACHE, MARCADOR_PROXY,
-    MARCADOR_VACIO,
+    Aislamiento, ComprobacionLocal, CLAVE_ACTIVA, MAQUINA_LOCAL, MARCADOR_CACHE,
+    MARCADOR_CACHE_DE_PREPARAR, MARCADOR_MEMORIA_DEL_GRUPO, MARCADOR_PROXY,
+    MARCADOR_TAREAS_DEL_GRUPO, MARCADOR_VACIO, PERMITIR_SOCKETS_UNIX_CON_TAPAS_POR_DEFECTO,
 };
 
 mod local;
@@ -80,7 +82,9 @@ pub const HERRAMIENTAS_POR_DEFECTO: [(&str, &str); 6] = [
     ("node", "node --version && npm --version"),
     ("dotnet", "dotnet --list-sdks"),
     ("lua", "lua5.4 -v"),
-    ("sqlite", "sqlite3 -version"),
+    // Con -safe, que las pruebas de E08 necesitan para que la entrega no lance programas: un
+    // sqlite3 anterior a la 3.37.0, que no lo conoce, sale con error y cuenta como ausente.
+    ("sqlite", "sqlite3 -safe -version"),
 ];
 
 /// La orden de serie que comprueba `herramienta`, si el banco la trae de serie.
@@ -239,6 +243,34 @@ mod pruebas {
             Some("cargo --version")
         );
         assert_eq!(orden_de_herramienta_por_defecto(&php), None);
+    }
+
+    /// La orden de serie de sqlite pide `-safe`, igual que cada `sqlite3` de las pruebas de E08:
+    /// un sqlite3 que no lo conoce (anterior a la 3.37.0) sale con error en las dos, así que
+    /// cuenta como ausente y E08 queda «no evaluado», en vez de sacar 0 porque sus pruebas no
+    /// arrancan.
+    #[test]
+    fn la_orden_de_serie_de_sqlite_pide_lo_mismo_que_las_pruebas_de_e08() {
+        let sqlite = Herramienta::nueva("sqlite").unwrap();
+        assert_eq!(
+            orden_de_herramienta_por_defecto(&sqlite),
+            Some("sqlite3 -safe -version")
+        );
+
+        let probar = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("evaluacion/banco/encargos/E08/pruebas/probar.sh"),
+        )
+        .unwrap();
+        let llamadas: Vec<&str> = probar
+            .lines()
+            .filter(|linea| !linea.trim_start().starts_with('#'))
+            .flat_map(|linea| linea.match_indices("sqlite3").map(|(i, _)| &linea[i..]))
+            .collect();
+        assert!(!llamadas.is_empty());
+        for llamada in llamadas {
+            assert!(llamada.starts_with("sqlite3 -safe "), "{llamada}");
+        }
     }
 
     #[test]
@@ -454,6 +486,13 @@ mod pruebas {
             local.envoltorio,
             super::ComprobacionLocal::default().envoltorio
         );
+        // Y el grupo de control de por defecto, que solo existe en Linux.
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                local.grupo_de_control,
+                super::ComprobacionLocal::default().grupo_de_control
+            );
+        }
     }
 
     /// Las líneas comentadas desde `inicio` hasta la raya que separa las secciones, sin el «# ».

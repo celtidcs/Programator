@@ -37,15 +37,32 @@ pub(super) fn proponer_la_poda(
     }
     let carpeta = pasada.carpeta;
     let agente_origen = nombre_del_buzon(&encargo.de);
-    let contenido_origen = contenidos_buzones
-        .get(&encargo.de)
-        .cloned()
-        .or_else(|| std::fs::read_to_string(pasada.canal.ruta_del_fichero(&encargo.de)).ok());
-
-    let texto_origen = contenido_origen?;
+    let terminal = pasada.ajustes.terminal;
+    let texto_origen = match contenidos_buzones.get(&encargo.de) {
+        Some(ya_podado) => ya_podado.clone(),
+        // Un buzón que ya no está no tiene nada que podar; uno que no se deja leer, se dice.
+        None => match crate::ficheros::leer(&pasada.canal.ruta_del_fichero(&encargo.de)) {
+            Ok(texto) => texto,
+            Err(crate::error::Error::Lectura { causa, .. })
+                if causa.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return None
+            }
+            Err(fallo) => {
+                terminal.avisar(&publicacion::mensaje_poda_sin_guardar(&encargo.de, &fallo));
+                return None;
+            }
+        },
+    };
     let propuesta = proponer_poda_por_cierre(&texto_origen, &encargo.texto)?;
-    let (ruta_podado, ruta_archivo) =
-        guardar_propuesta_poda(carpeta, &encargo.de, &propuesta).ok()?;
+    let (ruta_podado, ruta_archivo) = match guardar_propuesta_poda(carpeta, &encargo.de, &propuesta)
+    {
+        Ok(rutas) => rutas,
+        Err(fallo) => {
+            terminal.avisar(&publicacion::mensaje_poda_sin_guardar(&encargo.de, &fallo));
+            return None;
+        }
+    };
     // Sin reserva: se anotaría y se quitaría en este mismo cierre, porque las
     // reservas de un encargo se borran al terminarlo.
     contenidos_buzones.insert(encargo.de.clone(), propuesta.podado);

@@ -9,7 +9,7 @@
 
 use super::saneado::{neutralizar_marcas, sanear_saltos};
 use crate::error::Resultado;
-use crate::ficheros::{escribir, leer};
+use crate::ficheros::actualizar_de_una_vez;
 use std::path::Path;
 
 /// El encabezado con que se crea la sección si `estado.md` no la tiene.
@@ -63,30 +63,28 @@ pub fn linea_de_reserva(reserva: &Reserva) -> String {
 /// devuelve la línea escrita, que es lo que hay que pasar a [`retirar_reserva`] al terminar.
 ///
 /// Una línea idéntica ya anotada no se repite.
+///
+/// Se escribe de una vez ([`actualizar_de_una_vez`]): `estado.md` lo escriben también los demás
+/// agentes, y lo que anote otro mientras tanto no se pierde ni nadie lo ve a medias.
 pub fn anotar_reserva(ruta_estado: &Path, reserva: &Reserva) -> Resultado<String> {
-    let texto = if ruta_estado.exists() {
-        leer(ruta_estado)?
-    } else {
-        ESTADO_NUEVO.to_string()
-    };
     let linea = linea_de_reserva(reserva);
-    if !texto.lines().any(|l| l.trim() == linea) {
-        escribir(ruta_estado, &con_la_linea(&texto, &linea))?;
-    }
+    actualizar_de_una_vez(ruta_estado, |actual| {
+        let texto = actual.unwrap_or(ESTADO_NUEVO);
+        Ok((!texto.lines().any(|l| l.trim() == linea)).then(|| con_la_linea(texto, &linea)))
+    })?;
     Ok(linea)
 }
 
 /// Quita de `estado.md` exactamente esa línea de reserva. Si ya no está, o no hay `estado.md`, no
 /// hace nada.
+/// Se escribe de una vez, como [`anotar_reserva`].
 pub fn retirar_reserva(ruta_estado: &Path, linea: &str) -> Resultado<()> {
-    if !ruta_estado.exists() {
-        return Ok(());
-    }
-    let texto = leer(ruta_estado)?;
-    if !texto.lines().any(|l| l.trim() == linea.trim()) {
-        return Ok(());
-    }
-    escribir(ruta_estado, &sin_la_linea(&texto, linea))
+    actualizar_de_una_vez(ruta_estado, |actual| {
+        Ok(actual
+            .filter(|texto| texto.lines().any(|l| l.trim() == linea.trim()))
+            .map(|texto| sin_la_linea(texto, linea)))
+    })?;
+    Ok(())
 }
 
 /// Si `linea` es el título de la sección «Reservas activas».
@@ -583,5 +581,29 @@ mod pruebas {
     fn el_ninguna_no_es_una_reserva() {
         assert!(lineas_de_la_seccion(PLANTILLA_DE_GESTOR).is_empty());
         assert!(lineas_de_la_seccion("## Reservas activas\n\n- *(ninguna)*\n").is_empty());
+    }
+
+    /// `estado.md` se escribe de una vez, con temporal y cambio de nombre: si es un enlace, se
+    /// sustituye sin truncar ni reescribir lo de fuera (antes se escribía a través de él).
+    #[cfg(unix)]
+    #[test]
+    fn anotar_y_retirar_escriben_de_una_vez_sin_seguir_un_enlace() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let fuera = tempfile::tempdir().unwrap();
+        let ajeno = fuera.path().join("ajeno.md");
+        std::fs::write(&ajeno, "## Reservas activas\n\nNinguna.\n").unwrap();
+        let ruta = carpeta.path().join("estado.md");
+        std::os::unix::fs::symlink(&ajeno, &ruta).unwrap();
+
+        let linea = anotar_reserva(&ruta, &reserva("src/a.rs", "m")).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&ajeno).unwrap(),
+            "## Reservas activas\n\nNinguna.\n"
+        );
+        assert!(std::fs::read_to_string(&ruta).unwrap().contains(&linea));
+        retirar_reserva(&ruta, &linea).unwrap();
+        assert!(!std::fs::read_to_string(&ruta).unwrap().contains(&linea));
+        assert!(!crate::ficheros::ruta_del_temporal(&ruta).exists());
     }
 }

@@ -48,6 +48,7 @@ impl CategoriaDeLaDenegacion {
     pub fn del_error(fallo: &Error) -> Self {
         match fallo {
             Error::FueraDeAmbito(_) => Self::FueraDeLaCarpeta,
+            Error::NombreNoValido { .. } => Self::ArgumentoNoValido,
             Error::Lectura { causa, .. } | Error::Escritura { causa, .. } => {
                 Self::de_la_entrada_salida(causa)
             }

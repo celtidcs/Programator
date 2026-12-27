@@ -84,7 +84,8 @@ pub(super) const LICENCIAS_LIBRES: [&str; 37] = [
 ];
 
 /// Las que ponen condiciones de uso: las comunitarias de Meta; Gemma, cuyos términos remiten a una
-/// política de usos prohibidos (sección 3.2 de https://gemma.ai/resources/terms/); la familia
+/// política de usos prohibidos (sección 3.2 de https://ai.google.dev/gemma/terms, la página de
+/// Google, que el 19/12/2026 redirigía con un 301 a https://gemma.ai/resources/terms/); la familia
 /// RAIL; la que no deja publicar derivados, y la de NVIDIA, comercial con condiciones
 /// (https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/).
 pub(super) const LICENCIAS_CON_CONDICIONES: [&str; 16] = [

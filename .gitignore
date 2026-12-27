@@ -30,6 +30,8 @@
 /evaluacion/banco/resultados/*/trabajo/
 # La copia de Git con que se comprueba aislado en Windows.
 /evaluacion/banco/interprete-aislado/
+# El fichero sobre el que cada tanda toma el cerrojo del banco.
+/evaluacion/banco/.cerrojo-de-tanda
 
 # Carpeta portable de distribución: se monta desde target/release y no se versiona.
 portable/

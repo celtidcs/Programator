@@ -109,18 +109,15 @@ struct Escritura {
 }
 
 impl RegistroEnFichero {
-    /// Abre `ruta` vacía, creando su carpeta si falta.
-    pub fn abrir(ruta: &Path) -> Resultado<Self> {
-        if let Some(carpeta) = ruta.parent() {
-            std::fs::create_dir_all(carpeta).map_err(|causa| Error::Escritura {
-                ruta: carpeta.to_path_buf(),
+    /// Abre `ruta`, dentro de la carpeta de trabajo `raiz`, vacía, creando su carpeta si falta y
+    /// sin seguir enlaces en ningún tramo ([`crate::ficheros::abrir_registro`]).
+    pub fn abrir(raiz: &Path, ruta: &Path) -> Resultado<Self> {
+        let fichero =
+            crate::ficheros::abrir_registro(raiz, ruta, crate::ficheros::ModoDelRegistro::Vaciar)
+                .map_err(|causa| Error::Escritura {
+                ruta: ruta.to_path_buf(),
                 causa,
             })?;
-        }
-        let fichero = std::fs::File::create(ruta).map_err(|causa| Error::Escritura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })?;
         Ok(Self {
             escritura: Mutex::new(Escritura {
                 fichero,
@@ -158,10 +155,11 @@ impl RegistroTecnico for RegistroEnFichero {
 /// El registro de la sesión: el fichero si se puede abrir y, si no, uno nulo y un aviso en la
 /// terminal.
 pub fn abrir_o_nulo(
+    raiz: &Path,
     ruta: &Path,
     terminal: &dyn crate::terminal::Terminal,
 ) -> Box<dyn RegistroTecnico> {
-    match RegistroEnFichero::abrir(ruta) {
+    match RegistroEnFichero::abrir(raiz, ruta) {
         Ok(registro) => Box::new(registro),
         Err(fallo) => {
             terminal.avisar(&mensajes::aviso_sin_registro(&fallo));
@@ -197,17 +195,33 @@ impl RegistroTecnico for RegistroDeMentira {
 mod pruebas {
     use super::*;
 
+    /// Un enlace en la ruta del registro, como el que puede traer un repositorio clonado, no se
+    /// sigue: el fichero del otro lado no se vacía.
+    #[test]
+    fn el_registro_no_vacia_el_fichero_al_que_apunta_un_enlace() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let victima = carpeta.path().join("victima.txt");
+        std::fs::write(&victima, "DEL USUARIO").unwrap();
+        let ruta = carpeta.path().join("sesion.log");
+        crate::ficheros::para_pruebas::enlazar_fichero(&victima, &ruta);
+
+        drop(RegistroEnFichero::abrir(carpeta.path(), &ruta).unwrap());
+
+        assert_eq!(std::fs::read_to_string(&victima).unwrap(), "DEL USUARIO");
+        assert!(std::fs::symlink_metadata(&ruta).unwrap().is_file());
+    }
+
     /// Dos sesiones seguidas dejan solo las líneas de la segunda, cada una con su hora.
     #[test]
     fn la_segunda_sesion_vacia_el_registro_de_la_primera() {
         let carpeta = tempfile::tempdir().unwrap();
         let ruta = ruta_del_registro(carpeta.path(), "Programator");
         {
-            let primera = RegistroEnFichero::abrir(&ruta).unwrap();
+            let primera = RegistroEnFichero::abrir(carpeta.path(), &ruta).unwrap();
             primera.anotar(EventoTecnico::Reintento { intento: 1, de: 9 });
         }
         {
-            let segunda = RegistroEnFichero::abrir(&ruta).unwrap();
+            let segunda = RegistroEnFichero::abrir(carpeta.path(), &ruta).unwrap();
             segunda.anotar(EventoTecnico::CuentaNoDisponible);
         }
         let texto = std::fs::read_to_string(&ruta).unwrap();
@@ -235,7 +249,7 @@ mod pruebas {
     fn el_bloque_de_fallo_dice_como_se_llego() {
         let carpeta = tempfile::tempdir().unwrap();
         let ruta = ruta_del_registro(carpeta.path(), "Programator");
-        let registro = RegistroEnFichero::abrir(&ruta).unwrap();
+        let registro = RegistroEnFichero::abrir(carpeta.path(), &ruta).unwrap();
         registro.anotar(EventoTecnico::CuentaNoDisponible);
         registro.anotar(EventoTecnico::Reintento { intento: 1, de: 2 });
         registro.anotar(un_fallo());
@@ -252,7 +266,7 @@ mod pruebas {
     fn un_fallo_anterior_cuenta_como_un_suceso_aunque_ocupe_varias_lineas() {
         let carpeta = tempfile::tempdir().unwrap();
         let ruta = ruta_del_registro(carpeta.path(), "Programator");
-        let registro = RegistroEnFichero::abrir(&ruta).unwrap();
+        let registro = RegistroEnFichero::abrir(carpeta.path(), &ruta).unwrap();
         registro.anotar(un_fallo());
         let lineas_del_primero = std::fs::read_to_string(&ruta).unwrap().lines().count();
         registro.anotar(un_fallo());
@@ -300,7 +314,7 @@ mod pruebas {
         std::fs::create_dir_all(&ruta).unwrap();
         let terminal = crate::terminal::TerminalDeMentira::default();
 
-        let registro = abrir_o_nulo(&ruta, &terminal);
+        let registro = abrir_o_nulo(carpeta.path(), &ruta, &terminal);
         registro.anotar(EventoTecnico::CuentaNoDisponible);
 
         let avisos = terminal.avisos();

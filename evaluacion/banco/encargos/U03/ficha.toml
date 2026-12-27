@@ -6,43 +6,56 @@ entrega = "cuota.py"
 colocar_en = "cuota.py"
 herramientas = ["python"]
 
-# Los valores esperados se calcularon aparte el 10/11/2026 con la fórmula del enunciado. Uno de
-# ellos, el de 10000 al 5 % en 12 meses, va en el propio enunciado como referencia.
+# El de 10000 al 5 % en 12 meses va en el propio enunciado como referencia; las demás cuotas salen
+# de la entrega de referencia, calculadas con la fórmula del enunciado.
 
 [compilar]
 orden = "python3 -m py_compile cuota.py"
 
+# Todas comparan con lo que observan las mismas pruebas sobre la entrega de referencia, con
+# préstamos que salen de una semilla nueva en cada pasada: lo observado no se puede adivinar. Cada
+# rechazo va detrás de una cuota que sí se calcula, así que ninguna la pasa una entrega que no
+# resuelve nada.
+
 [[comprobaciones]]
 nombre = "el_valor_del_enunciado"
-orden = "python3 comprobar.py el_valor_del_enunciado"
+orden = "python3 comprobar.py el_valor_del_enunciado {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "una_hipoteca_a_treinta_anos"
-orden = "python3 comprobar.py una_hipoteca_a_treinta_anos"
+orden = "python3 comprobar.py una_hipoteca_a_treinta_anos {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "sin_intereses"
-orden = "python3 comprobar.py sin_intereses"
+orden = "python3 comprobar.py sin_intereses {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "interes_con_decimales"
-orden = "python3 comprobar.py interes_con_decimales"
+orden = "python3 comprobar.py interes_con_decimales {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "un_solo_mes"
-orden = "python3 comprobar.py un_solo_mes"
+orden = "python3 comprobar.py un_solo_mes {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_capital_no_positivo"
-orden = "python3 comprobar.py rechaza_capital_no_positivo"
+orden = "python3 comprobar.py rechaza_capital_no_positivo {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_meses_no_positivos"
-orden = "python3 comprobar.py rechaza_meses_no_positivos"
+orden = "python3 comprobar.py rechaza_meses_no_positivos {semilla}"
+con_la_referencia = true
 
 [[comprobaciones]]
 nombre = "rechaza_interes_negativo"
-orden = "python3 comprobar.py rechaza_interes_negativo"
+orden = "python3 comprobar.py rechaza_interes_negativo {semilla}"
+con_la_referencia = true
 
 [[texto]]
 nombre = "solo biblioteca estándar: sin numpy"

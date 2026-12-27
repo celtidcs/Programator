@@ -8,6 +8,7 @@
 //! instalado en el disco (`instalacion`) y el cierre ante Ctrl+C (`cierre`).
 
 mod cierre;
+pub mod dueno_del_puerto;
 mod instalacion;
 mod linea_de_arranque;
 mod salida;
@@ -17,9 +18,11 @@ pub use cierre::{anotar_el_cierre_en, registrar_cierre_ordenado};
 pub use instalacion::{revisar_motor, MotorInstalado};
 pub use salud::{hay_servidor, hay_servidor_url, EstadoServidor, CABECERA_DE_LA_CLAVE};
 
+use crate::arbol_de_procesos::{self, AlSoltar};
 use crate::config::MotorConfig;
 use crate::error::{Error, Resultado};
 use crate::motor::clave::{ClaveDelMotor, VARIABLE_DE_LA_CLAVE};
+use crate::motor::encaje::CapasPedidas;
 use crate::motor::mensajes;
 use crate::registro_tecnico::{EventoTecnico, RegistroIntercambiable, RegistroTecnico};
 use cierre::{matar_y_esperar, registrar_para_cierre_ordenado, tomar_hijo, Compartido};
@@ -76,7 +79,7 @@ impl Terminacion {
 /// modelo, si se pudieron leer de su cabecera (solo para el registro técnico).
 #[derive(Debug, Clone, Copy)]
 pub struct Reparto {
-    pub capas_gpu: u32,
+    pub capas_gpu: CapasPedidas,
     pub en_cpu: crate::motor::encaje::EnCpu,
     pub vram_libre_antes: Option<u64>,
     pub capas_del_modelo: Option<u32>,
@@ -87,7 +90,7 @@ pub struct Reparto {
 fn evento_del_arranque(modelo: &Path, reparto: &Reparto) -> EventoTecnico {
     EventoTecnico::MotorArrancado {
         modelo: crate::registro_tecnico::eventos::Identificador::de(&modelo.to_string_lossy()),
-        capas_en_tarjeta: Some(reparto.capas_gpu),
+        capas_en_tarjeta: reparto.capas_gpu.numero(),
         capas_del_modelo: reparto.capas_del_modelo,
     }
 }
@@ -132,7 +135,7 @@ impl Eco {
 pub struct ServidorLocal {
     hijo: Compartido,
     modelo: PathBuf,
-    capas_gpu: u32,
+    capas_gpu: CapasPedidas,
     /// Lo que se pidió dejar en la CPU al lanzarlo.
     en_cpu: crate::motor::encaje::EnCpu,
     vram_libre_antes: Option<u64>,
@@ -145,6 +148,11 @@ pub struct ServidorLocal {
     /// Lo que el motor dijo no reconocer del modelo al cargarlo y la causa de la lista que dijo;
     /// lo escriben los hilos que leen su salida.
     mas_nuevo: salida::LoQueDijoCompartido,
+    /// El árbol del motor que lanzó Programator, para que al soltarlo no quede vivo nada de lo que
+    /// el motor lanzara. En Linux lo mata `matar_y_esperar`; en Windows muere al soltar este campo,
+    /// después de `drop`, y también si Programator termina de golpe. `None` en un proceso que se
+    /// envolvió ya lanzado.
+    _arbol: Option<crate::arbol_de_procesos::Arbol>,
 }
 
 impl ServidorLocal {
@@ -221,16 +229,26 @@ impl ServidorLocal {
         // Antes se partía la lista y su rama vacía, que no puede darse, repetía el texto de «no se
         // encontró el binario».
         let argumentos = linea_de_arranque(config, binario, modelo, capas_gpu, en_cpu);
-        let hijo = orden_del_motor(binario, &argumentos, clave)
+        let mut orden = orden_del_motor(binario, &argumentos, clave);
+        arbol_de_procesos::preparar(&mut orden);
+        let hijo = orden
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Error::ConfiguracionDelMotor(mensajes::no_se_lanzo(binario, &e)))?;
+        let arbol = match arbol_de_procesos::tras_lanzar(&hijo, AlSoltar::Matarlo) {
+            Ok(arbol) => arbol,
+            Err(e) => {
+                matar_y_esperar(hijo);
+                return Err(e);
+            }
+        };
 
         registro.anotar(evento_del_arranque(modelo, &reparto));
         let mut servidor =
             Self::envolver_escuchando(hijo, modelo, capas_gpu, vram_libre_antes, registro, eco);
         servidor.en_cpu = en_cpu;
+        servidor._arbol = Some(arbol);
         registrar_para_cierre_ordenado(&servidor.hijo);
         Ok(servidor)
     }
@@ -240,7 +258,7 @@ impl ServidorLocal {
     fn envolver_escuchando(
         mut hijo: Child,
         modelo: &Path,
-        capas_gpu: u32,
+        capas_gpu: CapasPedidas,
         vram_libre_antes: Option<u64>,
         registro: Arc<dyn RegistroTecnico>,
         eco: Eco,
@@ -285,7 +303,7 @@ impl ServidorLocal {
     /// escuchar su salida ni registrarlo para el cierre ordenado.
     #[cfg(test)]
     pub(crate) fn de_prueba(hijo: Child, modelo: &Path) -> Self {
-        Self::desde_hijo(hijo, modelo, 0, None)
+        Self::desde_hijo(hijo, modelo, CapasPedidas::Fijas(0), None)
     }
 
     /// Desde ahora, lo que se anote de este motor, también lo de los hilos que leen su salida, va
@@ -300,7 +318,7 @@ impl ServidorLocal {
     fn desde_hijo(
         hijo: Child,
         modelo: &Path,
-        capas_gpu: u32,
+        capas_gpu: CapasPedidas,
         vram_libre_antes: Option<u64>,
     ) -> Self {
         Self {
@@ -315,6 +333,7 @@ impl ServidorLocal {
             ))),
             listo_anotado: false,
             mas_nuevo: Arc::default(),
+            _arbol: None,
         }
     }
 
@@ -373,14 +392,26 @@ impl ServidorLocal {
 
     /// Si el proceso sigue vivo. Un `llama-server` recién lanzado puede no escuchar aún en el
     /// puerto: esto distingue «todavía arrancando» de «se murió».
+    ///
+    /// Si lo ve terminado, mata lo que quedara de su árbol, lo recoge, anota cómo terminó y lo saca
+    /// del hueco: un proceso ya recogido no puede quedarse donde alguien pueda volver a mandarle
+    /// una señal, porque su pid puede ser ya de otro.
     pub fn sigue_vivo(&self) -> bool {
         let mut guardia = match self.hijo.lock() {
             Ok(guardia) => guardia,
             Err(envenenado) => envenenado.into_inner(),
         };
-        match guardia.as_mut() {
-            Some(hijo) => matches!(hijo.try_wait(), Ok(None)),
-            None => false,
+        let Some(hijo) = guardia.as_mut() else {
+            return false;
+        };
+        match arbol_de_procesos::recoger_si_termino(hijo) {
+            Ok(None) => true,
+            Ok(Some(estado)) => {
+                guardia.take();
+                self.terminacion.anotar(estado);
+                false
+            }
+            Err(_) => false,
         }
     }
 
@@ -390,7 +421,7 @@ impl ServidorLocal {
     }
 
     /// Las capas que se pidieron a la GPU al lanzarlo.
-    pub fn capas_gpu(&self) -> u32 {
+    pub fn capas_gpu(&self) -> CapasPedidas {
         self.capas_gpu
     }
 
@@ -421,17 +452,18 @@ impl Drop for ServidorLocal {
     /// a verlo.
     fn drop(&mut self) {
         if let Some(mut hijo) = tomar_hijo(&self.hijo) {
-            if let Ok(Some(estado)) = hijo.try_wait() {
-                self.terminacion.anotar(estado);
+            match arbol_de_procesos::recoger_si_termino(&mut hijo) {
+                Ok(Some(estado)) => self.terminacion.anotar(estado),
+                Ok(None) | Err(_) => matar_y_esperar(hijo),
             }
-            matar_y_esperar(hijo);
         }
     }
 }
 
 /// Cómo terminó un motor que terminó por su cuenta. `None` si ya no está en el hueco (lo soltó
 /// Programator, que lo anota él si había terminado solo) o si sigue vivo tras mirar
-/// [`VECES_QUE_SE_MIRA_SI_TERMINO`] veces.
+/// [`VECES_QUE_SE_MIRA_SI_TERMINO`] veces. Al verlo terminado mata lo que quedara de su árbol, lo
+/// recoge y lo saca del hueco, como [`ServidorLocal::sigue_vivo`].
 fn estado_si_termino(hijo: &Compartido) -> Option<ExitStatus> {
     for _ in 0..VECES_QUE_SE_MIRA_SI_TERMINO {
         {
@@ -439,9 +471,12 @@ fn estado_si_termino(hijo: &Compartido) -> Option<ExitStatus> {
                 Ok(guardia) => guardia,
                 Err(envenenado) => envenenado.into_inner(),
             };
-            match guardia.as_mut().map(Child::try_wait) {
+            match guardia.as_mut().map(arbol_de_procesos::recoger_si_termino) {
                 None | Some(Err(_)) => return None,
-                Some(Ok(Some(estado))) => return Some(estado),
+                Some(Ok(Some(estado))) => {
+                    guardia.take();
+                    return Some(estado);
+                }
                 Some(Ok(None)) => {}
             }
         }
@@ -456,8 +491,12 @@ fn estado_si_termino(hijo: &Compartido) -> Option<ExitStatus> {
 ///
 /// La clave va en el entorno del hijo y no en la línea: los argumentos de un proceso los puede ver
 /// cualquier usuario del equipo; su entorno, no.
+///
+/// En Linux el motor va ligado a Programator (`arbol_de_procesos::ligado`): si Programator muere
+/// sin poder cerrarlo, con `kill -9`, el núcleo lo mata, en vez de dejarlo con el modelo en la
+/// tarjeta. Sigue siendo el mismo `llama-server` con su línea, que es por lo que se reconoce.
 fn orden_del_motor(binario: &Path, linea: &[String], clave: &ClaveDelMotor) -> Command {
-    let mut orden = Command::new(binario);
+    let mut orden = arbol_de_procesos::orden_ligada(binario.as_os_str());
     orden
         .args(linea.iter().skip(1))
         .env(VARIABLE_DE_LA_CLAVE, clave.texto());
@@ -475,7 +514,7 @@ mod pruebas {
             &config_de_prueba(),
             binario,
             Path::new("m.gguf"),
-            99,
+            CapasPedidas::Fijas(99),
             crate::motor::encaje::EnCpu::default(),
         );
 
@@ -494,7 +533,7 @@ mod pruebas {
             &config_de_prueba(),
             binario,
             Path::new("m.gguf"),
-            99,
+            CapasPedidas::Fijas(99),
             crate::motor::encaje::EnCpu::default(),
         );
         let clave = ClaveDelMotor::de_texto("clave-de-prueba");
@@ -554,7 +593,7 @@ mod pruebas {
         let evento = evento_del_arranque(
             std::path::Path::new("CENTINELA-RUTA/modelos/devstral-Q4_K_M.gguf"),
             &Reparto {
-                capas_gpu: 31,
+                capas_gpu: CapasPedidas::Fijas(31),
                 en_cpu: crate::motor::encaje::EnCpu::default(),
                 vram_libre_antes: None,
                 capas_del_modelo: Some(40),
@@ -578,7 +617,7 @@ mod pruebas {
             &binario,
             &carpeta.path().join("m.gguf"),
             Reparto {
-                capas_gpu: 0,
+                capas_gpu: CapasPedidas::Fijas(0),
                 en_cpu: crate::motor::encaje::EnCpu::default(),
                 vram_libre_antes: None,
                 capas_del_modelo: None,
@@ -608,7 +647,7 @@ mod pruebas {
             std::path::Path::new("no/existe/llama-server.exe"),
             std::path::Path::new("x.gguf"),
             Reparto {
-                capas_gpu: 99,
+                capas_gpu: CapasPedidas::Fijas(99),
                 en_cpu: crate::motor::encaje::EnCpu::default(),
                 vram_libre_antes: None,
                 capas_del_modelo: None,
@@ -633,7 +672,8 @@ mod pruebas {
             .spawn()
             .unwrap();
         hijo.wait().unwrap();
-        let terminado = ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), 1, None);
+        let terminado =
+            ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), CapasPedidas::Fijas(1), None);
         assert!(!terminado.sigue_vivo());
 
         let lento = crate::plataforma::ordenes_de_prueba::tardar_mucho();
@@ -642,7 +682,8 @@ mod pruebas {
             .spawn()
             .unwrap();
         let _guardia = MataAlSoltar(hijo.id());
-        let vivo = ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), 1, None);
+        let vivo =
+            ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), CapasPedidas::Fijas(1), None);
         assert!(vivo.sigue_vivo());
         assert_eq!(vivo.modelo(), Path::new("m.gguf"));
     }
@@ -661,7 +702,7 @@ mod pruebas {
         let _servidor = ServidorLocal::envolver_escuchando(
             hijo,
             Path::new("m.gguf"),
-            1,
+            CapasPedidas::Fijas(1),
             None,
             Arc::clone(&registro) as Arc<dyn RegistroTecnico>,
             Eco::Terminal,
@@ -701,7 +742,7 @@ mod pruebas {
         let _servidor = ServidorLocal::envolver_escuchando(
             hijo,
             Path::new("m.gguf"),
-            1,
+            CapasPedidas::Fijas(1),
             None,
             Arc::clone(&registro) as Arc<dyn RegistroTecnico>,
             Eco::Copia(Arc::clone(&copia)),
@@ -749,7 +790,8 @@ mod pruebas {
         }
         let del_lanzamiento = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
         let de_la_sesion = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
-        let servidor = ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), 1, None);
+        let servidor =
+            ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), CapasPedidas::Fijas(1), None);
         servidor.fijar_registro(Arc::clone(&del_lanzamiento) as Arc<dyn RegistroTecnico>);
         servidor.fijar_registro(Arc::clone(&de_la_sesion) as Arc<dyn RegistroTecnico>);
 
@@ -774,12 +816,227 @@ mod pruebas {
             .unwrap();
         let _guardia = MataAlSoltar(hijo.id());
         let registro = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
-        let servidor = ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), 1, None);
+        let servidor =
+            ServidorLocal::desde_hijo(hijo, Path::new("m.gguf"), CapasPedidas::Fijas(1), None);
         servidor.fijar_registro(Arc::clone(&registro) as Arc<dyn RegistroTecnico>);
 
         drop(servidor);
 
         assert!(registro.lineas().is_empty(), "{:?}", registro.lineas());
+    }
+
+    /// Al soltar un motor propio, muere también lo que él lanzó: un `binario` que es un guion que
+    /// lanza `llama-server` no puede dejar el modelo cargado en la tarjeta y el puerto ocupado.
+    #[test]
+    fn al_soltar_el_motor_no_queda_vivo_lo_que_el_lanzo() {
+        use crate::plataforma::ordenes_de_prueba::{
+            esperar_a_que_muera, guion_que_lanza_un_nieto, matar_proceso, nieto_anotado,
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let fichero = carpeta.path().join("nieto.pid");
+        let binario = guion_que_lanza_un_nieto(carpeta.path(), &fichero);
+        let servidor = ServidorLocal::arrancar(
+            &config_de_prueba(),
+            &binario,
+            Path::new("m.gguf"),
+            Reparto {
+                capas_gpu: CapasPedidas::Fijas(0),
+                en_cpu: crate::motor::encaje::EnCpu::default(),
+                vram_libre_antes: None,
+                capas_del_modelo: None,
+            },
+            &ClaveDelMotor::de_texto("k"),
+            Arc::new(crate::registro_tecnico::RegistroNulo),
+        )
+        .unwrap();
+        let limite = Instant::now() + Duration::from_secs(30);
+        while !fichero.exists() && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let nieto = nieto_anotado(&fichero);
+
+        drop(servidor);
+
+        let murio = esperar_a_que_muera(nieto, Duration::from_secs(5));
+        if !murio {
+            matar_proceso(nieto);
+        }
+        assert!(murio, "el nieto {nieto} sigue vivo tras soltar el motor");
+    }
+
+    fn arrancar_de_prueba(binario: &Path) -> ServidorLocal {
+        ServidorLocal::arrancar(
+            &config_de_prueba(),
+            binario,
+            Path::new("m.gguf"),
+            Reparto {
+                capas_gpu: CapasPedidas::Fijas(0),
+                en_cpu: crate::motor::encaje::EnCpu::default(),
+                vram_libre_antes: None,
+                capas_del_modelo: None,
+            },
+            &ClaveDelMotor::de_texto("k"),
+            Arc::new(crate::registro_tecnico::RegistroNulo),
+        )
+        .unwrap()
+    }
+
+    /// Un guion que lanza la orden de n1 de [`arbol_con_un_huerfano`], para usarlo de binario.
+    fn guion_del_arbol(carpeta: &Path, orden: &[String]) -> std::path::PathBuf {
+        #[cfg(windows)]
+        let (ruta, guion) = (
+            carpeta.join("motor.cmd"),
+            format!(
+                "@{}\r\n",
+                orden
+                    .iter()
+                    .map(|a| format!("\"{a}\""))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        );
+        #[cfg(not(windows))]
+        let (ruta, guion) = (
+            carpeta.join("motor.sh"),
+            format!("#!/bin/sh\nexec '{}'\n", orden.join("' '")),
+        );
+        crate::plataforma::ordenes_de_prueba::escribir_guion_ejecutable(&ruta, &guion);
+        ruta
+    }
+
+    /// Al soltar un motor propio muere su árbol entero, también lo que quedó huérfano mientras el
+    /// motor seguía vivo (`( sleep 63 & )`), que en Linux se escapaba.
+    #[test]
+    fn al_soltar_el_motor_muere_su_arbol_entero_tambien_el_huerfano() {
+        use crate::arbol_de_procesos::pruebas_del_arbol::{
+            arbol_con_un_huerfano, esperar_anotados, lo_que_queda, pids_anotados,
+            PLAZO_PARA_EL_ARBOL,
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let (pids, huerfano) = (carpeta.path().join("pids"), carpeta.path().join("huerfano"));
+        let (orden, esperados) = arbol_con_un_huerfano(carpeta.path(), &pids, &huerfano);
+        let servidor = arrancar_de_prueba(&guion_del_arbol(carpeta.path(), &orden));
+        esperar_anotados(&pids, esperados, PLAZO_PARA_EL_ARBOL);
+        esperar_anotados(&huerfano, 1, PLAZO_PARA_EL_ARBOL);
+        let antes = (pids_anotados(&pids).len(), pids_anotados(&huerfano).len());
+
+        drop(servidor);
+
+        let (anotados, vivos, huerfano_vivo) = lo_que_queda(&pids, &huerfano);
+        assert_eq!(antes, (esperados, 1), "no se anotó todo antes de soltar");
+        assert_eq!(anotados.len(), esperados, "{anotados:?}");
+        assert!(vivos.is_empty(), "vivos tras soltar el motor: {vivos:?}");
+        assert!(
+            !huerfano_vivo,
+            "el huérfano sigue vivo tras soltar el motor"
+        );
+    }
+
+    /// Un motor que termina por su cuenta dejando un nieto en marcha: al verlo terminado o al
+    /// soltarlo, el nieto no queda vivo.
+    #[test]
+    fn lo_que_deja_un_motor_que_termina_solo_no_queda_vivo() {
+        use crate::arbol_de_procesos::pruebas_del_arbol::{
+            deja_un_nieto_y_termina, esperar_anotados, pids_anotados, vivos_tras,
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let fichero = carpeta.path().join("nieto.pid");
+        let orden = deja_un_nieto_y_termina(&fichero);
+        let servidor = arrancar_de_prueba(&guion_del_arbol(carpeta.path(), &orden));
+        esperar_anotados(&fichero, 1, Duration::from_secs(30));
+        let limite = Instant::now() + Duration::from_secs(30);
+        while servidor.sigue_vivo() && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let termino = !servidor.sigue_vivo();
+
+        drop(servidor);
+
+        let vivos = vivos_tras(&pids_anotados(&fichero), Duration::from_secs(5));
+        assert!(termino, "el motor de prueba no terminó");
+        assert_eq!(pids_anotados(&fichero).len(), 1, "no anotó el nieto");
+        assert!(vivos.is_empty(), "el nieto {vivos:?} sigue vivo");
+    }
+
+    /// Espera, hasta `plazo`, a que se cumpla `listo` sobre el hueco del motor, sin recoger al
+    /// hijo ni tocar su árbol. Si se cumplió.
+    #[cfg(target_os = "linux")]
+    fn esperar_al_hueco(
+        servidor: &ServidorLocal,
+        plazo: Duration,
+        listo: impl Fn(&mut Option<Child>) -> bool,
+    ) -> bool {
+        let limite = Instant::now() + plazo;
+        loop {
+            let cumplido = {
+                let mut guardia = match servidor.hijo.lock() {
+                    Ok(guardia) => guardia,
+                    Err(envenenado) => envenenado.into_inner(),
+                };
+                listo(&mut guardia)
+            };
+            if cumplido || Instant::now() >= limite {
+                return cumplido;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Un motor que termina solo con un nieto que le guarda la salida abierta (el hilo de su
+    /// salida no llega a verlo terminado) y que Programator suelta sin haber mirado antes si
+    /// seguía vivo: al soltarlo, el nieto muere con su grupo.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn soltar_un_motor_que_termino_solo_mata_lo_que_dejo() {
+        use crate::arbol_de_procesos::pruebas_del_arbol::{
+            deja_un_nieto_y_termina, esperar_anotados, pids_anotados, vivos_tras,
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let fichero = carpeta.path().join("nieto.pid");
+        let orden = deja_un_nieto_y_termina(&fichero);
+        let servidor = arrancar_de_prueba(&guion_del_arbol(carpeta.path(), &orden));
+        esperar_anotados(&fichero, 1, Duration::from_secs(30));
+        let termino = esperar_al_hueco(&servidor, Duration::from_secs(30), |hueco| {
+            hueco.as_mut().is_some_and(|hijo| {
+                crate::arbol_de_procesos::termino_sin_recoger(hijo).unwrap_or(false)
+            })
+        });
+
+        drop(servidor);
+
+        let vivos = vivos_tras(&pids_anotados(&fichero), Duration::from_secs(5));
+        assert!(termino, "el motor de prueba no terminó");
+        assert_eq!(pids_anotados(&fichero).len(), 1, "no anotó el nieto");
+        assert!(vivos.is_empty(), "el nieto {vivos:?} sigue vivo");
+    }
+
+    /// Un motor que termina solo dejando un nieto que no le guarda la salida: el hilo de su salida
+    /// lo ve terminado y, al recogerlo, mata lo que dejó, sin esperar a que Programator lo suelte.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn el_hilo_de_la_salida_mata_lo_que_deja_un_motor_que_termina_solo() {
+        use crate::arbol_de_procesos::pruebas_del_arbol::{
+            esperar_anotados, pids_anotados, vivos_tras,
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let fichero = carpeta.path().join("nieto.pid");
+        let orden: Vec<String> = vec![
+            "sh".into(),
+            "-c".into(),
+            "sleep 30 >/dev/null 2>&1 & echo $! > \"$0.tmp\" && mv \"$0.tmp\" \"$0\"".into(),
+            fichero.display().to_string(),
+        ];
+        let servidor = arrancar_de_prueba(&guion_del_arbol(carpeta.path(), &orden));
+        esperar_anotados(&fichero, 1, Duration::from_secs(30));
+        let recogido =
+            esperar_al_hueco(&servidor, Duration::from_secs(30), |hueco| hueco.is_none());
+        let vivos = vivos_tras(&pids_anotados(&fichero), Duration::from_secs(5));
+
+        drop(servidor);
+
+        assert!(recogido, "el hilo de la salida no recogió el motor");
+        assert_eq!(pids_anotados(&fichero).len(), 1, "no anotó el nieto");
+        assert!(vivos.is_empty(), "el nieto {vivos:?} sigue vivo");
     }
 
     /// Best-effort: mata el proceso de prueba por identificador aunque la prueba entre en pánico

@@ -36,7 +36,7 @@ pub(super) fn avisa_sin_entrega(pedida: EntregaPedida, texto: &str) -> bool {
 /// por la vía inmediata (`Canal::publicar_entrega` al escribir la propuesta, visto en uso
 /// real), el fallo se queda en el resumen de cierre: la entrega ya quedó anotada. Reatender
 /// el encargo solo produciría una segunda respuesta que contradice a la primera —exactamente lo que
-/// se vio en uso real, dos pasadas sobre el mismo encargo 027-bis, la segunda sin
+/// se vio en uso real, dos pasadas sobre el mismo encargo, la segunda sin
 /// entrega y peor que la primera. Si no hubo ninguna propuesta (p. ej. `SinEntrega` o `Abortado`), o
 /// si queda algún veredicto sin publicar, el fallo sí pierde información real y hay que reintentar.
 pub(super) fn fallo_de_cierre_pierde_el_encargo(

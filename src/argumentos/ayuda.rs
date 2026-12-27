@@ -2,7 +2,7 @@
 //! cada opción.
 
 use super::{
-    OPCION_AYUDA, OPCION_BANCO, OPCION_BANCO_COMPARAR, OPCION_BANCO_COMPROBAR,
+    OPCION_AYUDA, OPCION_AYUDA_CORTA, OPCION_BANCO, OPCION_BANCO_COMPARAR, OPCION_BANCO_COMPROBAR,
     OPCION_BANCO_INFORME, OPCION_COMPROBAR_MOTOR, OPCION_DESCARGAR_MODELO, OPCION_DIAGNOSTICO,
     OPCION_MODELO, OPCION_MODELOS, OPCION_MOTOR_ANTERIOR, OPCION_REGISTRO_ANOTAR,
     OPCION_RETIRAR_MODELO, OPCION_REVISION_BUSCAR, OPCION_REVISION_PROPONER, OPCION_RUTA,
@@ -49,7 +49,7 @@ pub fn texto_de_ayuda(version: &str) -> String {
             "Arranca sobre esa carpeta, sin abrir el diálogo.",
         ),
         (
-            format!("{programa} {OPCION_AYUDA}"),
+            format!("{programa} {OPCION_AYUDA}, {OPCION_AYUDA_CORTA}"),
             "Muestra esta ayuda y termina.",
         ),
         (
@@ -139,8 +139,51 @@ CONFIGURACIÓN
   directorio desde el que lances el programa.
 
 DÓNDE MIRAR
-  Pruebas manuales:   docs/pruebas-manuales.md
-  Defectos conocidos: docs/defectos-conocidos.md
+  Defectos conocidos: DEFECTOS-CONOCIDOS.md, junto al ejecutable
+  Pruebas manuales:   docs/pruebas-manuales.md, en el repositorio (no van
+                      en el paquete)
 "
     )
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    /// La ayuda nombra el fichero de defectos con el nombre que lleva en el paquete, y no promete
+    /// en él las pruebas manuales, que el paquete no lleva.
+    #[test]
+    fn la_ayuda_nombra_lo_que_lleva_el_paquete() {
+        let contenido = include_str!("../../empaquetado/contenido.txt");
+        let ayuda = texto_de_ayuda("0.0.0");
+        assert!(
+            contenido.contains("docs/defectos-conocidos.md -> DEFECTOS-CONOCIDOS.md"),
+            "el paquete cambió el nombre del fichero de defectos"
+        );
+        assert!(
+            ayuda.contains("Defectos conocidos: DEFECTOS-CONOCIDOS.md"),
+            "{ayuda}"
+        );
+        assert!(!contenido.contains("pruebas-manuales"));
+        assert!(
+            ayuda.contains("docs/pruebas-manuales.md, en el repositorio"),
+            "{ayuda}"
+        );
+    }
+
+    /// `-h` también pide la ayuda, así que la ayuda lo dice, en la misma línea que `--ayuda`.
+    #[test]
+    fn la_ayuda_nombra_su_forma_corta() {
+        let ayuda = texto_de_ayuda("0.0.0");
+        let linea = ayuda
+            .lines()
+            .find(|l| l.contains(OPCION_AYUDA))
+            .unwrap_or_default();
+        assert!(
+            linea
+                .split([' ', ','])
+                .any(|palabra| palabra == OPCION_AYUDA_CORTA),
+            "{ayuda}"
+        );
+    }
 }

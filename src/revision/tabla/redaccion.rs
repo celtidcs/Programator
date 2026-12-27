@@ -8,6 +8,7 @@ use super::{DeDonde, Equipo, FilaDeLaTabla};
 use crate::banco::resultados::decimal;
 use crate::concordancia::juntar_con_y;
 use crate::motor::compilacion::NumeroDeCompilacion;
+use crate::motor::encaje::{trato_de_la_memoria, TratoDeLaMemoria};
 use crate::revision::config::ConfigRevision;
 use crate::revision::lista::enlace_del_repositorio;
 use crate::revision::motor_del_equipo::Reconocimiento;
@@ -201,7 +202,7 @@ fn fila_de_la_tabla(fila: &FilaDeLaTabla, config: &ConfigRevision) -> String {
         enlace_del_repositorio(&config.sitio, &modelo.repositorio),
         fila.fichero.nombre,
         fila.fichero.tamano.map_or(SIN_DATO.to_string(), en_gib),
-        donde(fila),
+        donde_con_la_memoria(fila),
         motor(fila.motor),
         parametros(modelo.parametros, modelo.arquitectura.as_deref()),
         modelo
@@ -239,6 +240,28 @@ pub fn donde(fila: &FilaDeLaTabla) -> String {
             format!("en parte en la RAM ({}, sin tope)", mib(en_ram_mib))
         }
         Some(DondeCabe::NoCabe { falta_mib }) => format!("no cabe: faltan {}", mib(falta_mib)),
+    }
+}
+
+/// La celda «Dónde cabe» entera: dónde cabe y, si el encaje no calcula como llama.cpp la memoria
+/// de la arquitectura del modelo, cómo la calcula.
+fn donde_con_la_memoria(fila: &FilaDeLaTabla) -> String {
+    let trato = trato_de_la_memoria(fila.modelo.arquitectura.as_deref());
+    donde(fila) + nota_de_la_memoria(trato)
+}
+
+/// Lo que se añade a «Dónde cabe» según cómo calcula el encaje la memoria de la arquitectura.
+pub fn nota_de_la_memoria(trato: TratoDeLaMemoria) -> &'static str {
+    match trato {
+        TratoDeLaMemoria::Exacto => "",
+        TratoDeLaMemoria::DeMas => {
+            "; al cargarlo, el encaje calcula de más la memoria de esta arquitectura"
+        }
+        TratoDeLaMemoria::SinCalcular => {
+            "; al cargarlo, el encaje no sabe calcular la memoria de esta arquitectura: con \
+             capas_gpu = \"auto\" ajusta las capas llama-server, salvo que se repartan tensores a \
+             la CPU"
+        }
     }
 }
 
@@ -372,6 +395,33 @@ mod pruebas {
             motor: None,
             elegido: false,
         }
+    }
+
+    /// La celda «Dónde cabe» dice cuándo el encaje calcula de más la memoria de la arquitectura y
+    /// cuándo no sabe calcularla; con las demás, nada.
+    #[test]
+    fn donde_cabe_dice_si_el_encaje_no_calcula_la_memoria_como_el_motor() {
+        let mut m = modelo("a/b", vec![fichero("b.gguf", Some("ab"), Some(1))]);
+        let con = |m: &super::super::lista::ModeloGuardado| {
+            donde_con_la_memoria(&fila(m, Some(DondeCabe::EnteroEnLaTarjeta)))
+        };
+        for arquitectura in [None, Some("llama"), Some("gemma3"), Some("qwen4exp")] {
+            m.arquitectura = arquitectura.map(String::from);
+            assert_eq!(con(&m), "entero en la tarjeta", "{arquitectura:?}");
+        }
+        m.arquitectura = Some("nemotron_h".into());
+        assert_eq!(
+            con(&m),
+            "entero en la tarjeta; al cargarlo, el encaje calcula de más la memoria de esta \
+             arquitectura"
+        );
+        m.arquitectura = Some("kimi-linear".into());
+        assert_eq!(
+            con(&m),
+            "entero en la tarjeta; al cargarlo, el encaje no sabe calcular la memoria de esta \
+             arquitectura: con capas_gpu = \"auto\" ajusta las capas llama-server, salvo que se \
+             repartan tensores a la CPU"
+        );
     }
 
     #[test]

@@ -4,13 +4,15 @@
 
 use std::num::NonZeroU32;
 
-use super::encaje::Encaje;
+use super::encaje::{CapasPorLosPesos, Encaje};
 use super::mensajes::CapasQueQuedarian;
 
 /// Lo mínimo de las capas de un modelo que tiene que quedar en la tarjeta para que cuente como que
-/// cabe: tres cuartos. Origen: el Manual de uso, medido con Devstral en una tarjeta de 16 GB: con
-/// 39 de 40 capas, 23 tokens por segundo; con 35, 12; con 30 (tres cuartos), 7; por debajo, un
-/// encargo de minutos pasa a ser de muchos minutos y ya no es usable.
+/// cabe: tres cuartos. Es un criterio de Programator, no una cifra medida. Lo que se midió, con
+/// Devstral en una tarjeta de 16 GB, es lo que cuesta cada capa que se queda fuera: con 39 de sus
+/// 40 capas en la tarjeta, 18,4 tokens por segundo, y con las 40, 23,0 (el README, en el entorno
+/// de medida, y el historial de cambios de la 0.6.0). Por debajo de los tres cuartos, un encargo
+/// de minutos pasa a ser de muchos minutos y ya no es usable.
 pub const PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA: Proporcion = Proporcion {
     numerador: 3,
     // `new(4)` nunca es `None`; el `match` es solo porque una constante no puede usar `unwrap`.
@@ -60,6 +62,10 @@ pub enum Cabida {
     NoCabeEnLaRam { necesita_mib: u64, tope_mib: u64 },
     /// No se pudo calcular, con el motivo.
     NoSeSabe(String),
+    /// Con `capas_gpu = "auto"`, una arquitectura cuya memoria Programator no calcula y algo
+    /// repartido a la CPU: `llama-server` no puede ajustar las capas y no hay cifra segura, así que
+    /// hace falta un número en `capas_gpu`.
+    NecesitaCapasFijas { arquitectura: String },
 }
 
 impl Cabida {
@@ -89,7 +95,29 @@ pub fn cabida(encaje: &Encaje) -> Cabida {
             total: *total,
         },
         Encaje::NadaEnGpu => Cabida::Nada,
+        Encaje::SinCalcularLaMemoria {
+            arquitectura,
+            por_los_pesos,
+        } => cabida_por_los_pesos(arquitectura, *por_los_pesos),
         Encaje::NoCalculable { motivo } => Cabida::NoSeSabe(motivo.clone()),
+    }
+}
+
+/// La cabida de un modelo cuya memoria no se calcula, con lo único que se sabe: las capas que
+/// caben contando solo los pesos, que son las más que pueden caber. Si ni con eso llega a la
+/// proporción mínima, no cabe como cualquier otro modelo; si llega, no se sabe, y en la duda se
+/// intenta.
+fn cabida_por_los_pesos(arquitectura: &str, por_los_pesos: CapasPorLosPesos) -> Cabida {
+    let CapasPorLosPesos { en_gpu, total } = por_los_pesos;
+    if en_gpu == 0 {
+        return Cabida::Nada;
+    }
+    if PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA.alcanzada(en_gpu, total) {
+        return Cabida::NoSeSabe(super::mensajes::memoria_sin_calcular(arquitectura));
+    }
+    Cabida::Insuficiente {
+        en_tarjeta: en_gpu,
+        total,
     }
 }
 
@@ -128,6 +156,9 @@ pub fn por_que_no_se_puede_usar(
             *necesita_mib,
             *tope_mib,
         )),
+        Some(Cabida::NecesitaCapasFijas { arquitectura }) => {
+            Some(super::mensajes::necesita_capas_fijas(arquitectura))
+        }
         _ => None,
     }
 }
@@ -237,6 +268,44 @@ mod pruebas {
             motivo: "x".to_string()
         })
         .cabe());
+    }
+
+    fn sin_calcular(en_gpu: u32, total: u32) -> Cabida {
+        cabida(&Encaje::SinCalcularLaMemoria {
+            arquitectura: "kimi-linear".to_string(),
+            por_los_pesos: CapasPorLosPesos { en_gpu, total },
+        })
+    }
+
+    /// Con una arquitectura cuya memoria no se calcula, las capas que caben contando solo los
+    /// pesos son las más que pueden caber: si ni con ellas llega a los tres cuartos, no cabe; si
+    /// llega, no se sabe, y en la duda se intenta.
+    #[test]
+    fn sin_calcular_la_memoria_los_pesos_ponen_la_cota_de_los_tres_cuartos() {
+        assert_eq!(sin_calcular(0, 40), Cabida::Nada);
+        assert_eq!(
+            sin_calcular(29, 40),
+            Cabida::Insuficiente {
+                en_tarjeta: 29,
+                total: 40
+            }
+        );
+        for en_gpu in [30, 40] {
+            let Cabida::NoSeSabe(motivo) = sin_calcular(en_gpu, 40) else {
+                panic!("con {en_gpu} de 40 no se sabe");
+            };
+            assert!(motivo.contains("«kimi-linear»"), "{motivo}");
+        }
+        let ruta = std::path::Path::new("modelos/m.gguf");
+        let falta_un_numero = Cabida::NecesitaCapasFijas {
+            arquitectura: "kimi-linear".to_string(),
+        };
+        assert!(!falta_un_numero.cabe());
+        let motivo =
+            por_que_no_se_puede_usar(ruta, FicheroDelModelo::Esta, Some(&falta_un_numero)).unwrap();
+        assert!(motivo.contains("«kimi-linear»"), "{motivo}");
+        assert!(motivo.contains("capas_gpu"), "{motivo}");
+        assert!(!motivo.ends_with('.'), "va dentro de otra frase: {motivo}");
     }
 
     #[test]

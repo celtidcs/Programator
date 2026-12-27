@@ -77,6 +77,14 @@ pub fn traer(
     avisar: &mut dyn FnMut(Aviso),
 ) -> Resultado<Traido> {
     let candidato = de_las_listas(&entorno.carpeta_de_revisiones, repositorio, fichero)?;
+    // Las listas son ficheros que se pueden editar: el nombre se vuelve a comprobar aquí, donde se
+    // une a la carpeta de los modelos.
+    crate::plataforma::nombres::comprobar_ruta_relativa(&candidato.fichero).map_err(|motivo| {
+        Error::Revision(mensajes::nombre_de_fichero_no_valido(
+            &candidato.fichero,
+            &motivo,
+        ))
+    })?;
     let (Some(huella), Some(tamano)) = (&candidato.huella_sha256, candidato.tamano) else {
         return Err(Error::Revision(mensajes::sin_huella_o_tamano(
             repositorio,
@@ -572,6 +580,29 @@ mod pruebas {
         let destino = raiz.path().join("modelos").join("m.gguf");
         assert!(matches!(traido, Traido::Descargado(ref d) if d.ruta == destino));
         assert_eq!(std::fs::read(destino).unwrap(), CONTENIDO);
+    }
+
+    /// Un nombre de la lista que sale de la carpeta de los modelos (la lista es un fichero que se
+    /// puede editar) no se descarga: ni se pide nada ni se escribe fuera.
+    #[test]
+    fn un_nombre_de_la_lista_que_saldria_de_modelos_no_se_descarga() {
+        for fichero in [
+            "../fuera.gguf",
+            "sub/../../fuera.gguf",
+            "NUL.gguf",
+            "m.gguf:flujo",
+        ] {
+            let raiz = tempfile::tempdir().unwrap();
+            escribir_lista(raiz.path(), "2026-11", fichero);
+            let pedidas = Cell::new(0);
+            let fallo = traer_en(raiz.path(), fichero, &pedidas)
+                .unwrap_err()
+                .to_string();
+            assert!(fallo.contains("no se descarga"), "«{fichero}»: {fallo}");
+            assert_eq!(pedidas.get(), 0, "«{fichero}»");
+            assert!(!raiz.path().join("fuera.gguf").exists());
+            assert!(!raiz.path().join("fuera.gguf.parcial").exists());
+        }
     }
 
     #[test]

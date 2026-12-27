@@ -58,13 +58,11 @@ fn cuantas_lineas(total: usize) -> String {
     }
 }
 
-/// Cómo empieza la lectura de un rango de líneas.
-fn encabezado_del_rango(ruta: &str, acotacion: &AcotacionLineas<'_>) -> String {
+/// Cómo empieza la lectura de un rango de líneas: de `desde` a `hasta`, de un fichero de `total`.
+fn encabezado_del_rango(ruta: &str, desde: usize, hasta: usize, total: usize) -> String {
     format!(
-        "[Líneas {} a {} de «{ruta}» (total {})]:\n",
-        acotacion.linea_desde,
-        acotacion.linea_hasta,
-        cuantas_lineas(acotacion.total_lineas)
+        "[Líneas {desde} a {hasta} de «{ruta}» (total {})]:\n",
+        cuantas_lineas(total)
     )
 }
 
@@ -101,7 +99,10 @@ pub(super) enum AlcanceDeLaLectura {
     TrasElFinal,
 }
 
-/// Resultado de acotar el contenido de un fichero por líneas.
+/// Resultado de acotar el contenido de un fichero por líneas. Solo lo usan las pruebas: es la
+/// lectura de referencia, con el fichero entero en memoria, contra la que se compara
+/// [`leer_para_el_modelo`].
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct AcotacionLineas<'a> {
     pub texto: &'a str,
@@ -112,6 +113,7 @@ pub(super) struct AcotacionLineas<'a> {
 }
 
 /// Acota el contenido por rango de líneas (base 1) preservando exactamente los bytes y finales de línea.
+#[cfg(test)]
 pub(super) fn acotar_por_lineas(
     contenido: &str,
     desde: Option<usize>,
@@ -210,6 +212,10 @@ impl Numeracion {
 /// modelo lea código **y lo reescriba**, en un proyecto de Windows: corromper así el fichero
 /// que tiene que manipular metería diferencias fantasma de CRLF en sus propuestas. Por la
 /// misma razón tampoco se usa `citar`, que le pondría un `> ` a cada línea.
+///
+/// Es la lectura de referencia, con el fichero entero en memoria: la de verdad es
+/// [`leer_para_el_modelo`], que da lo mismo sin cargarlo entero, y las pruebas lo comparan.
+#[cfg(test)]
 pub(super) fn preparar_lectura(
     ruta: &str,
     contenido: &str,
@@ -232,7 +238,12 @@ pub(super) fn preparar_lectura(
     let (trozo, recortado) = recortar_por_caracter(&mostrado, tope);
 
     let mut salida = if acotacion.alcance == AlcanceDeLaLectura::Rango {
-        encabezado_del_rango(ruta, &acotacion)
+        encabezado_del_rango(
+            ruta,
+            acotacion.linea_desde,
+            acotacion.linea_hasta,
+            acotacion.total_lineas,
+        )
     } else {
         encabezado_del_fichero_entero(ruta, acotacion.total_lineas)
     };
@@ -248,6 +259,164 @@ pub(super) fn preparar_lectura(
     }
 
     salida
+}
+
+/// Lo más que ocupa un carácter en UTF-8: lo que se guarda de más sobre el tope para poder cortar
+/// por un límite de carácter igual que si se hubiera leído todo.
+const BYTES_MAXIMOS_DE_UN_CARACTER: usize = 4;
+
+/// Cuánto se lee del disco de una vez: 64 KiB, lo que basta para que leer un fichero grande no
+/// sea lento sin guardar en memoria más que eso.
+const TAMANO_DEL_TROZO_DE_LECTURA: usize = 64 * 1024;
+
+/// Lo que hace falta saber de un fichero para componer su lectura sin tenerlo entero en memoria:
+/// sus líneas, cuánto ocupa el rango pedido (con y sin números) y, del rango, solo lo que cabe en
+/// el tope más un carácter.
+#[derive(Debug, Default)]
+pub(super) struct Medida {
+    pub total_lineas: usize,
+    /// Los primeros bytes del rango, como mucho `tope + BYTES_MAXIMOS_DE_UN_CARACTER`.
+    pub retenido: Vec<u8>,
+    /// Lo que ocupa el rango entero, sin números.
+    pub bytes_del_rango: usize,
+    /// Lo que añaden los números al rango entero (`N: ` por línea).
+    pub bytes_de_los_numeros: usize,
+}
+
+/// Recorre lo que da `lector` contando líneas y guardando solo el principio del rango que va de
+/// `desde` a `hasta` (base 1, como [`acotar_por_lineas`]), hasta `tope` bytes y un carácter más.
+/// Comprueba que todo es UTF-8, como `read_to_string`.
+///
+/// Errores: los del lector, y `InvalidData` si no es UTF-8.
+pub(super) fn medir(
+    mut lector: impl std::io::Read,
+    desde: Option<usize>,
+    hasta: Option<usize>,
+    tope: usize,
+) -> std::io::Result<Medida> {
+    let primera = desde.unwrap_or(1).max(1);
+    let ultima = hasta.map(|h| h.max(primera));
+    let cabida = tope.saturating_add(BYTES_MAXIMOS_DE_UN_CARACTER);
+    let mut medida = Medida::default();
+    let mut trozo = vec![0u8; TAMANO_DEL_TROZO_DE_LECTURA];
+    let mut sin_validar: Vec<u8> = Vec::new();
+    // La línea en la que cae el byte siguiente, y si ya lleva alguno.
+    let mut linea = 1usize;
+    let mut linea_empezada = false;
+    loop {
+        let leidos = match lector.read(&mut trozo) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        sin_validar.extend_from_slice(&trozo[..leidos]);
+        let validos = match std::str::from_utf8(&sin_validar) {
+            Ok(_) => sin_validar.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => return Err(no_es_utf8()),
+        };
+        for &byte in &sin_validar[..validos] {
+            let en_el_rango = linea >= primera && ultima.is_none_or(|u| linea <= u);
+            if !linea_empezada {
+                linea_empezada = true;
+                medida.total_lineas += 1;
+                if en_el_rango {
+                    medida.bytes_de_los_numeros += cifras(linea) + SEPARADOR_DEL_NUMERO.len();
+                }
+            }
+            if en_el_rango {
+                medida.bytes_del_rango += 1;
+                if medida.retenido.len() < cabida {
+                    medida.retenido.push(byte);
+                }
+            }
+            if byte == b'\n' {
+                linea += 1;
+                linea_empezada = false;
+            }
+        }
+        sin_validar.drain(..validos);
+    }
+    if !sin_validar.is_empty() {
+        return Err(no_es_utf8());
+    }
+    Ok(medida)
+}
+
+/// El error de un fichero que no es UTF-8: el mismo tipo que da `read_to_string`
+/// (`InvalidData`), con el texto en español, porque llega al modelo.
+fn no_es_utf8() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, mensajes::no_es_utf8())
+}
+
+/// Cuántas cifras tiene `numero` en base 10.
+fn cifras(numero: usize) -> usize {
+    numero.checked_ilog10().map_or(1, |l| l as usize + 1)
+}
+
+/// Lo mismo que [`preparar_lectura`] sobre el contenido entero, pero leyendo de `lector` y sin
+/// guardar en memoria más que el tope (más un carácter) del rango pedido: un fichero de varios
+/// gigas no se carga entero para devolver unos miles de bytes. El recorrido sí pasa por todo el
+/// fichero, porque la lectura dice cuántas líneas tiene y cuánto ocupa lo pedido.
+pub(super) fn leer_para_el_modelo(
+    lector: impl std::io::Read,
+    ruta: &str,
+    tope: usize,
+    desde_linea: Option<usize>,
+    hasta_linea: Option<usize>,
+    numeracion: Numeracion,
+) -> std::io::Result<String> {
+    let medida = medir(lector, desde_linea, hasta_linea, tope)?;
+    let total = medida.total_lineas;
+    let con_rango = desde_linea.is_some() || hasta_linea.is_some();
+    let primera = desde_linea.unwrap_or(1).max(1);
+    // Como en `acotar_por_lineas`: con rango pedido, aunque abarque el fichero entero, se dice
+    // qué líneas se muestran; y un rango en un fichero vacío empieza en la 1.
+    let alcance = if con_rango && (total == 0 || primera > total) {
+        AlcanceDeLaLectura::TrasElFinal
+    } else if con_rango {
+        AlcanceDeLaLectura::Rango
+    } else {
+        AlcanceDeLaLectura::Entero
+    };
+    if alcance == AlcanceDeLaLectura::TrasElFinal {
+        let desde = if total == 0 { 1 } else { primera };
+        return Ok(mensajes::rango_tras_el_final(ruta, total, desde));
+    }
+    let ultima = hasta_linea.map_or(total, |h| h.min(total).max(primera));
+
+    // Lo retenido puede acabar a mitad de un carácter: se corta antes de él.
+    let valido = match std::str::from_utf8(&medida.retenido) {
+        Ok(texto) => texto,
+        Err(e) => std::str::from_utf8(&medida.retenido[..e.valid_up_to()]).unwrap_or_default(),
+    };
+    let (mostrado, ocupacion) = if numeracion == Numeracion::ConNumeros {
+        (
+            std::borrow::Cow::Owned(numerar_lineas(valido, primera)),
+            medida.bytes_del_rango + medida.bytes_de_los_numeros,
+        )
+    } else {
+        (std::borrow::Cow::Borrowed(valido), medida.bytes_del_rango)
+    };
+    let (trozo, _) = recortar_por_caracter(&mostrado, tope);
+    let recortado = ocupacion > tope;
+
+    let es_rango = alcance == AlcanceDeLaLectura::Rango;
+    let mut salida = if es_rango {
+        encabezado_del_rango(ruta, primera, ultima, total)
+    } else {
+        encabezado_del_fichero_entero(ruta, total)
+    };
+    salida.push_str(trozo);
+    if recortado {
+        if es_rango {
+            salida.push_str(&mensajes::fragmento_recortado(ruta, ocupacion, tope));
+        } else {
+            salida.push_str(&mensajes::fichero_recortado(ruta, ocupacion, tope));
+        }
+    }
+    Ok(salida)
 }
 
 #[cfg(test)]

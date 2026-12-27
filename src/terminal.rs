@@ -24,12 +24,46 @@ pub struct TerminalReal;
 
 impl Terminal for TerminalReal {
     fn decir(&self, texto: &str) {
-        println!("{texto}");
+        println!("{}", para_la_terminal(texto));
     }
 
     fn avisar(&self, texto: &str) {
-        eprintln!("{texto}");
+        eprintln!("{}", para_la_terminal(texto));
     }
+}
+
+/// Los caracteres de formato que cambian el orden en que se ve el texto (los de incrustación,
+/// sustitución y aislamiento bidireccional, U+202A a U+202E y U+2066 a U+2069, de
+/// <https://www.unicode.org/reports/tr9/>, apartado 2): con ellos, un nombre podría verse distinto
+/// de como es.
+const CONTROLES_BIDIRECCIONALES: [char; 9] = [
+    '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}',
+    '\u{2069}',
+];
+
+/// El texto tal como se escribe en la terminal: los caracteres de control, salvo el salto de
+/// línea y el tabulador, y los bidireccionales salen escritos como `\u{..}`. Un texto puede
+/// llevar algo que no escribió Programator, como el nombre de un buzón del canal, y una secuencia
+/// de escape en él podría borrar la pantalla o disfrazar lo que se ve.
+pub fn para_la_terminal(texto: &str) -> std::borrow::Cow<'_, str> {
+    let se_cambia = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t') || CONTROLES_BIDIRECCIONALES.contains(&c)
+    };
+    if !texto.chars().any(se_cambia) {
+        return std::borrow::Cow::Borrowed(texto);
+    }
+    std::borrow::Cow::Owned(
+        texto
+            .chars()
+            .map(|c| {
+                if se_cambia(c) {
+                    c.escape_unicode().to_string()
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect(),
+    )
 }
 
 /// A cuál de las dos salidas fue un texto.
@@ -78,5 +112,20 @@ impl Terminal for TerminalDeMentira {
         self.recibido
             .borrow_mut()
             .push((Flujo::Errores, texto.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    /// Las secuencias de escape y los bidireccionales salen escritos; los saltos, los tabuladores,
+    /// las tildes y los emoji, tal cual.
+    #[test]
+    fn la_terminal_no_recibe_controles() {
+        assert_eq!(para_la_terminal("ñá ✅\n\tx"), "ñá ✅\n\tx");
+        assert_eq!(para_la_terminal("a\u{1b}[2Jb"), "a\\u{1b}[2Jb");
+        assert_eq!(para_la_terminal("x\ry"), "x\\u{d}y");
+        assert_eq!(para_la_terminal("\u{202E}gpj"), "\\u{202e}gpj");
     }
 }

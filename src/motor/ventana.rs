@@ -3,7 +3,7 @@
 //! motor diga la misma ventana.
 
 /// Múltiplo al que llama.cpp redondea hacia arriba el contexto y el de cada secuencia
-/// (`llama_context`, https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-context.cpp#L395-L411).
+/// (`llama_context`, https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-context.cpp#L441-L457).
 pub const RELLENO_DE_LA_VENTANA: u64 = 256;
 
 /// Las celdas de la ventana de cada conversación: llama.cpp redondea el contexto a

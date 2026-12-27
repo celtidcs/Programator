@@ -85,6 +85,8 @@ pub enum MotivoSinReponer {
     SinTamano,
     HayOtroFichero,
     FalloAlDescargar(String),
+    /// El nombre del registro no vale como fichero de la carpeta de los modelos.
+    NombreNoValido(String),
 }
 
 /// Lo que va pasando, para decirlo según ocurre.
@@ -102,14 +104,14 @@ pub fn reponer(
     entorno: &Entorno,
     avisar: &mut dyn FnMut(AvisoDeReposicion),
 ) -> Resultado<Reposicion> {
-    let mut registro = modelo::leer(entorno.ruta_del_registro)?;
+    let mut registro = modelo::leer_tal_cual(entorno.ruta_del_registro)?;
     let de_las_listas = origenes::de_las_listas(&entorno.descarga.carpeta_de_revisiones)?;
     let mut conocidos = origenes::de_la_busqueda(entorno.detalles);
     conocidos.extend(de_las_listas.conocidos);
     let origenes_completados = completar_origenes(&mut registro, &conocidos);
     let en_modelos = ficheros_con_tamano(&entorno.descarga.carpeta_de_modelos)?;
     let ausentes = clasificar(
-        &registro,
+        &registro.clone().para_decidir(),
         entorno.tarjeta,
         &en_modelos,
         entorno.modelo_en_uso,
@@ -147,6 +149,11 @@ fn reponer_uno(
     entorno: &Entorno,
     avisar: &mut dyn FnMut(AvisoDeReposicion),
 ) -> Result<Repuesto, MotivoSinReponer> {
+    // El registro es un fichero que se puede editar: el nombre se comprueba antes de unirlo a la
+    // carpeta de los modelos, como en `traer`.
+    let fichero = con_extension(&util.nombre);
+    crate::plataforma::nombres::comprobar_ruta_relativa(&fichero)
+        .map_err(|motivo| MotivoSinReponer::NombreNoValido(motivo.to_string()))?;
     let origen = util.origen.as_ref().ok_or(MotivoSinReponer::SinOrigen)?;
     let detalle = detalle_de(&origen.repositorio, entorno)?;
     let en_el_sitio = detalle
@@ -167,10 +174,7 @@ fn reponer_uno(
         repositorio: origen.repositorio.clone(),
         bytes,
     };
-    let destino = entorno
-        .descarga
-        .carpeta_de_modelos
-        .join(con_extension(&util.nombre));
+    let destino = entorno.descarga.carpeta_de_modelos.join(&fichero);
     match que_hay_en(&destino, &util.huella) {
         Ok(EnElDestino::ElMismo) => return Ok(repuesto),
         Ok(EnElDestino::Otro) => return Err(MotivoSinReponer::HayOtroFichero),
@@ -226,7 +230,7 @@ pub(crate) fn sacar_del_registro(
     if no_utiles.is_empty() {
         return Ok(Vec::new());
     }
-    let mut registro = modelo::leer(ruta_del_registro)?;
+    let mut registro = modelo::leer_tal_cual(ruta_del_registro)?;
     let fuera = retirar_los_no_utiles(&mut registro, no_utiles, tarjeta, dia);
     modelo::escribir(ruta_del_registro, &registro)?;
     Ok(fuera)
@@ -518,6 +522,28 @@ mod pruebas {
         assert!(hecho.abiertos.is_empty());
     }
 
+    /// Un nombre del registro que saldría de la carpeta de los modelos no se baja ni se pide.
+    #[test]
+    fn un_nombre_que_sale_de_la_carpeta_no_se_repone() {
+        let registro = Registro {
+            modelo: vec![presente("a", 3.0), modelo("../fuera", 4.0)],
+        };
+        let mesa = Mesa::nueva(&registro, &["a"]);
+        let catalogo = catalogo_con(vec![su_repositorio("../fuera")]);
+        let hecho = reponer_en(&mesa, &catalogo, &[], None);
+        assert!(
+            matches!(
+                hecho.reposicion.sin_reponer.as_slice(),
+                [uno] if matches!(uno.motivo, MotivoSinReponer::NombreNoValido(_))
+            ),
+            "{:?}",
+            hecho.reposicion.sin_reponer
+        );
+        assert!(catalogo.pedidos.borrow().is_empty());
+        assert!(hecho.abiertos.is_empty());
+        assert!(!mesa.modelos().join("../fuera.gguf").exists());
+    }
+
     #[test]
     fn con_la_huella_cambiada_en_el_sitio_no_se_descarga() {
         let registro = Registro {
@@ -679,6 +705,32 @@ mod pruebas {
         );
     }
 
+    /// Las notas de un banco anterior no deciden: el ausente que solo ganaría con su nota del
+    /// fichero limpio de entonces no se repone, se retira. Y siguen en el fichero, con la retirada
+    /// anotada.
+    #[test]
+    fn las_notas_de_un_banco_anterior_no_deciden_y_siguen_en_el_fichero() {
+        let mut viejo = modelo("b", 1.0);
+        viejo.version_programator = "1.2.0".into();
+        viejo.familias.uso = Some(5.0);
+        for nota in &mut viejo.clase {
+            if nota.clase == FilaDeDesempeno::FicheroLimpio {
+                nota.nota = Some(5.0);
+            }
+        }
+        let registro = Registro {
+            modelo: vec![presente("a", 3.0), viejo.clone()],
+        };
+        let mesa = Mesa::nueva(&registro, &["a"]);
+        let catalogo = catalogo_con(vec![]);
+
+        let hecho = reponer_en(&mesa, &catalogo, &[su_repositorio("b")], None);
+
+        assert_eq!(hecho.reposicion.fuera_del_registro, ["b"]);
+        assert!(hecho.reposicion.repuestos.is_empty());
+        assert!(modelo::pruebas::conserva(&mesa.registro(), &viejo));
+    }
+
     #[test]
     fn sin_ausentes_no_se_escribe_el_registro() {
         let registro = Registro {
@@ -720,6 +772,24 @@ mod pruebas {
         let leido = mesa.leer_registro();
         let b = leido.modelo.iter().find(|e| e.nombre == "b").unwrap();
         assert_eq!(b.retirado_el.as_deref(), Some(DIA));
+    }
+
+    /// Sacar del registro los no útiles no borra del fichero las notas que otra entrada midió con
+    /// un banco anterior.
+    #[test]
+    fn sacar_del_registro_conserva_las_notas_de_un_banco_anterior() {
+        let registro = Registro {
+            modelo: vec![presente("a", 4.0), modelo("b", 2.0)],
+        };
+        let mesa = Mesa::nueva(&registro, &["a"]);
+        let antigua = modelo::pruebas::anadir_una_entrada_de_un_banco_anterior(&mesa.registro());
+        let en_modelos = [(con_extension("a"), 1)];
+        let no_utiles = clasificar(&registro, TARJETA, &en_modelos, None).no_utiles;
+
+        let fuera = sacar_del_registro(&mesa.registro(), &no_utiles, TARJETA, DIA).unwrap();
+
+        assert_eq!(fuera, ["b"]);
+        assert!(modelo::pruebas::conserva(&mesa.registro(), &antigua));
     }
 
     #[test]

@@ -27,6 +27,9 @@ pub enum EstadoServidor {
     /// suyo cuya clave se perdió. No se puede usar ni arrancar otro encima, porque el puerto está
     /// ocupado.
     RechazaLaClave,
+    /// Contesta algo que no es de este usuario, o no se pudo saber de quién es: no se le manda la
+    /// clave, no se usa y no se arranca otro encima ([`super::dueno_del_puerto`]).
+    DeOtroUsuario,
 }
 
 impl std::fmt::Display for EstadoServidor {
@@ -48,7 +51,7 @@ const TIEMPO_SALUD: Duration = Duration::from_secs(2);
 const HTTP_SERVICIO_NO_DISPONIBLE: u16 = 503;
 
 /// El código con que `llama-server` rechaza una petición sin clave o con otra
-/// (`middleware_validate_api_key` en `tools/server/server-http.cpp:377` de b12977).
+/// (`middleware_validate_api_key` en `tools/server/server-http.cpp:377` de b13368).
 const HTTP_NO_AUTORIZADO: u16 = 401;
 
 /// Lo que contestó `/props`.
@@ -126,8 +129,34 @@ fn agente_de_salud() -> ureq::Agent {
         .into()
 }
 
-/// Comprueba el estado de un servidor en una URL base dada, con la clave que se le manda.
+/// Si lo que escucha en el puerto de `url_base` es de este usuario. Una URL sin puerto no se puede
+/// comprobar y cuenta como de otro.
+fn es_de_este_usuario(url_base: &str) -> bool {
+    puerto_de(url_base).is_some_and(|puerto| {
+        super::dueno_del_puerto::dueno_del_puerto(puerto)
+            == super::dueno_del_puerto::DuenoDelPuerto::EsteUsuario
+    })
+}
+
+/// El puerto de una URL base como `http://127.0.0.1:8080`.
+fn puerto_de(url_base: &str) -> Option<u16> {
+    let (_, puerto) = url_base.trim_end_matches('/').rsplit_once(':')?;
+    puerto.parse().ok()
+}
+
+/// Comprueba el estado de un servidor en una URL base dada, con la clave que se le manda. La clave
+/// solo se manda si lo que escucha en el puerto es de este usuario; si no, sin mandarla, el estado
+/// es [`EstadoServidor::DeOtroUsuario`].
 pub fn hay_servidor_url(url_base: &str, clave: Option<&ClaveDelMotor>) -> EstadoServidor {
+    hay_servidor_url_segun(url_base, clave, es_de_este_usuario)
+}
+
+/// [`hay_servidor_url`] con la comprobación del dueño del puerto inyectada, para las pruebas.
+fn hay_servidor_url_segun(
+    url_base: &str,
+    clave: Option<&ClaveDelMotor>,
+    es_de_este_usuario: fn(&str) -> bool,
+) -> EstadoServidor {
     let base = url_base.trim_end_matches('/');
     let agente = agente_de_salud();
 
@@ -140,6 +169,9 @@ pub fn hay_servidor_url(url_base: &str, clave: Option<&ClaveDelMotor>) -> Estado
             // (`ureq-3.5.2/src/body/mod.rs`); sin esto, `/props` abriría otra conexión. Lo que
             // diga el cuerpo de `/health` no importa: el veredicto lo da `/props`.
             let _cuerpo_de_salud = respuesta.body_mut().read_to_vec();
+            if !es_de_este_usuario(base) {
+                return EstadoServidor::DeOtroUsuario;
+            }
             match responde_props_de_llama_server_url(&agente, base, clave) {
                 Propiedades::DeLlamaServer => EstadoServidor::Listo,
                 Propiedades::ClaveRechazada => EstadoServidor::RechazaLaClave,
@@ -183,6 +215,14 @@ pub fn hay_servidor(puerto: u16, clave: Option<&ClaveDelMotor>) -> EstadoServido
 mod pruebas {
     use super::*;
 
+    /// El puerto sale del final de la URL base; sin él no hay puerto.
+    #[test]
+    fn el_puerto_sale_de_la_url_base() {
+        assert_eq!(puerto_de("http://127.0.0.1:8080"), Some(8080));
+        assert_eq!(puerto_de("http://127.0.0.1:8080/"), Some(8080));
+        assert_eq!(puerto_de("http://127.0.0.1"), None);
+    }
+
     /// El estado llega a la entrega del modelo, y no debe salir con su nombre de Rust.
     #[test]
     fn el_estado_del_servidor_se_cuenta_sin_nombres_de_rust() {
@@ -191,6 +231,7 @@ mod pruebas {
             (EstadoServidor::Cargando, "Cargando"),
             (EstadoServidor::NoDisponible, "NoDisponible"),
             (EstadoServidor::RechazaLaClave, "RechazaLaClave"),
+            (EstadoServidor::DeOtroUsuario, "DeOtroUsuario"),
         ] {
             let texto = estado.to_string();
             assert!(texto.starts_with("el servidor "), "{texto}");
@@ -427,6 +468,26 @@ mod pruebas {
         );
     }
 
+    /// Un servidor que no es de este usuario no recibe la clave: ni se le pide `/props`. Con el
+    /// dueño del puerto inyectado: sin la comprobación, la clave le llegaba en la cabecera. Uno que aún carga no la recibe nunca: la clave solo va
+    /// en `/props`, tras un 200, y ahí se mira de quién es.
+    #[test]
+    fn un_servidor_de_otro_usuario_no_recibe_la_clave() {
+        let salud = respuesta_http(200, "OK", "{\"status\":\"ok\"}");
+        let props = respuesta_http(200, "OK", "{\"total_slots\":1}");
+        let (puerto, hilo) = servidor_que_guarda_las_peticiones(vec![salud, props]);
+
+        let clave = ClaveDelMotor::de_texto("clave-de-prueba");
+        assert_eq!(
+            hay_servidor_url_segun(&url_local(puerto), Some(&clave), |_| false),
+            EstadoServidor::DeOtroUsuario
+        );
+
+        let peticiones = hilo.join().unwrap().join("\n").to_lowercase();
+        assert!(!peticiones.contains("clave-de-prueba"), "{peticiones}");
+        assert!(!peticiones.contains("/props"), "{peticiones}");
+    }
+
     /// `llama-server` contesta 401 en `/props` cuando la clave falta o es otra; `/health` es
     /// pública y contesta 200 igual.
     #[test]
@@ -450,11 +511,12 @@ mod pruebas {
 
     #[test]
     fn detecta_que_no_hay_nadie_escuchando() {
-        let escucha = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let puerto = escucha.local_addr().unwrap().port();
-        drop(escucha);
+        let libre = crate::red::puerto_sin_escucha::PuertoSinEscucha::reservar();
 
-        assert_eq!(hay_servidor(puerto, None), EstadoServidor::NoDisponible);
+        assert_eq!(
+            hay_servidor(libre.numero(), None),
+            EstadoServidor::NoDisponible
+        );
     }
 
     #[test]

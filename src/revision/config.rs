@@ -363,7 +363,7 @@ mod pruebas {
     }
 
     #[test]
-    fn la_tabla_trae_de_fabrica_lo_de_la_especificacion() {
+    fn la_tabla_trae_de_fabrica_sus_listas() {
         let config = ConfigRevision::default();
         assert_eq!(config.procedencias.len(), 14);
         assert!(config
@@ -413,7 +413,7 @@ mod pruebas {
         assert!(problema.contains("licencias_libres"), "{problema}");
     }
 
-    /// Auditoría de la 1.4.0: «MIT» y «mit» son la misma licencia al clasificar.
+    /// «MIT» y «mit» son la misma licencia al clasificar.
     #[test]
     fn una_licencia_repetida_con_otras_mayusculas_tambien_se_rechaza() {
         let problema = leer("licencias_excluidas = [\"MIT\"]")

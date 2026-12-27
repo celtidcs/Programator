@@ -3,8 +3,8 @@
 
 use serde::Deserialize;
 
-/// Las tres maneras que admite `--flash-attn` en las builds modernas de llama.cpp (la b12977
-/// empaquetada, https://github.com/ggml-org/llama.cpp/blob/b12977/common/arg.cpp#L1746): ya no es
+/// Las tres maneras que admite `--flash-attn` en las builds modernas de llama.cpp (la b13368
+/// empaquetada, https://github.com/ggml-org/llama.cpp/blob/b13368/common/arg.cpp#L1746): ya no es
 /// una bandera suelta, lleva siempre una de estas palabras.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AtencionRapida {

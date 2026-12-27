@@ -12,7 +12,7 @@ use super::encargo::{Encargo, Forma};
 use std::borrow::Cow;
 
 /// Lo que precede a la identidad en la primera línea de una bandeja de Gestor Agentes
-/// (`# Bandeja de Claude 2`, plantilla de bandeja de `crates/nucleo/src/plantillas.rs`).
+/// (`# Bandeja de Claude 2`).
 pub const CABECERA_DE_BANDEJA: &str = "# Bandeja de ";
 
 /// Identidades de ejemplo al pedirle a un agente que diga quién es: varias herramientas, porque
@@ -86,7 +86,7 @@ impl Cabecera {
 
 /// Etiqueta del encargo en su primera línea, con la regla de `acuses::etiqueta` de Gestor Agentes
 /// 3.7.0: la primera palabra, tras la lista de destinatarios, en mayúsculas y cifras con al menos
-/// una cifra o un guion (`PING-1`, `VERIF-360D`).
+/// una cifra o un guion (`PING-1`, `LOTE-360D`).
 pub fn etiqueta(primera_linea: &str) -> Option<String> {
     let tras_para = primera_linea.split_once(PALABRA_DEL_ENCARGO)?.1;
     let resto = tras_para.split_once(|c| FIN_DE_LISTA.contains(&c))?.1;
@@ -312,8 +312,8 @@ mod pruebas {
         );
         // Sin «Para Programator:» con dos puntos, la regla de siempre.
         assert_eq!(
-            etiqueta_para("Para Programator. Petición VERIF-1: x", "Programator").as_deref(),
-            Some("VERIF-1")
+            etiqueta_para("Para Programator. Petición LOTE-1: x", "Programator").as_deref(),
+            Some("LOTE-1")
         );
     }
 
@@ -322,8 +322,8 @@ mod pruebas {
         // Los de `crates/canal/tests/acuses.rs` de Gestor Agentes 3.7.0.
         assert_eq!(etiqueta("Para Codex 1: PING-1").as_deref(), Some("PING-1"));
         assert_eq!(
-            etiqueta("Para Gemini 1. Petición VERIF-360D: verifica F17").as_deref(),
-            Some("VERIF-360D")
+            etiqueta("Para Gemini 1. Petición LOTE-360D: revisa la portada").as_deref(),
+            Some("LOTE-360D")
         );
         assert_eq!(etiqueta("Para Codex 1: VC6-1").as_deref(), Some("VC6-1"));
         assert_eq!(etiqueta("Para Codex 1: revisa esto"), None);

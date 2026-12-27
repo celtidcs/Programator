@@ -5,6 +5,9 @@
 //!
 //! - **Comprobaciones** (oficio y función acotada): 0 si no compila; si compila, cinco por la
 //!   fracción de comprobaciones superadas, contando los requisitos de texto como comprobaciones.
+//!   Las que pasaría también una entrega que no resuelve nada (las marcadas en la ficha con
+//!   `pasa_sin_resolver`, como los rechazos) y los requisitos de texto cuentan en proporción a las
+//!   de resolver que pasan: una entrega que siempre rechaza, o que no hace nada, saca 0.
 //! - **Auditoría**: cinco por aciertos entre sembrados más inventados. Se pierde tanto por lo que
 //!   se escapa como por lo que se inventa.
 //! - **Fichero limpio**: 5 sin inventados si la respuesta lo declara con la línea `SIN HALLAZGOS`,
@@ -47,10 +50,15 @@ pub enum HechosDeComprobaciones {
     /// El modelo no entregó el fichero dentro del tiempo.
     NoEntregado,
     NoCompila,
-    /// `total` incluye los requisitos de texto.
+    /// `total` incluye los requisitos de texto. `resueltas` y `por_resolver` son las
+    /// comprobaciones de resolver, las que no pasa una entrega que no resuelve nada: superadas y
+    /// en total. Con `por_resolver` a 0 no hay nada que solo pase quien resuelve, y la nota es 0
+    /// (la ficha que lo marca todo con `pasa_sin_resolver` ya no se carga).
     Compila {
         superadas: usize,
         total: usize,
+        resueltas: usize,
+        por_resolver: usize,
     },
 }
 
@@ -63,9 +71,21 @@ pub fn nota_de_comprobaciones(hechos: HechosDeComprobaciones) -> Nota {
         }
         // Una ficha válida siempre tiene comprobaciones; si no, no hay nada que puntuar.
         HechosDeComprobaciones::Compila { total: 0, .. } => Nota::NoEvaluado,
-        HechosDeComprobaciones::Compila { superadas, total } => {
-            let fraccion = superadas.min(total) as f64 / total as f64;
-            Nota::Evaluada(redondear(NOTA_MAXIMA * fraccion))
+        HechosDeComprobaciones::Compila {
+            superadas,
+            total,
+            resueltas,
+            por_resolver,
+        } => {
+            let superadas = superadas.min(total) as f64;
+            let credito = if por_resolver == 0 {
+                0.0
+            } else {
+                let resueltas = resueltas.min(por_resolver) as f64;
+                let proporcion = resueltas / por_resolver as f64;
+                resueltas + (superadas - resueltas).max(0.0) * proporcion
+            };
+            Nota::Evaluada(redondear(NOTA_MAXIMA * credito / total as f64))
         }
     }
 }
@@ -321,8 +341,47 @@ mod pruebas {
         let nota = nota_de_comprobaciones(HechosDeComprobaciones::Compila {
             superadas: 12,
             total: 12,
+            resueltas: 12,
+            por_resolver: 12,
         });
         assert_eq!(nota, Nota::Evaluada(5.0));
+    }
+
+    /// Sin ninguna comprobación no hay nada que puntuar: no es un cero.
+    #[test]
+    fn oficio_sin_comprobaciones_no_se_evalua() {
+        let nota = nota_de_comprobaciones(HechosDeComprobaciones::Compila {
+            superadas: 0,
+            total: 0,
+            resueltas: 0,
+            por_resolver: 0,
+        });
+        assert_eq!(nota, Nota::NoEvaluado);
+    }
+
+    /// Una auditoría sin defectos sembrados ni hallazgos inventados no tiene denominador: no es un
+    /// cero.
+    #[test]
+    fn auditoria_sin_denominador_no_se_evalua() {
+        let recuento = RecuentoDeAuditoria {
+            repetidos: 2,
+            sin_formato: 1,
+            ..RecuentoDeAuditoria::default()
+        };
+        assert_eq!(nota_de_auditoria(&recuento), Nota::NoEvaluado);
+    }
+
+    /// Sin ninguna comprobación de resolver, lo que pasa no dice que se resolviera nada: 0, aunque
+    /// pase todo.
+    #[test]
+    fn oficio_sin_comprobaciones_de_resolver_es_un_cero() {
+        let nota = nota_de_comprobaciones(HechosDeComprobaciones::Compila {
+            superadas: 4,
+            total: 4,
+            resueltas: 0,
+            por_resolver: 0,
+        });
+        assert_eq!(nota, Nota::Evaluada(0.0));
     }
 
     #[test]
@@ -330,6 +389,8 @@ mod pruebas {
         let nota = nota_de_comprobaciones(HechosDeComprobaciones::Compila {
             superadas: 0,
             total: 9,
+            resueltas: 0,
+            por_resolver: 9,
         });
         assert_eq!(nota, Nota::Evaluada(0.0));
     }
@@ -352,13 +413,45 @@ mod pruebas {
         let ocho_de_doce = HechosDeComprobaciones::Compila {
             superadas: 8,
             total: 12,
+            resueltas: 8,
+            por_resolver: 12,
         };
         let siete_de_nueve = HechosDeComprobaciones::Compila {
             superadas: 7,
             total: 9,
+            resueltas: 7,
+            por_resolver: 9,
         };
         assert_eq!(nota_de_comprobaciones(ocho_de_doce), Nota::Evaluada(3.5));
         assert_eq!(nota_de_comprobaciones(siete_de_nueve), Nota::Evaluada(4.0));
+    }
+
+    /// Lo que pasa sin resolver y los requisitos de texto cuentan en proporción a las de resolver:
+    /// sin ninguna de resolver, 0 aunque pase todo lo demás (12 de 12 comprobaciones, 2 de 2
+    /// requisitos de texto y 4 de 4 rechazos, de 14); con la mitad, la mitad de lo demás; con
+    /// todas, el cinco.
+    #[test]
+    fn lo_que_pasa_sin_resolver_cuenta_en_proporcion_a_lo_resuelto() {
+        let con = |superadas, resueltas| {
+            nota_de_comprobaciones(HechosDeComprobaciones::Compila {
+                superadas,
+                total: 14,
+                resueltas,
+                por_resolver: 8,
+            })
+        };
+        assert_eq!(con(6, 0), Nota::Evaluada(0.0));
+        // 4 resueltas más la mitad de 6: 7 de 14.
+        assert_eq!(con(10, 4), Nota::Evaluada(2.5));
+        assert_eq!(con(14, 8), Nota::Evaluada(5.0));
+        // Sin marcadas ni texto, como siempre: 7 de 9.
+        let sin_marcadas = HechosDeComprobaciones::Compila {
+            superadas: 7,
+            total: 9,
+            resueltas: 7,
+            por_resolver: 9,
+        };
+        assert_eq!(nota_de_comprobaciones(sin_marcadas), Nota::Evaluada(4.0));
     }
 
     #[test]

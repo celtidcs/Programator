@@ -9,37 +9,42 @@
 //! ni, en una salida entera ([`FiltroDelMotor`]), una igual a la anterior salvo por la marca de
 //! tiempo.
 //!
-//! El formato es el mismo en `llama-server` b10993 y b12977: `common/log.cpp` pone la marca de
-//! tiempo y la letra del nivel
-//! (https://github.com/ggml-org/llama.cpp/blob/b12977/common/log.cpp#L92-L140); `SRV_*` escribe
+//! El formato es el mismo en `llama-server` b10993, b12977 y b13368: `common/log.cpp` pone la
+//! marca de tiempo y la letra del nivel
+//! (https://github.com/ggml-org/llama.cpp/blob/b13368/common/log.cpp#L92-L140); `SRV_*` escribe
 //! `srv  <función, 12 columnas>: …` y `SLT_*`, `slot <función, 12 columnas>: id N | task N | …`
-//! (https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-common.h#L29-L41). Las
+//! (https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/server-common.h#L28-L40). Las
 //! filas de la tabla salen de las líneas de llama-server b10993 recogidas el 04/12/2026, de las
 //! funciones de `server-context.cpp` que informan del motor sin citar la conversación, y de las
-//! que b12977 movió o añadió, revisadas el 07/12/2026.
+//! que b12977 movió o añadió, revisadas el 07/12/2026. El 16/12/2026 se revisaron contra b13368:
+//! todas las funciones de la tabla siguen escribiendo lo mismo.
 
 use super::eventos::{EventoTecnico, Identificador};
 
 /// Los componentes y funciones cuyas líneas pasan. Una función de más de 12 letras sale cortada
 /// a 12, como la escribe llama-server.
 ///
-/// Las de b12977 que no estaban en b10993:
+/// Las de b12977 que no estaban en b10993 (siguen en b13368, con las líneas que se citan):
 /// - `slot select`: qué ranura atiende cada petición (`server_slot_sched::select`,
-///   https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-slot-sched.cpp#L366,
+///   https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/server-slot-sched.cpp#L366,
 ///   #L419 y #L437). En b10993 lo decía `slot get_availabl` (`get_available_slot`), que se queda
 ///   mientras b10993 siga en `motor/compatibles.toml`: un equipo puede volver a ella con
 ///   `--motor-anterior`, y su registro tiene que seguir diciendo qué ranura atiende cada petición.
 /// - `srv stop`: el aviso de una petición cancelada, `cancel task, id_task = N`
 ///   (`server_response_reader::stop`,
-///   https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-queue.cpp#L628).
+///   https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/server-queue.cpp#L627).
 ///   Programator cancela cerrando la conexión: la línea dice que el motor se enteró.
 /// - `srv alloc`: los avisos y el error de la caché de conversaciones cuando una no cabe, cuando
 ///   desaloja la más vieja o cuando no puede reservar memoria (`server_prompt_cache::alloc`,
-///   https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/server-slot-sched.cpp#L105,
+///   https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/server-slot-sched.cpp#L105,
 ///   #L126, #L141 y #L145). Dicen que falta memoria, sin citar nada.
 ///
 /// Las dos que cambiaron de función en b12977, `model loaded` (`srv server_run_i`) y `listening
 /// on …` (`srv server_on_li`), no se añaden: son informativas sin ningún dato y no pasarían.
+/// Tampoco las que añade b13368 al arrancar (`srv server_prepa` y `srv server_setup`, en
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/server.cpp#L133, #L149, #L289 y
+/// #L292): avisan de opciones que Programator no pasa (`--service-sock`,
+/// `--no-chat-input-special`) o de modelos codificador-decodificador.
 pub const PERMITIDAS: &[(&str, &str)] = &[
     ("cmn", "common_param"),
     ("cmn", "init"),
@@ -111,6 +116,16 @@ const EXTENSION_DEL_MODELO: &str = ".gguf";
 /// Las comillas con que llama-server cita un texto.
 const COMILLAS: [char; 3] = ['\'', '"', '`'];
 
+/// Los textos fijos de llama-server que llevan comillas sin citar nada, con el componente y la
+/// función que los escriben: se quitan del mensaje antes de mirar si cita algo. El único es el de la
+/// línea de la verbosidad, la única que `common_params_print_info` (`cmn common_param`) escribe
+/// con el nivel informativo: «verbosity = %d (adjust with the \`-lv N\` CLI arg)»
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/common/common.cpp#L427, el mismo texto en
+/// b12977 y en b10993, `common.cpp:406`). Sin quitarlo, la línea no pasaba nunca por sus comillas
+/// invertidas, y `verbosity` de [`CAMPOS`] no llegaba al registro.
+const TEXTOS_FIJOS_CON_COMILLAS: &[(&str, &str, &str)] =
+    &[("cmn", "common_param", " (adjust with the `-lv N` CLI arg)")];
+
 /// La letra del nivel informativo: una línea suya que se queda sin ningún dato no pasa, porque no
 /// dice nada (`I srv llama_server` sin más, que era «model loaded»). Las de aviso y error sí pasan
 /// sin datos: dicen que hubo un aviso o un error.
@@ -123,15 +138,16 @@ pub fn filtrar(linea: &str) -> Option<EventoTecnico> {
     let nivel = nivel(partes.next()?)?;
     let resto = partes.next()?.trim_start();
     let (componente, funcion, mensaje) = componente_y_funcion(resto)?;
+    let mensaje = sin_textos_fijos(componente, funcion, mensaje);
     let es_la_carga = funcion == FUNCION_DE_LA_CARGA;
     if !es_la_carga && mensaje.contains(COMILLAS) {
         return None;
     }
-    let mut campos = campos(mensaje);
-    campos.extend(tiempos(mensaje));
-    campos.extend(cifras_con_etiqueta(mensaje));
+    let mut campos = campos(&mensaje);
+    campos.extend(tiempos(&mensaje));
+    campos.extend(cifras_con_etiqueta(&mensaje));
     let modelo = es_la_carga
-        .then(|| entre_comillas(mensaje))
+        .then(|| entre_comillas(&mensaje))
         .flatten()
         .filter(|citado| citado.ends_with(EXTENSION_DEL_MODELO))
         .map(Identificador::de);
@@ -146,6 +162,16 @@ pub fn filtrar(linea: &str) -> Option<EventoTecnico> {
         campos,
         modelo,
     })
+}
+
+/// El mensaje sin los [`TEXTOS_FIJOS_CON_COMILLAS`] de su componente y su función.
+fn sin_textos_fijos(componente: &str, funcion: &str, mensaje: &str) -> String {
+    TEXTOS_FIJOS_CON_COMILLAS
+        .iter()
+        .filter(|(c, f, _)| *c == componente && *f == funcion)
+        .fold(mensaje.to_string(), |texto, (_, _, fijo)| {
+            texto.replace(fijo, "")
+        })
 }
 
 /// El filtro de una salida entera de llama-server: [`filtrar`] cada línea y, además, no deja pasar
@@ -586,6 +612,118 @@ mod pruebas {
             filtrar("1.02.003.004 I srv          stop: stopping llama-connect..."),
             None
         );
+    }
+
+    /// Las líneas que escribió llama-server b13368, la compilación de fábrica, el 16/12/2026
+    /// (paquete de Linux para CPU, Qwen3-0.6B, dos ranuras): arranque, dos peticiones, una
+    /// cancelada y una que no cabe. Pasan las de la tabla con sus cifras, y no pasan las
+    /// informativas sin datos, las de funciones que no están en la tabla ni la que cita un texto.
+    #[test]
+    fn las_lineas_reales_de_b13368_pasan_con_sus_cifras() {
+        let pasan = [
+            (
+                "0.00.004.520 I cmn  common_param: common_params_print_info: verbosity = 3 \
+                 (adjust with the `-lv N` CLI arg)",
+                ('I', "cmn", "common_param"),
+                vec![("verbosity", 3)],
+            ),
+            (
+                "0.00.380.282 I cmn          init: llama threadpool init, n_threads = 4",
+                ('I', "cmn", "init"),
+                vec![("n_threads", 4)],
+            ),
+            (
+                "0.00.459.801 I srv    load_model: initializing, n_slots = 2, n_ctx_slot = 2048, \
+                 kv_unified = 'false'",
+                ('I', "srv", "load_model"),
+                vec![("n_slots", 2), ("n_ctx_slot", 2048)],
+            ),
+            (
+                "0.01.015.923 I slot       select: id  0 | task -1 | selected slot by LRU, \
+                 n_tokens = 0, t_last = -1",
+                ('I', "slot", "select"),
+                vec![("id", 0), ("task", -1), ("n_tokens", 0)],
+            ),
+            (
+                "0.01.015.966 I slot launch_slot_: id  0 | task 0 | processing task, \
+                 is_child = 0",
+                ('I', "slot", "launch_slot_"),
+                vec![("id", 0), ("task", 0), ("is_child", 0)],
+            ),
+            (
+                "0.01.195.126 I slot print_timing: id  0 | task 0 | prompt eval time =      \
+                 58.56 ms /    15 tokens (    3.90 ms per token,   256.15 tokens per second)",
+                ('I', "slot", "print_timing"),
+                vec![
+                    ("id", 0),
+                    ("task", 0),
+                    ("prompt_eval_ms", 58),
+                    ("prompt_eval_tokens", 15),
+                ],
+            ),
+            (
+                "0.01.195.148 I slot print_timing: id  0 | task 0 |    graphs reused =          7",
+                ('I', "slot", "print_timing"),
+                vec![("id", 0), ("task", 0), ("graphs_reused", 7)],
+            ),
+            (
+                "0.03.352.684 W srv          stop: cancel task, id_task = 18",
+                ('W', "srv", "stop"),
+                Vec::new(),
+            ),
+            (
+                "0.06.372.207 E srv    send_error: task id = 136, error: request (12009 tokens) \
+                 exceeds the available context size (2048 tokens), try increasing it",
+                ('E', "srv", "send_error"),
+                vec![("id", 136)],
+            ),
+            (
+                "0.06.372.228 I slot      release: id  1 | task 136 | stop processing: \
+                 n_tokens = 0, truncated = 0",
+                ('I', "slot", "release"),
+                vec![("id", 1), ("task", 136), ("n_tokens", 0)],
+            ),
+        ];
+        for (linea, cabeza, campos_esperados) in pasan {
+            let (nivel, componente, funcion, campos) = linea_del_motor(filtrar(linea));
+            assert_eq!((nivel, componente, funcion), cabeza, "{linea}");
+            assert_eq!(campos, campos_esperados, "{linea}");
+        }
+        let Some(EventoTecnico::LineaDelMotor { modelo, .. }) = filtrar(
+            "0.00.029.691 I srv    load_model: loading model \
+             '/home/u/modelos/Qwen3-0.6B-Q8_0.gguf'",
+        ) else {
+            panic!("la carga del modelo pasa");
+        };
+        assert_eq!(
+            modelo.as_ref().map(Identificador::como_texto),
+            Some("Qwen3-0.6B-Q8_0.gguf")
+        );
+        for linea in [
+            "0.00.000.584 I srv  llama_server: initializing ...",
+            "0.00.462.830 I srv  server_run_i: model loaded",
+            "0.00.462.954 I srv  server_on_li: listening on http://127.0.0.1:8399",
+            "0.01.199.801 W slot   operator(): id  0 | task 9 | need to evaluate at least 1 \
+             token for each active slot (n_past = 15, task.n_tokens() = 15)",
+            "0.06.373.557 I srv    operator(): operator(): cleaning up before exit...",
+        ] {
+            assert_eq!(filtrar(linea), None, "pasó: {linea}");
+        }
+    }
+
+    /// El texto fijo con comillas de la línea de la verbosidad solo se pasa por alto en esa
+    /// función y entero: otra comilla en la misma línea, o el mismo texto en otra función, siguen
+    /// sin pasar.
+    #[test]
+    fn el_texto_fijo_con_comillas_no_abre_paso_a_otras_comillas() {
+        for linea in [
+            "0.00.004.520 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust \
+             with the `-lv N` CLI arg) 'CENTINELA-ENCARGO-7f3a'",
+            "0.00.004.520 I cmn  common_param: verbosity = 3 (adjust with the `-lv M` CLI arg)",
+            "0.00.004.520 I cmn          init: n_threads = 4 (adjust with the `-lv N` CLI arg)",
+        ] {
+            assert_eq!(filtrar(linea), None, "pasó: {linea}");
+        }
     }
 
     #[test]

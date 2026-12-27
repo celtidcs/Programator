@@ -41,7 +41,7 @@ pub struct Retirada {
 pub fn retirar(fichero: &str, entorno: &Entorno) -> Resultado<Retirada> {
     let ruta = entorno.carpeta_de_modelos.join(fichero);
     let hay_fichero = ruta.is_file();
-    let mut registro = modelo::leer(&entorno.ruta_del_registro)?;
+    let mut registro = modelo::leer_tal_cual(&entorno.ruta_del_registro)?;
     let nombre =
         crate::motor::fichero_de_modelo::nombre_de_modelo(Path::new(fichero)).unwrap_or_default();
     let hay_entrada = registro
@@ -368,6 +368,30 @@ mod pruebas {
         // Ya retirado: la segunda vez no queda nada que retirar.
         let otra_vez = retirar("sobra.gguf", &entorno).unwrap_err().to_string();
         assert!(otra_vez.contains("no está"), "{otra_vez}");
+    }
+
+    /// Retirar un modelo, con su fichero o sin él, no borra del fichero las notas que otra entrada
+    /// midió con un banco anterior.
+    #[test]
+    fn retirar_conserva_las_notas_de_un_banco_anterior() {
+        for con_fichero in [true, false] {
+            let raiz = tempfile::tempdir().unwrap();
+            let entorno = montar(raiz.path());
+            if !con_fichero {
+                std::fs::remove_file(entorno.carpeta_de_modelos.join("sobra.gguf")).unwrap();
+            }
+            let antigua = modelo::pruebas::anadir_una_entrada_de_un_banco_anterior(
+                &entorno.ruta_del_registro,
+            );
+
+            let retirada = retirar("sobra.gguf", &entorno).unwrap();
+
+            assert_eq!(retirada.anotadas, 2, "con fichero: {con_fichero}");
+            assert!(
+                modelo::pruebas::conserva(&entorno.ruta_del_registro, &antigua),
+                "con fichero: {con_fichero}"
+            );
+        }
     }
 
     #[test]

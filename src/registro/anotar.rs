@@ -151,7 +151,12 @@ fn codigo_puntuado_con(encargos: &[ResultadoDeEncargo]) -> Option<CodigoPuntuado
 pub fn anotar(registro: &mut Registro, mut entrada: EntradaDeModelo) -> Anotacion {
     match registro.modelo.iter_mut().find(|e| e.misma_clave(&entrada)) {
         Some(anterior) => {
-            let cambios = cambios(anterior, &entrada);
+            // Las cifras se comparan como se decide con ellas: las notas de un banco anterior
+            // cuentan como sin medir, aunque el fichero las conserve.
+            let cambios = cambios(
+                &anterior.clone().sin_notas_de_un_banco_anterior(),
+                &entrada.clone().sin_notas_de_un_banco_anterior(),
+            );
             if entrada.origen.is_none() {
                 entrada.origen = anterior.origen.take();
             }
@@ -464,7 +469,9 @@ mod pruebas {
     #[test]
     fn el_mismo_modelo_en_la_misma_tarjeta_sustituye_y_dice_que_cambio() {
         let mut registro = Registro::default();
-        let primera = entrada_de_la_tanda(&tanda_completa(), NOMBRE).unwrap();
+        let mut primera = entrada_de_la_tanda(&tanda_completa(), NOMBRE).unwrap();
+        // La tanda de ejemplo es de la 0.11.0; con un banco de ahora cuentan todas las notas.
+        primera.version_programator = VERSION_DE_AHORA.into();
         let mut segunda = primera.clone();
         segunda.tanda = "otra-tanda".into();
         segunda.familias.uso = Some(3.0);
@@ -501,6 +508,96 @@ mod pruebas {
 
         assert_eq!(anotar(&mut registro, otra), Anotacion::Nueva);
         assert_eq!(registro.modelo.len(), 2);
+    }
+
+    /// Una versión con el banco de ahora, que puntúa bien el fichero limpio.
+    const VERSION_DE_AHORA: &str = "1.4.0";
+
+    /// La entrada de la tanda de ejemplo, de la versión `version`, con `uso` en la familia uso y
+    /// `limpio` en el fichero limpio.
+    fn con_notas(version: &str, uso: f64, limpio: f64) -> EntradaDeModelo {
+        let mut entrada = entrada_de_la_tanda(&tanda_completa(), NOMBRE).unwrap();
+        entrada.version_programator = version.into();
+        entrada.familias.uso = Some(uso);
+        entrada
+            .clase
+            .retain(|c| c.clase != FilaDeDesempeno::FicheroLimpio);
+        entrada.clase.push(NotaDeClase {
+            clase: FilaDeDesempeno::FicheroLimpio,
+            nota: Some(limpio),
+            inventados: 0,
+            tokens_por_segundo: None,
+        });
+        entrada
+    }
+
+    /// Lo que dice `cambios` de la familia uso y del fichero limpio.
+    fn de_uso_y_limpio(anotacion: &Anotacion) -> Vec<(QueCambia, Valor, Valor)> {
+        let Anotacion::Sustituye(cambios) = anotacion else {
+            panic!("no sustituye: {anotacion:?}");
+        };
+        cambios
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.que,
+                    QueCambia::Familia(Familia::Uso)
+                        | QueCambia::Clase(FilaDeDesempeno::FicheroLimpio)
+                )
+            })
+            .map(|c| (c.que, c.antes.clone(), c.despues.clone()))
+            .collect()
+    }
+
+    /// Volver a medir un modelo medido antes de la 1.4.0 dice «sin medir → X» en la familia uso y
+    /// en el fichero limpio, como se decide con ellas, aunque el fichero conserve las de entonces.
+    /// Y una tanda de entonces anotada sobre una de ahora no cuenta sus notas como medidas.
+    #[test]
+    fn los_cambios_cuentan_sin_medir_las_notas_de_un_banco_anterior() {
+        let mut registro = Registro::default();
+        anotar(&mut registro, con_notas("1.2.0", 2.8, 5.0));
+
+        let anotacion = anotar(&mut registro, con_notas(VERSION_DE_AHORA, 3.5, 4.0));
+
+        assert_eq!(
+            de_uso_y_limpio(&anotacion),
+            vec![
+                (
+                    QueCambia::Familia(Familia::Uso),
+                    Valor::Cifra(None),
+                    Valor::Cifra(Some(3.5))
+                ),
+                (
+                    QueCambia::Clase(FilaDeDesempeno::FicheroLimpio),
+                    Valor::Cifra(None),
+                    Valor::Cifra(Some(4.0))
+                ),
+            ]
+        );
+        assert_eq!(registro.modelo[0].familias.uso, Some(3.5));
+
+        let anotacion = anotar(&mut registro, con_notas("1.2.0", 2.8, 5.0));
+
+        assert_eq!(
+            de_uso_y_limpio(&anotacion),
+            vec![
+                (
+                    QueCambia::Familia(Familia::Uso),
+                    Valor::Cifra(Some(3.5)),
+                    Valor::Cifra(None)
+                ),
+                (
+                    QueCambia::Clase(FilaDeDesempeno::FicheroLimpio),
+                    Valor::Cifra(Some(4.0)),
+                    Valor::Cifra(None)
+                ),
+            ]
+        );
+        assert_eq!(
+            registro.modelo[0].familias.uso,
+            Some(2.8),
+            "el fichero conserva la nota tal cual"
+        );
     }
 
     fn origen_de_ejemplo() -> Origen {

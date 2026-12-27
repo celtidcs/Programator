@@ -4,8 +4,14 @@
 //! Si `[verificacion.comprobadores]` ya trae uno para `py`, manda ese. Si no, y no está apagado,
 //! se prueba la ruta de `[verificacion] python` o, sin ruta, los nombres de
 //! [`CANDIDATOS_EN_EL_PATH`]; el primero que responde a `--version` es el comprobador. Probar que
-//! responde, y no solo que existe, deja fuera el `python.exe` de la tienda de Windows, que está en
-//! el PATH pero solo abre la tienda.
+//! responde no basta para dejar fuera el alias de la Tienda de Windows (`python.exe` y
+//! `python3.exe` en `WindowsApps`): lanzarlo ya deja un registro del instalador de aplicaciones que
+//! no se borra. Por eso `orden_acotada` no lo lanza nunca por nombre
+//! ([`crate::orden_acotada::programa_sin_el_alias`]): se busca en el PATH sin ejecutar nada y, si
+//! lo primero que hay es el alias, se lanza el Python de verdad que haya detrás con ese nombre, y
+//! si no hay ninguno, ese candidato no responde. Una ruta puesta en `[verificacion]
+//! python`, aunque sea de `WindowsApps`, se prueba tal cual: así se usa el Python de la Tienda
+//! instalado de verdad.
 
 use crate::config::Verificacion;
 

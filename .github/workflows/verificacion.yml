@@ -23,6 +23,13 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # La versión de Python de las pruebas del guion del motor diario, la misma que usa su flujo.
+  VERSION_DE_PYTHON: "3.12"
+
+# Las acciones de terceros van fijadas por el commit de su etiqueta, no por la etiqueta, que se
+# puede mover: actions/checkout v7.0.1, actions/setup-python v7.1.0, Swatinem/rust-cache v2.9.3 y
+# la rama «stable» de dtolnay/rust-toolchain del 2026-12-10 (consultadas en la API de GitHub el
+# 2026-12-17).
 
 jobs:
   norma-mecanica:
@@ -42,27 +49,38 @@ jobs:
     steps:
       - name: Traer el código
         # La v4 ya avisa de que su tiempo de ejecución está descatalogado y GitHub la fuerza a
-        # correr en uno más nuevo. Se fija la mayor publicada para no vivir de un aviso.
-        uses: actions/checkout@v7
+        # correr en uno más nuevo. Se fija la mayor publicada (v7.0.1) para no vivir de un aviso.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Preparar Rust con clippy y rustfmt
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
+          toolchain: stable
           components: clippy, rustfmt
 
       - name: Reutilizar lo ya compilado de tandas anteriores
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Formato
         run: cargo fmt --check
 
       - name: Clippy, sin un solo aviso
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Pruebas
-        run: cargo test
+        run: cargo test --locked
 
       # La norma de integración de aviso-version-github (N2.3): Programator no es un workspace,
       # así que las pruebas de la copia se lanzan aparte, sin dejar target/ dentro de ella.
       - name: Pruebas de la copia de aviso-version-github
-        run: cargo test --manifest-path bibliotecas/aviso-version-github/Cargo.toml --target-dir target/aviso-version-github
+        run: cargo test --locked --manifest-path bibliotecas/aviso-version-github/Cargo.toml --target-dir target/aviso-version-github
+
+      - name: Preparar Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ env.VERSION_DE_PYTHON }}
+
+      # El guion de la comprobación diaria del motor solo se prueba aquí y en su propio flujo, que
+      # corre una vez al día: así un cambio que lo rompa se ve en la propuesta.
+      - name: Pruebas del guion del motor diario
+        run: python -m unittest discover -s herramientas/motor-diario -p "prueba_*.py"

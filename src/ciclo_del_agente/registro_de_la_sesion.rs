@@ -29,6 +29,7 @@ pub(super) fn abrir(
     terminal: &dyn Terminal,
 ) -> Arc<dyn RegistroTecnico> {
     let registro: Arc<dyn RegistroTecnico> = Arc::from(abrir_o_nulo(
+        carpeta,
         &ruta_del_registro(carpeta, &config.agente.nombre),
         terminal,
     ));

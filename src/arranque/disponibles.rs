@@ -175,6 +175,10 @@ fn texto_de_cabida(cabida: &Cabida) -> String {
         } => format!(
             "no cabe: necesita {necesita_mib} MiB de RAM y el tope de ram_maxima_mib es {tope_mib}"
         ),
+        Cabida::NecesitaCapasFijas { arquitectura } => format!(
+            "no se usa: {}",
+            crate::motor::mensajes::necesita_capas_fijas(arquitectura)
+        ),
     }
 }
 

@@ -13,8 +13,8 @@ use crate::plataforma::NOMBRE_DEL_VIGILANTE;
 use crate::protocolo::carpetas::{carpeta_del_gestor, CARPETA_DEL_GESTOR};
 use std::path::{Path, PathBuf};
 
-/// La carpeta del vigilante dentro de `.gestor/`, la misma en la que lo deja Gestor Agentes
-/// (`crates/nucleo/src/proyecto/vigilante.rs`): de ella deduce dónde está `.gestor/`.
+/// La carpeta del vigilante dentro de `.gestor/`, la misma en la que lo deja Gestor Agentes: de ella
+/// deduce dónde está `.gestor/`.
 pub const CARPETA_DEL_VIGILANTE: &str = "vigilante";
 
 /// Cómo se le dice a un agente que lance el vigilante. Sin extensión: así lo escribe también

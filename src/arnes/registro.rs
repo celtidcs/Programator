@@ -25,6 +25,9 @@ use crate::terminal::Terminal;
 /// Un motor que deja por escrito cada vuelta de la conversación antes de devolverla.
 pub struct MotorRegistrado<'a> {
     interno: &'a mut dyn Motor,
+    /// La carpeta de trabajo, dentro de la que va `fichero`: ningún tramo entre las dos se sigue
+    /// si es un enlace.
+    raiz: PathBuf,
     fichero: PathBuf,
     /// Por dónde se avisa, una vez, si no se puede escribir.
     terminal: &'a dyn Terminal,
@@ -36,9 +39,14 @@ pub struct MotorRegistrado<'a> {
 }
 
 impl<'a> MotorRegistrado<'a> {
-    pub fn nuevo(interno: &'a mut dyn Motor, fichero: PathBuf, terminal: &'a dyn Terminal) -> Self {
+    pub fn nuevo(
+        interno: &'a mut dyn Motor,
+        (raiz, fichero): (PathBuf, PathBuf),
+        terminal: &'a dyn Terminal,
+    ) -> Self {
         Self {
             interno,
+            raiz,
             fichero,
             terminal,
             escritos: 0,
@@ -48,7 +56,7 @@ impl<'a> MotorRegistrado<'a> {
     }
 
     fn anotar(&mut self, lineas: &[Value]) {
-        if let Err(e) = anadir_lineas(&self.fichero, lineas) {
+        if let Err(e) = anadir_lineas(&self.raiz, &self.fichero, lineas) {
             if !self.avisado {
                 self.terminal
                     .avisar(&aviso_fallo_al_anotar(&self.fichero, &e));
@@ -155,14 +163,13 @@ fn aviso_fallo_al_anotar(fichero: &std::path::Path, fallo: &std::io::Error) -> S
     )
 }
 
-fn anadir_lineas(fichero: &std::path::Path, lineas: &[Value]) -> std::io::Result<()> {
-    if let Some(padre) = fichero.parent() {
-        std::fs::create_dir_all(padre)?;
-    }
-    let mut abierto = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(fichero)?;
+fn anadir_lineas(
+    raiz: &std::path::Path,
+    fichero: &std::path::Path,
+    lineas: &[Value],
+) -> std::io::Result<()> {
+    let mut abierto =
+        crate::ficheros::abrir_registro(raiz, fichero, crate::ficheros::ModoDelRegistro::Anadir)?;
     for linea in lineas {
         writeln!(abierto, "{linea}")?;
     }
@@ -174,6 +181,22 @@ mod pruebas {
     use super::*;
     use crate::motor::{MotorDoble, SolicitudHerramienta};
     use crate::terminal::TerminalDeMentira;
+
+    /// Un enlace en la ruta del registro de la conversación no se sigue: al fichero del otro lado
+    /// no se le añade nada.
+    #[test]
+    fn la_conversacion_no_se_escribe_en_el_fichero_al_que_apunta_un_enlace() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let victima = carpeta.path().join("victima.txt");
+        std::fs::write(&victima, "DEL USUARIO").unwrap();
+        let ruta = carpeta.path().join("conversacion.jsonl");
+        crate::ficheros::para_pruebas::enlazar_fichero(&victima, &ruta);
+
+        anadir_lineas(carpeta.path(), &ruta, &[Value::from("linea")]).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&victima).unwrap(), "DEL USUARIO");
+        assert_eq!(std::fs::read_to_string(&ruta).unwrap().trim(), "\"linea\"");
+    }
 
     fn mensaje(papel: Papel, contenido: &str) -> Mensaje {
         Mensaje::nuevo(papel, contenido)
@@ -237,7 +260,11 @@ mod pruebas {
             Respuesta::Texto("segunda".into()),
         ]);
         let terminal = TerminalDeMentira::default();
-        let mut registrado = MotorRegistrado::nuevo(&mut doble, fichero.clone(), &terminal);
+        let mut registrado = MotorRegistrado::nuevo(
+            &mut doble,
+            (carpeta.path().to_path_buf(), fichero.clone()),
+            &terminal,
+        );
         let mut conversacion = vec![mensaje(Papel::Usuario, "encargo")];
         registrado.responder(&conversacion).unwrap();
         conversacion.push(mensaje(Papel::Modelo, "primera"));
@@ -264,8 +291,14 @@ mod pruebas {
         std::fs::write(&estorbo, "").unwrap();
         let mut doble = MotorDoble::con_guion(vec![Respuesta::Texto("hecho".into())]);
         let terminal = TerminalDeMentira::default();
-        let mut registrado =
-            MotorRegistrado::nuevo(&mut doble, estorbo.join("conversacion.jsonl"), &terminal);
+        let mut registrado = MotorRegistrado::nuevo(
+            &mut doble,
+            (
+                carpeta_temporal.path().to_path_buf(),
+                estorbo.join("conversacion.jsonl"),
+            ),
+            &terminal,
+        );
         let respuesta = registrado.responder(&[mensaje(Papel::Usuario, "encargo")]);
         assert!(matches!(respuesta, Ok(Respuesta::Texto(ref t)) if t == "hecho"));
     }
@@ -282,7 +315,10 @@ mod pruebas {
         let terminal = TerminalDeMentira::default();
         let mut registrado = MotorRegistrado::nuevo(
             &mut doble,
-            carpeta.path().join("conversacion.jsonl"),
+            (
+                carpeta.path().to_path_buf(),
+                carpeta.path().join("conversacion.jsonl"),
+            ),
             &terminal,
         );
 

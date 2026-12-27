@@ -18,6 +18,13 @@ on:
 permissions:
   contents: write
 
+# Las acciones de terceros van fijadas por el commit de su etiqueta, no por la etiqueta, que se
+# puede mover: actions/checkout v7.0.1, Swatinem/rust-cache v2.9.3 y la rama «stable» de
+# dtolnay/rust-toolchain del 2026-12-10 (consultadas en la API de GitHub el 2026-12-17).
+#
+# Nada de «${{ }}» dentro de un «run:»: lo que viene del evento o de la matriz entra por «env:» y
+# la orden lo lee como variable, para que una etiqueta con comillas o «;» no se cuele en la orden.
+
 jobs:
   empaquetar:
     name: Empaquetar ${{ matrix.sistema }}
@@ -35,45 +42,59 @@ jobs:
             binario: target/release/programator
             paquete: tar.gz
     steps:
+      # Sin dejar el token en .git/config: la compilación ejecuta guiones de terceros (build.rs de
+      # las dependencias) y gh lee el suyo de GH_TOKEN, así que el checkout no necesita guardarlo.
       - name: Traer el código
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Preparar Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
 
       - name: Reutilizar compilación previa
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Compilar binario release
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Traer el vigilante de Gestor Agentes
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          SISTEMA: ${{ matrix.sistema }}
         run: |
-          ./empaquetado/traer-vigilante.ps1 -Sistema "${{ matrix.sistema }}"
+          ./empaquetado/traer-vigilante.ps1 -Sistema $env:SISTEMA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Empaquetar y comprobar contra la lista
         shell: pwsh
+        env:
+          ETIQUETA: ${{ github.ref_name }}
+          BINARIO: ${{ matrix.binario }}
+          SISTEMA: ${{ matrix.sistema }}
         run: |
-          $version = "${{ github.ref_name }}" -replace '^v', ''
-          ./empaquetado/empaquetar.ps1 -Binario "${{ matrix.binario }}" -Sistema "${{ matrix.sistema }}" -Version $version -Salida paquete
+          $version = $env:ETIQUETA -replace '^v', ''
+          ./empaquetado/empaquetar.ps1 -Binario $env:BINARIO -Sistema $env:SISTEMA -Version $version -Salida paquete
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Subir el paquete a la Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          ETIQUETA: ${{ github.ref_name }}
+          SISTEMA: ${{ matrix.sistema }}
+          FORMATO: ${{ matrix.paquete }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $version = $tag -replace '^v', ''
-          $paquete = "paquete/programator-$version-${{ matrix.sistema }}-x86_64.${{ matrix.paquete }}"
-          gh release view $tag *> $null
+          $etiqueta = $env:ETIQUETA
+          $version = $etiqueta -replace '^v', ''
+          $paquete = "paquete/programator-$version-$env:SISTEMA-x86_64.$env:FORMATO"
+          gh release view $etiqueta *> $null
           if ($LASTEXITCODE -ne 0) {
-              Write-Host "La Release $tag no existe: hay que crearla, en borrador y con sus notas, antes de empujar la etiqueta."
+              Write-Host "La Release $etiqueta no existe: hay que crearla, en borrador y con sus notas, antes de empujar la etiqueta."
               exit 1
           }
-          gh release upload $tag $paquete --clobber
+          gh release upload $etiqueta $paquete --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

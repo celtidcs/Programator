@@ -64,18 +64,16 @@ pub fn linea_historico(datos: &DatosDeEncaje) -> String {
 ///
 /// Un fallo aquí **no puede tumbar el arranque**: es un registro de transparencia, no una garantía
 /// funcional. Quien llame decide qué avisar; esta función solo informa del error.
-pub fn registrar(ruta: &Path, linea: &str) -> Resultado<()> {
-    if let Some(padre) = ruta.parent() {
-        crate::ficheros::crear_carpeta(padre)?;
-    }
-    let mut fichero = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(ruta)
-        .map_err(|causa| Error::Escritura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })?;
+///
+/// `ruta` va dentro de la carpeta de trabajo `raiz`, y ningún tramo entre las dos se sigue si es
+/// un enlace ([`crate::ficheros::abrir_registro`]).
+pub fn registrar(raiz: &Path, ruta: &Path, linea: &str) -> Resultado<()> {
+    let mut fichero =
+        crate::ficheros::abrir_registro(raiz, ruta, crate::ficheros::ModoDelRegistro::Anadir)
+            .map_err(|causa| Error::Escritura {
+                ruta: ruta.to_path_buf(),
+                causa,
+            })?;
     writeln!(fichero, "{linea}").map_err(|causa| Error::Escritura {
         ruta: ruta.to_path_buf(),
         causa,
@@ -87,7 +85,9 @@ pub fn registrar(ruta: &Path, linea: &str) -> Resultado<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memoria {
     pub modelo: String,
-    pub capas: u32,
+    /// Las capas que se pidieron a la tarjeta, o `None` si las ajustó `llama-server` y no se
+    /// saben.
+    pub capas: Option<u32>,
     /// Las que midió el banco con este modelo en esta tarjeta.
     pub capas_medidas: Option<u32>,
     /// Las capas del modelo, de su cabecera GGUF.
@@ -98,6 +98,10 @@ pub struct Memoria {
 }
 
 use crate::unidades::SIN_MEDIR;
+
+/// Lo que dice la línea de memoria de las capas cuando las ajustó `llama-server`: Programator no
+/// sabe cuántas subió.
+const CAPAS_QUE_AJUSTO_EL_MOTOR: &str = "las capas que ajustó llama-server en la tarjeta";
 
 /// La línea de memoria de una entrega: modelo, capas en la tarjeta, VRAM libre antes de cargar,
 /// VRAM que ocupa el motor y VRAM libre al terminar. Se separa con `·` y nunca con `|`: el banco
@@ -110,12 +114,13 @@ pub fn linea_de_memoria(memoria: &Memoria) -> String {
     };
     // El motor cuenta la capa de salida como una más: con todo el modelo en la tarjeta pide
     // `total + 1` capas (o 99, por «todas»), y «34 de 33» parecería un error.
-    let capas = match memoria.capas_totales {
-        Some(total) if memoria.capas > total => {
+    let capas = match (memoria.capas, memoria.capas_totales) {
+        (None, _) => CAPAS_QUE_AJUSTO_EL_MOTOR.to_string(),
+        (Some(capas), Some(total)) if capas > total => {
             format!("las {total} capas y la de salida en la tarjeta")
         }
-        Some(total) => format!("{} de {total} capas en la tarjeta", memoria.capas),
-        None => format!("{} capas en la tarjeta", memoria.capas),
+        (Some(capas), Some(total)) => format!("{capas} de {total} capas en la tarjeta"),
+        (Some(capas), None) => format!("{capas} capas en la tarjeta"),
     };
     format!(
         "Memoria: {} · {capas} · libre antes de cargar: {} · ocupa el motor: {} · libre al \
@@ -132,11 +137,12 @@ pub fn linea_de_memoria(memoria: &Memoria) -> String {
 /// capas más la de salida), porque el banco puede haber guardado 99 por «todas».
 pub fn aviso_menos_capas(memoria: &Memoria) -> Option<String> {
     let medidas = memoria.capas_medidas?;
+    let usadas = memoria.capas?;
     let acotar = |capas: u32| match memoria.capas_totales {
         Some(total) => capas.min(total.saturating_add(1)),
         None => capas,
     };
-    let (usadas, medidas) = (acotar(memoria.capas), acotar(medidas));
+    let (usadas, medidas) = (acotar(usadas), acotar(medidas));
     (usadas < medidas).then(|| {
         format!(
             "⚠️ No cabían todas las capas: hay {usadas} en la tarjeta y el banco midió este \
@@ -162,6 +168,22 @@ pub fn mensaje_fallo_registrar(ruta: &Path, error: &Error) -> String {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    /// Un enlace en la ruta del historial no se sigue: al fichero del otro lado no se le añade
+    /// nada.
+    #[test]
+    fn el_historial_no_escribe_en_el_fichero_al_que_apunta_un_enlace() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let victima = carpeta.path().join("victima.txt");
+        std::fs::write(&victima, "DEL USUARIO").unwrap();
+        let ruta = carpeta.path().join("encaje.log");
+        crate::ficheros::para_pruebas::enlazar_fichero(&victima, &ruta);
+
+        registrar(carpeta.path(), &ruta, "linea").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&victima).unwrap(), "DEL USUARIO");
+        assert_eq!(std::fs::read_to_string(&ruta).unwrap().trim(), "linea");
+    }
 
     fn gpu_de_prueba() -> Gpu {
         Gpu {
@@ -228,7 +250,7 @@ mod pruebas {
         let carpeta = tempfile::tempdir().unwrap();
         let ruta = carpeta.path().join("sub").join("encaje-historico.log");
 
-        registrar(&ruta, "primera línea").unwrap();
+        registrar(carpeta.path(), &ruta, "primera línea").unwrap();
 
         let contenido = std::fs::read_to_string(&ruta).unwrap();
         assert_eq!(contenido, "primera línea\n");
@@ -239,8 +261,8 @@ mod pruebas {
         let carpeta = tempfile::tempdir().unwrap();
         let ruta = carpeta.path().join("encaje-historico.log");
 
-        registrar(&ruta, "primer arranque").unwrap();
-        registrar(&ruta, "segundo arranque").unwrap();
+        registrar(carpeta.path(), &ruta, "primer arranque").unwrap();
+        registrar(carpeta.path(), &ruta, "segundo arranque").unwrap();
 
         let contenido = std::fs::read_to_string(&ruta).unwrap();
         assert_eq!(contenido, "primer arranque\nsegundo arranque\n");
@@ -264,7 +286,7 @@ mod pruebas {
     fn memoria() -> Memoria {
         Memoria {
             modelo: "devstral".to_string(),
-            capas: 41,
+            capas: Some(41),
             capas_medidas: Some(41),
             capas_totales: Some(40),
             libre_antes_mib: Some(15_000),
@@ -288,7 +310,7 @@ mod pruebas {
     #[test]
     fn con_parte_del_modelo_en_la_tarjeta_dice_cuantas_de_cuantas() {
         let linea = linea_de_memoria(&Memoria {
-            capas: 32,
+            capas: Some(32),
             ..memoria()
         });
         assert!(
@@ -302,7 +324,7 @@ mod pruebas {
         // Sin la de salida, el modelo no está entero en la tarjeta: «las 40 capas y la de salida»
         // sería mentira.
         let linea = linea_de_memoria(&Memoria {
-            capas: 40,
+            capas: Some(40),
             ..memoria()
         });
         assert!(
@@ -314,7 +336,10 @@ mod pruebas {
     #[test]
     fn con_todo_el_modelo_en_la_tarjeta_no_dice_mas_capas_que_el_total() {
         for capas in [41, 99] {
-            let linea = linea_de_memoria(&Memoria { capas, ..memoria() });
+            let linea = linea_de_memoria(&Memoria {
+                capas: Some(capas),
+                ..memoria()
+            });
             assert!(
                 linea.contains("· las 40 capas y la de salida en la tarjeta ·"),
                 "{linea}"
@@ -339,7 +364,7 @@ mod pruebas {
     fn con_menos_capas_que_las_medidas_se_avisa_y_con_las_mismas_no() {
         assert_eq!(aviso_menos_capas(&memoria()), None);
         let menos = Memoria {
-            capas: 30,
+            capas: Some(30),
             ..memoria()
         };
         let aviso = aviso_menos_capas(&menos).unwrap();
@@ -363,5 +388,21 @@ mod pruebas {
             ..memoria()
         };
         assert_eq!(aviso_menos_capas(&todas), None);
+    }
+
+    /// Cuando las capas las ajustó llama-server, Programator no sabe cuántas subió: la línea lo
+    /// dice sin inventar una cifra, y no avisa de menos capas que las medidas.
+    #[test]
+    fn con_las_capas_que_ajusto_el_motor_no_se_inventa_ninguna_cifra() {
+        let ajustadas = Memoria {
+            capas: None,
+            ..memoria()
+        };
+        let linea = linea_de_memoria(&ajustadas);
+        assert!(
+            linea.contains("· las capas que ajustó llama-server en la tarjeta ·"),
+            "{linea}"
+        );
+        assert_eq!(aviso_menos_capas(&ajustadas), None);
     }
 }

@@ -5,43 +5,31 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-
-use super::SinArrancar;
+use super::{cuenta_en_disco, SinArrancar};
 use crate::error::Resultado;
-use crate::ficheros;
 use crate::motor::compilacion::NumeroDeCompilacion;
 
 /// El nombre del fichero, en la carpeta de las herramientas.
 pub const NOMBRE_DE_LA_CUENTA: &str = "motor-sin-arrancar.toml";
 
-#[derive(Debug, Deserialize)]
-struct CuentaCruda {
-    compilacion: String,
-    veces: u32,
-}
-
 /// La cuenta que dice `texto`; `None` si no se entiende, que es como no tener ninguna: a lo sumo
 /// se vuelve a empezar a contar.
 pub fn leer_texto(texto: &str) -> Option<SinArrancar> {
-    let cruda = toml::from_str::<CuentaCruda>(texto).ok()?;
-    Some(SinArrancar {
-        compilacion: NumeroDeCompilacion::desde_texto(&cruda.compilacion)?,
-        veces: cruda.veces,
-    })
+    cuenta_en_disco::leer_texto(texto).map(como_cuenta)
+}
+
+fn como_cuenta((compilacion, veces): (NumeroDeCompilacion, u32)) -> SinArrancar {
+    SinArrancar { compilacion, veces }
 }
 
 /// El texto del fichero con `cuenta`.
 pub fn componer(cuenta: SinArrancar) -> String {
-    format!(
+    let explicacion = format!(
         "# Comprobaciones seguidas en que la compilación descargada del motor no arrancó. La\n\
-         # escribe Programator: a las {} la rechaza; borra el fichero para empezar de cero.\n\
-         compilacion = \"{}\"\n\
-         veces = {}\n",
-        super::VECES_SIN_ARRANCAR_PARA_RECHAZAR,
-        cuenta.compilacion,
-        cuenta.veces
-    )
+         # escribe Programator: a las {} la rechaza; borra el fichero para empezar de cero.\n",
+        super::VECES_SIN_ARRANCAR_PARA_RECHAZAR
+    );
+    cuenta_en_disco::componer(&explicacion, cuenta.compilacion, cuenta.veces)
 }
 
 fn ruta(carpeta: &Path) -> PathBuf {
@@ -50,19 +38,15 @@ fn ruta(carpeta: &Path) -> PathBuf {
 
 /// La cuenta guardada en `carpeta`; `None` si no hay fichero o no se entiende.
 pub fn leer(carpeta: &Path) -> Option<SinArrancar> {
-    std::fs::read_to_string(ruta(carpeta))
-        .ok()
-        .and_then(|texto| leer_texto(&texto))
+    cuenta_en_disco::leer(&ruta(carpeta)).map(como_cuenta)
 }
 
 /// Guarda `cuenta` en `carpeta`, o borra el fichero si es `None`.
 ///
-/// Errores: los de escribir o borrar el fichero, con su ruta.
+/// Errores: los de escribir o borrar el fichero, con su ruta; si no se pudo escribir, sigue la que
+/// había.
 pub fn guardar(carpeta: &Path, cuenta: Option<SinArrancar>) -> Resultado<()> {
-    match cuenta {
-        Some(cuenta) => ficheros::escribir(&ruta(carpeta), &componer(cuenta)),
-        None => ficheros::borrar_fichero_si_existe(&ruta(carpeta)),
-    }
+    cuenta_en_disco::guardar(&ruta(carpeta), cuenta.map(componer))
 }
 
 #[cfg(test)]
@@ -87,6 +71,21 @@ mod pruebas {
         assert!(!carpeta.path().join(NOMBRE_DE_LA_CUENTA).exists());
         // Borrar sin fichero no es un error.
         guardar(carpeta.path(), None).unwrap();
+    }
+
+    /// Se escribe de una vez: si no se puede, sigue la cuenta de antes.
+    #[test]
+    fn se_escribe_entera_o_sigue_la_de_antes() {
+        let carpeta = tempfile::tempdir().unwrap();
+        guardar(carpeta.path(), Some(dos_de_la_b200())).unwrap();
+        let temporal = crate::ficheros::ruta_del_temporal(&ruta(carpeta.path()));
+        std::fs::create_dir_all(temporal.join("dentro")).unwrap();
+        let tres = SinArrancar {
+            veces: 3,
+            ..dos_de_la_b200()
+        };
+        assert!(guardar(carpeta.path(), Some(tres)).is_err());
+        assert_eq!(leer(carpeta.path()), Some(dos_de_la_b200()));
     }
 
     #[test]

@@ -47,6 +47,8 @@ pub struct MotoresDelCiclo<'a> {
     /// El motor instalado: un modelo que no carga no se elige para ninguna clase. Se le pregunta
     /// su compilación solo si hace falta elegir.
     motor: MotorDelEquipo,
+    /// La carpeta de trabajo, dentro de la que va `historial`.
+    carpeta: PathBuf,
     /// Dónde se anota la línea de memoria de cada encargo.
     historial: PathBuf,
     /// Por dónde se avisa de lo que no impide atender: un registro ilegible, una memoria sin anotar.
@@ -78,6 +80,7 @@ impl<'a> MotoresDelCiclo<'a> {
             tarjeta: describir_gpu().map(|gpu| gpu.nombre),
             en_modelos,
             motor: MotorDelEquipo::de_la_configuracion(config),
+            carpeta: carpeta.to_path_buf(),
             historial: ruta_del_encaje_historico(carpeta, &config.agente.nombre),
             terminal,
             registro_tecnico: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
@@ -197,7 +200,7 @@ impl Motores for MotoresDelCiclo<'_> {
             let propio = servidor.as_ref()?;
             let modelo = nombre_del_fichero(propio.modelo());
             Memoria {
-                capas: propio.capas_gpu(),
+                capas: propio.capas_gpu().numero(),
                 capas_medidas: self
                     .tarjeta
                     .as_deref()
@@ -212,9 +215,11 @@ impl Motores for MotoresDelCiclo<'_> {
         };
         let linea = encaje_historico::linea_de_memoria(&memoria);
         let marca = crate::protocolo::marca_de_tiempo_actual();
-        if let Err(fallo) =
-            encaje_historico::registrar(&self.historial, &format!("{marca} · {linea}"))
-        {
+        if let Err(fallo) = encaje_historico::registrar(
+            &self.carpeta,
+            &self.historial,
+            &format!("{marca} · {linea}"),
+        ) {
             self.terminal
                 .avisar(&encaje_historico::mensaje_fallo_registrar(
                     &self.historial,

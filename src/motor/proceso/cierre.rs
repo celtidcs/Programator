@@ -1,14 +1,16 @@
-//! Cierre ordenado ante Ctrl+C: mata el `llama-server` que arrancó Programator antes de salir.
+//! Cierre ordenado ante Ctrl+C o una señal de terminar: mata el `llama-server` que arrancó
+//! Programator antes de salir y anota en el registro de la sesión qué llegó.
 //!
 //! Guarda en un registro global el servidor propio vivo y, al llegar la señal, lo mata y espera.
 
+use crate::arbol_de_procesos::Interrupcion;
 use crate::error::{Error, Resultado};
 use crate::registro_tecnico::eventos::FinDeLaSesion;
 use crate::registro_tecnico::{EventoTecnico, RegistroTecnico};
 use std::process::Child;
 use std::sync::{Arc, Mutex, Weak};
 
-/// Dónde anota el cierre por Ctrl+C que la sesión terminó así. El manejador se instala antes de
+/// Dónde anota el cierre ordenado cómo terminó la sesión. El manejador se instala antes de
 /// que exista el registro de la sesión (`sesion.log` necesita la carpeta de trabajo), así que el
 /// registro se le entrega después, con [`anotar_el_cierre_en`]. Sin registro entregado, como en el
 /// banco, no se anota nada.
@@ -16,7 +18,7 @@ type RanuraDelRegistro = Mutex<Option<Arc<dyn RegistroTecnico>>>;
 
 static REGISTRO_DE_LA_SESION: RanuraDelRegistro = Mutex::new(None);
 
-/// Entrega al cierre por Ctrl+C el registro de la sesión, para que anote en él que terminó así.
+/// Entrega al cierre ordenado el registro de la sesión, para que anote en él cómo terminó.
 pub fn anotar_el_cierre_en(registro: Arc<dyn RegistroTecnico>) {
     match REGISTRO_DE_LA_SESION.lock() {
         Ok(mut ranura) => *ranura = Some(registro),
@@ -24,16 +26,26 @@ pub fn anotar_el_cierre_en(registro: Arc<dyn RegistroTecnico>) {
     }
 }
 
-/// Anota en el registro de `ranura`, si hay uno, que la sesión terminó por Ctrl+C. Recibe la
-/// ranura para poder probarla sin tocar la global.
-fn anotar_el_fin_por_ctrl_c(ranura: &RanuraDelRegistro) {
+/// Cómo terminó la sesión, según lo que la interrumpió.
+fn fin_por(interrupcion: Interrupcion) -> FinDeLaSesion {
+    match interrupcion {
+        Interrupcion::CtrlC => FinDeLaSesion::PorCtrlC,
+        Interrupcion::SenalDeTerminar => FinDeLaSesion::PorSenalDeTerminar,
+        Interrupcion::CierreDeLaTerminal => FinDeLaSesion::PorCierreDeLaTerminal,
+        Interrupcion::AvisoDeLaConsola => FinDeLaSesion::PorAvisoDeLaConsola,
+    }
+}
+
+/// Anota en el registro de `ranura`, si hay uno, que la sesión terminó por `interrupcion`. Recibe
+/// la ranura para poder probarla sin tocar la global.
+fn anotar_el_fin(ranura: &RanuraDelRegistro, interrupcion: Interrupcion) {
     let registro = match ranura.lock() {
         Ok(guardia) => guardia.clone(),
         Err(envenenado) => envenenado.into_inner().clone(),
     };
     if let Some(registro) = registro {
         registro.anotar(EventoTecnico::SesionTerminada {
-            fin: FinDeLaSesion::PorCtrlC,
+            fin: fin_por(interrupcion),
         });
     }
 }
@@ -55,22 +67,55 @@ pub(super) type Compartido = Arc<Mutex<Option<Child>>>;
 /// `ServidorLocal`— se suelta, `upgrade()` empieza a devolver `None` sin que nadie tenga que
 /// acordarse de limpiar esta ranura a mano.
 ///
+/// La de Programator es [`REGISTRO_CIERRE`]; las pruebas usan una propia, para que ningún
+/// `ServidorLocal::arrancar` de otra prueba en paralelo la pise.
+struct RanuraDelCierre(Mutex<Option<Weak<Mutex<Option<Child>>>>>);
+
+impl RanuraDelCierre {
+    const fn vacia() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// Apunta la ranura al servidor recién arrancado.
+    fn apuntar(&self, compartido: &Compartido) {
+        let debil = Arc::downgrade(compartido);
+        match self.0.lock() {
+            Ok(mut ranura) => *ranura = Some(debil),
+            Err(envenenado) => *envenenado.into_inner() = Some(debil),
+        }
+    }
+
+    /// Lo que ocurre de verdad al recibir Ctrl+C: si la ranura apunta a un servidor que sigue vivo
+    /// (no se soltó ya por las buenas), lo mata y espera a que termine.
+    fn cerrar(&self) {
+        let debil = match self.0.lock() {
+            Ok(guardia) => guardia.clone(),
+            Err(envenenado) => envenenado.into_inner().clone(),
+        };
+
+        let Some(debil) = debil else { return };
+        let Some(compartido) = debil.upgrade() else {
+            return;
+        };
+
+        if let Some(hijo) = tomar_hijo(&compartido) {
+            matar_y_esperar(hijo);
+        }
+    }
+}
+
 /// Vive como estático porque el manejador de Ctrl+C (instalado una sola vez, en
 /// `registrar_cierre_ordenado`) se registra antes de que exista ningún `ServidorLocal`, y necesita
 /// un sitio fijo desde el que alcanzar al que se arranque después, sin que nadie tenga que
 /// pasárselo a mano por en medio de código que no tiene por qué saber que existe.
-static REGISTRO_CIERRE: Mutex<Option<Weak<Mutex<Option<Child>>>>> = Mutex::new(None);
+static REGISTRO_CIERRE: RanuraDelCierre = RanuraDelCierre::vacia();
 
 /// Apunta el registro de cierre al servidor recién arrancado. Visible solo dentro de
 /// `motor::proceso` a propósito: la única forma de llegar hasta aquí desde fuera es
 /// `ServidorLocal::arrancar`, así que un servidor que Programator no arrancó jamás puede acabar en
 /// esta ranura.
 pub(super) fn registrar_para_cierre_ordenado(compartido: &Compartido) {
-    let debil = Arc::downgrade(compartido);
-    match REGISTRO_CIERRE.lock() {
-        Ok(mut ranura) => *ranura = Some(debil),
-        Err(envenenado) => *envenenado.into_inner() = Some(debil),
-    }
+    REGISTRO_CIERRE.apuntar(compartido);
 }
 
 /// Saca el `Child`, si sigue ahí, del hueco compartido con quien lo posee. Usada tanto por
@@ -83,65 +128,50 @@ pub(super) fn tomar_hijo(compartido: &Compartido) -> Option<Child> {
     }
 }
 
-/// Mata y espera a `hijo`. Si ya había muerto por su cuenta, matarlo falla y no importa: el
-/// objetivo es no dejarlo huérfano, no que la llamada a `kill` tenga éxito.
+/// Mata y espera a `hijo`, con lo que él lanzó (en Windows eso lo hace el Job del servidor). Si ya
+/// había muerto por su cuenta, se mata lo que dejó en marcha y se recoge; matarlo a él falla y no
+/// importa: el objetivo es no dejarlo huérfano, no que la llamada a `kill` tenga éxito.
 pub(super) fn matar_y_esperar(mut hijo: Child) {
-    let _ = hijo.kill();
+    if let Ok(Some(_)) = crate::arbol_de_procesos::recoger_si_termino(&mut hijo) {
+        return;
+    }
+    crate::arbol_de_procesos::matar_con_lo_que_lanzo(&mut hijo);
     let _ = hijo.wait();
 }
 
-/// Lo que ocurre de verdad al recibir Ctrl+C: si Programator arrancó un servidor y sigue vivo
-/// (no se soltó ya por las buenas), lo mata y espera a que termine antes de devolver el control.
+/// Lo que ocurre de verdad al recibir Ctrl+C: si Programator arrancó un servidor y sigue vivo,
+/// lo mata y espera a que termine antes de devolver el control.
 ///
-/// Separada de `registrar_cierre_ordenado` para poder probarla llamándola directamente, sin
-/// necesidad de disparar una señal real ni de depender de que un proceso solo pueda instalar un
-/// manejador de `ctrlc` una vez: eso haría que, en la suite de pruebas, la primera prueba que lo
-/// registrara dejara sin poder registrarlo a todas las demás.
+/// La lógica vive en [`RanuraDelCierre::cerrar`], que se prueba con una ranura propia: así no hace
+/// falta disparar una señal real, ni depender de que un proceso solo pueda instalar un manejador
+/// de `ctrlc` una vez, ni compartir la ranura global con las demás pruebas.
 fn manejar_cierre_ordenado() {
-    let debil = match REGISTRO_CIERRE.lock() {
-        Ok(guardia) => guardia.clone(),
-        Err(envenenado) => envenenado.into_inner().clone(),
-    };
-
-    let Some(debil) = debil else { return };
-    let Some(compartido) = debil.upgrade() else {
-        return;
-    };
-
-    if let Some(hijo) = tomar_hijo(&compartido) {
-        matar_y_esperar(hijo);
-    }
+    REGISTRO_CIERRE.cerrar();
 }
 
-/// El código con que sale Programator tras Ctrl+C: 128 + 2 (SIGINT), la convención de las shells
-/// para «terminado por una interrupción», que es como lo leen los guiones que lo lanzan.
-const CODIGO_DE_SALIDA_POR_CTRL_C: i32 = 130;
+/// Lo que se hace al recibir Ctrl+C o una señal de terminar, antes de salir: matar el motor propio
+/// y anotar qué llegó.
+fn cerrar_por(interrupcion: Interrupcion) {
+    manejar_cierre_ordenado();
+    anotar_el_fin(&REGISTRO_DE_LA_SESION, interrupcion);
+}
 
-/// Instala el manejador de Ctrl+C, una sola vez por proceso (una segunda llamada falla: así lo hace
-/// `ctrlc`, y es la señal de que algo en el arranque de Programator lo está llamando dos veces).
+/// Entrega el cierre ordenado al manejador de Ctrl+C y de las señales de terminar
+/// (`arbol_de_procesos::al_interrumpir`), que es uno solo por proceso y también reenvía la
+/// interrupción a las órdenes que van en su propio grupo; tras el cierre, Programator sale con el
+/// código de la señal que llegó. Una sola vez por proceso: una segunda llamada falla, y es la señal
+/// de que algo en el arranque de Programator lo está llamando dos veces.
 ///
-/// **Por qué `ctrlc` y no `SetConsoleCtrlHandler` a mano:** esta última es una API de Win32 que solo
-/// se puede llamar con `unsafe`, prohibido en todo el proyecto salvo dentro de dependencias ya
-/// auditadas; `ctrlc` hace exactamente esa llamada por dentro, con una interfaz seguro y además
-/// portable a Unix, por si Programator corre alguna vez fuera de Windows.
-///
-/// **Qué no cubre esto:** `ctrlc` solo engancha Ctrl+C (y Ctrl+Break) en la consola. Cerrar la
-/// ventana de la consola con el ratón, matar el proceso desde el Administrador de tareas, o un
-/// apagado/cierre de sesión de Windows mandan `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT` o
-/// `CTRL_SHUTDOWN_EVENT` (o, en el caso del Administrador de tareas, ninguna señal en absoluto:
-/// termina el proceso directamente). `ctrlc` 3.x no engancha esos otros eventos, así que por esos
-/// caminos el servidor arrancado por Programator seguiría sobreviviendo con el modelo cargado en
-/// VRAM. Queda dicho aquí y en el informe de la tarea: esta solución cierra el camino más común
-/// (Ctrl+C en la terminal), no todos los caminos posibles.
+/// **Qué cubre en cada sistema.** En Linux, Ctrl+C, `SIGTERM` (`kill`) y `SIGHUP` (se cerró la
+/// terminal), y el registro dice cuál llegó. Contra `kill -9`, que no se puede atender, el motor
+/// muere igual por el lanzador ligado (`arbol_de_procesos::ligado`). En Windows, el manejador de
+/// la consola de `ctrlc` atiende el aviso que llegue sin decir cuál es (en ctrlc 3.5.2,
+/// `src/platform/windows/mod.rs`, `os_handler` no mira el tipo), y el registro lo anota como un
+/// aviso de la consola. Matar el proceso desde el Administrador de tareas no manda ningún aviso:
+/// termina el proceso directamente, y el motor muere igual porque su Job se cierra con Programator
+/// (`arbol_de_procesos`).
 pub fn registrar_cierre_ordenado() -> Resultado<()> {
-    ctrlc::set_handler(|| {
-        manejar_cierre_ordenado();
-        anotar_el_fin_por_ctrl_c(&REGISTRO_DE_LA_SESION);
-        // El manejador de `ctrlc` sustituye al de Windows, que por defecto sí termina el proceso;
-        // sin esta llamada, Ctrl+C dejaría de cerrar Programator y solo correría esta limpieza.
-        std::process::exit(CODIGO_DE_SALIDA_POR_CTRL_C);
-    })
-    .map_err(|causa| {
+    crate::arbol_de_procesos::al_interrumpir(cerrar_por).map_err(|causa| {
         Error::Configuracion(crate::motor::mensajes::manejador_de_ctrl_c_sin_instalar(
             &causa,
         ))
@@ -153,43 +183,55 @@ mod pruebas {
     use super::*;
     use crate::motor::proceso::pruebas::MataAlSoltar;
 
-    /// Ctrl+C deja «sesión terminada: por Ctrl+C» en el registro entregado; sin registro, nada.
+    /// Cada interrupción deja en el registro entregado la suya; sin registro, nada.
     #[test]
-    fn el_cierre_por_ctrl_c_anota_que_termino_la_sesion() {
+    fn el_cierre_anota_lo_que_llego() {
         let vacia: RanuraDelRegistro = Mutex::new(None);
-        anotar_el_fin_por_ctrl_c(&vacia);
+        anotar_el_fin(&vacia, Interrupcion::CtrlC);
 
         let registro = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
         let entregado: Arc<dyn RegistroTecnico> = registro.clone();
         let ranura: RanuraDelRegistro = Mutex::new(Some(entregado));
-        anotar_el_fin_por_ctrl_c(&ranura);
+        for interrupcion in [
+            Interrupcion::CtrlC,
+            Interrupcion::SenalDeTerminar,
+            Interrupcion::CierreDeLaTerminal,
+            Interrupcion::AvisoDeLaConsola,
+        ] {
+            anotar_el_fin(&ranura, interrupcion);
+        }
 
         assert_eq!(
             registro.lineas(),
-            vec!["- programator I sesión terminada: por Ctrl+C"]
+            vec![
+                "- programator I sesión terminada: por Ctrl+C",
+                "- programator I sesión terminada: por una señal de terminar (SIGTERM)",
+                "- programator I sesión terminada: por el cierre de la terminal (SIGHUP)",
+                "- programator I sesión terminada: por un aviso de la consola (Ctrl+C, \
+                 Ctrl+Break o su cierre)",
+            ]
         );
     }
 
-    // Los tres casos de `manejar_cierre_ordenado` viven en una sola prueba, a propósito: la
-    // función toca `REGISTRO_CIERRE`, que es un estático compartido por todo el binario de
-    // pruebas. `cargo test` corre las pruebas en paralelo, así que dos pruebas separadas que
-    // registraran ahí cada una lo suyo podrían pisarse la una a la otra (la segunda sobrescribe
-    // la ranura antes de que la primera la lea) y producir un fallo que no depende del código,
-    // sino de qué hilo gane la carrera. Con todo secuencial en una única prueba, esa carrera no
-    // puede darse.
+    // Los tres casos del cierre usan una ranura propia, no `REGISTRO_CIERRE`: esa la apunta
+    // cualquier `ServidorLocal::arrancar`, también el de otra prueba que corra en paralelo, y si
+    // lo hiciera entre apuntar y cerrar, el cierre mataría el servidor de la otra prueba y no el
+    // de esta.
     #[test]
     fn el_cierre_ordenado_distingue_nada_registrado_servidor_ya_suelto_y_servidor_vivo() {
+        let ranura = RanuraDelCierre::vacia();
+
         // Caso 1: nada registrado todavía. No debe entrar en pánico ni fallar.
-        manejar_cierre_ordenado();
+        ranura.cerrar();
 
         // Caso 2: un servidor que ya se soltó por las buenas (su `Drop` ya corrió). El `Weak` no
         // puede subir a `Arc`, así que no hay nada que matar.
         {
             let compartido: Compartido = std::sync::Arc::new(std::sync::Mutex::new(None));
-            registrar_para_cierre_ordenado(&compartido);
+            ranura.apuntar(&compartido);
             drop(compartido);
 
-            manejar_cierre_ordenado();
+            ranura.cerrar();
         }
 
         // Caso 3: un servidor de verdad, todavía vivo. Un proceso que tarda treinta segundos vive
@@ -203,9 +245,9 @@ mod pruebas {
         let _guardia = MataAlSoltar(pid);
 
         let compartido: Compartido = std::sync::Arc::new(std::sync::Mutex::new(Some(hijo)));
-        registrar_para_cierre_ordenado(&compartido);
+        ranura.apuntar(&compartido);
 
-        manejar_cierre_ordenado();
+        ranura.cerrar();
 
         assert!(
             compartido.lock().unwrap().is_none(),

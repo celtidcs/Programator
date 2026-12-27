@@ -3,7 +3,7 @@
 
 use super::{
     causa_del_arranque, con_todo_el_reparto, ventana_de_las_propiedades, CausaDelFallo, Sondas,
-    VentanaDelMotor, OPCION_DE_AYUDA,
+    VentanaDelMotor, CAPAS_DE_LA_PRUEBA_DE_OPCIONES, OPCION_DE_AYUDA,
 };
 use crate::config::MotorConfig;
 use crate::motor::clave::ClaveDelMotor;
@@ -132,8 +132,14 @@ impl<'a> SondasDelMotor<'a> {
     /// reparto que no es el suyo.
     fn acepta_todas_las_opciones(&self) -> Result<(), CausaDelFallo> {
         let (probada, en_cpu) = con_todo_el_reparto(self.config);
-        let mut linea =
-            proceso::linea_de_arranque(&probada, self.binario, self.modelo, 0, en_cpu).into_iter();
+        let mut linea = proceso::linea_de_arranque(
+            &probada,
+            self.binario,
+            self.modelo,
+            CAPAS_DE_LA_PRUEBA_DE_OPCIONES,
+            en_cpu,
+        )
+        .into_iter();
         let programa = linea.next().ok_or(CausaDelFallo::NoArranca)?;
         let argumentos: Vec<String> = linea.chain([OPCION_DE_AYUDA.to_string()]).collect();
         let carpeta = self
@@ -178,7 +184,10 @@ impl Sondas for SondasDelMotor<'_> {
             return Err(CausaDelFallo::PuertoOcupado);
         }
         let gpu = hardware::describir_gpu();
-        let resolucion = encaje::resolver(self.config, self.modelo, gpu.as_ref(), None);
+        // Quien empieza la comprobación ya miró que con esta configuración se carga
+        // (`por_que_no_se_puede_empezar`); si entre tanto cambió la tarjeta, no se lanza nada.
+        let resolucion = encaje::resolver(self.config, self.modelo, gpu.as_ref(), None)
+            .map_err(|_| CausaDelFallo::NoArranca)?;
         let reparto = Reparto {
             capas_gpu: resolucion.capas,
             en_cpu: resolucion.en_cpu,
@@ -289,6 +298,8 @@ fn propiedades_de(url_base: &str, clave: &ClaveDelMotor) -> Option<serde_json::V
 mod pruebas {
     use super::*;
     use crate::motor::comprobacion::{Estado, Punto};
+    use crate::plataforma::ordenes_de_prueba::escribir_guion_ejecutable;
+    use crate::red::puerto_sin_escucha::PuertoSinEscucha;
 
     /// Un servidor local que contesta una sola petición con `cuerpo` y devuelve la petición que
     /// recibió, cabeceras incluidas.
@@ -565,7 +576,8 @@ mod pruebas {
         let modelo = carpeta.path().join("m.gguf");
         std::fs::write(&modelo, b"no es un gguf").unwrap();
         let mut config = configuracion_de_prueba();
-        config.puerto = puerto_libre();
+        let libre = puerto_libre();
+        config.puerto = libre.numero();
         let mut sondas =
             SondasDelMotor::nuevas(&config, &binario, &modelo, ClaveDelMotor::de_texto("c"));
         assert_eq!(sondas.arrancar(), Err(CausaDelFallo::OpcionRechazada));
@@ -580,7 +592,8 @@ mod pruebas {
         let modelo = carpeta.path().join("m.gguf");
         std::fs::write(&modelo, b"no es un gguf").unwrap();
         let mut config = configuracion_de_prueba();
-        config.puerto = puerto_libre();
+        let libre = puerto_libre();
+        config.puerto = libre.numero();
         assert_eq!(config.reparto, crate::config::RepartoDeMemoria::default());
         let mut sondas =
             SondasDelMotor::nuevas(&config, &binario, &modelo, ClaveDelMotor::de_texto("c"));
@@ -601,7 +614,8 @@ mod pruebas {
             let modelo = carpeta.path().join("m.gguf");
             std::fs::write(&modelo, b"no es un gguf").unwrap();
             let mut config = configuracion_de_prueba();
-            config.puerto = puerto_libre();
+            let libre = puerto_libre();
+            config.puerto = libre.numero();
             let mut sondas =
                 SondasDelMotor::nuevas(&config, &binario, &modelo, ClaveDelMotor::de_texto("c"));
             assert_eq!(
@@ -621,7 +635,8 @@ mod pruebas {
         let modelo = carpeta.path().join("m.gguf");
         std::fs::write(&modelo, b"no es un gguf").unwrap();
         let mut config = configuracion_de_prueba();
-        config.puerto = puerto_libre();
+        let libre = puerto_libre();
+        config.puerto = libre.numero();
         let mut sondas =
             SondasDelMotor::nuevas(&config, &binario, &modelo, ClaveDelMotor::de_texto("c"));
         let comprobacion = crate::motor::comprobacion::comprobar(&mut sondas, 1_024, 1);
@@ -637,7 +652,8 @@ mod pruebas {
     fn un_binario_que_no_existe_falla_en_las_opciones() {
         let carpeta = tempfile::tempdir().unwrap();
         let mut config = configuracion_de_prueba();
-        config.puerto = puerto_libre();
+        let libre = puerto_libre();
+        config.puerto = libre.numero();
         let binario = carpeta.path().join("no-existe");
         let modelo = carpeta.path().join("m.gguf");
         let mut sondas =
@@ -705,7 +721,8 @@ mod pruebas {
     fn un_binario_que_no_existe_no_arranca() {
         let carpeta = tempfile::tempdir().unwrap();
         let mut config = configuracion_de_prueba();
-        config.puerto = puerto_libre();
+        let libre = puerto_libre();
+        config.puerto = libre.numero();
         let binario = carpeta.path().join("no-existe");
         let modelo = carpeta.path().join("m.gguf");
         let mut sondas =
@@ -720,81 +737,68 @@ mod pruebas {
         config.motor
     }
 
-    fn puerto_libre() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+    /// Un puerto donde no escucha nadie, reservado mientras viva lo que devuelve: se guarda en la
+    /// prueba con `let` para que dure hasta el final (`red::puerto_sin_escucha`).
+    fn puerto_libre() -> PuertoSinEscucha {
+        PuertoSinEscucha::reservar()
     }
 
     /// Un guion que hace como llama-server con una opción que no tiene: si entre sus argumentos
     /// está `opcion`, lo dice y termina con 1; si no, termina con 0, como con `--help`.
     fn guion_que_rechaza(carpeta: &Path, opcion: &str) -> std::path::PathBuf {
         #[cfg(windows)]
-        {
-            let ruta = carpeta.join("motor.cmd");
-            let guion = format!(
+        let (ruta, guion) = (
+            carpeta.join("motor.cmd"),
+            format!(
                 "@echo %* | findstr /C:\"{opcion}\" >nul && (\r\n\
                  @echo error: invalid argument: {opcion} 1>&2\r\n\
                  @exit /b 1\r\n)\r\n@exit /b 0\r\n"
-            );
-            std::fs::write(&ruta, guion).unwrap();
-            ruta
-        }
+            ),
+        );
         #[cfg(not(windows))]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let ruta = carpeta.join("motor.sh");
-            let guion = format!(
+        let (ruta, guion) = (
+            carpeta.join("motor.sh"),
+            format!(
                 "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = '{opcion}' ]; then\n    \
                  echo 'error: invalid argument: {opcion}' >&2\n    exit 1\n  fi\ndone\nexit 0\n"
-            );
-            std::fs::write(&ruta, guion).unwrap();
-            std::fs::set_permissions(&ruta, std::fs::Permissions::from_mode(0o755)).unwrap();
-            ruta
-        }
+            ),
+        );
+        escribir_guion_ejecutable(&ruta, &guion);
+        ruta
     }
 
     /// Un guion que termina con 0 si entre sus argumentos está `--help`, como llama-server cuando
     /// acepta todas las opciones, y con 1 sin escribir nada si no.
     fn guion_que_solo_acepta_la_ayuda(carpeta: &Path) -> std::path::PathBuf {
         #[cfg(windows)]
-        {
-            let ruta = carpeta.join("motor.cmd");
-            let guion = "@echo %* | findstr /C:\"--help\" >nul && (\r\n@exit /b 0\r\n)\r\n\
-                         @exit /b 1\r\n";
-            std::fs::write(&ruta, guion).unwrap();
-            ruta
-        }
+        let (ruta, guion) = (
+            carpeta.join("motor.cmd"),
+            "@echo %* | findstr /C:\"--help\" >nul && (\r\n@exit /b 0\r\n)\r\n@exit /b 1\r\n",
+        );
         #[cfg(not(windows))]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let ruta = carpeta.join("motor.sh");
-            let guion = "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = '--help' ]; then\n    \
-                         exit 0\n  fi\ndone\nexit 1\n";
-            std::fs::write(&ruta, guion).unwrap();
-            std::fs::set_permissions(&ruta, std::fs::Permissions::from_mode(0o755)).unwrap();
-            ruta
-        }
+        let (ruta, guion) = (
+            carpeta.join("motor.sh"),
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = '--help' ]; then\n    \
+             exit 0\n  fi\ndone\nexit 1\n",
+        );
+        escribir_guion_ejecutable(&ruta, guion);
+        ruta
     }
 
     /// Un guion que escribe `texto` en la salida de errores y termina con 1, sin mirar sus
     /// argumentos.
     fn guion_que_falla(carpeta: &Path, texto: &str) -> std::path::PathBuf {
         #[cfg(windows)]
-        {
-            let ruta = carpeta.join("motor.cmd");
-            std::fs::write(&ruta, format!("@echo {texto} 1>&2\r\n@exit /b 1\r\n")).unwrap();
-            ruta
-        }
+        let (ruta, guion) = (
+            carpeta.join("motor.cmd"),
+            format!("@echo {texto} 1>&2\r\n@exit /b 1\r\n"),
+        );
         #[cfg(not(windows))]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let ruta = carpeta.join("motor.sh");
-            std::fs::write(&ruta, format!("#!/bin/sh\necho '{texto}' >&2\nexit 1\n")).unwrap();
-            std::fs::set_permissions(&ruta, std::fs::Permissions::from_mode(0o755)).unwrap();
-            ruta
-        }
+        let (ruta, guion) = (
+            carpeta.join("motor.sh"),
+            format!("#!/bin/sh\necho '{texto}' >&2\nexit 1\n"),
+        );
+        escribir_guion_ejecutable(&ruta, &guion);
+        ruta
     }
 }

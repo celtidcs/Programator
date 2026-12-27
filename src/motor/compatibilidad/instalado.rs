@@ -44,19 +44,14 @@ pub(crate) mod pruebas_apoyo {
     pub(crate) fn motor_anterior_a_qwen4(carpeta: &Path) -> std::path::PathBuf {
         let linea = "version: 0.4.1-dev (build 10993, commit 583926e3a)";
         #[cfg(windows)]
-        {
-            let ruta = carpeta.join("motor.cmd");
-            std::fs::write(&ruta, format!("@echo {linea}\r\n")).unwrap();
-            ruta
-        }
+        let (ruta, guion) = (carpeta.join("motor.cmd"), format!("@echo {linea}\r\n"));
         #[cfg(not(windows))]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let ruta = carpeta.join("motor.sh");
-            std::fs::write(&ruta, format!("#!/bin/sh\necho '{linea}'\n")).unwrap();
-            std::fs::set_permissions(&ruta, std::fs::Permissions::from_mode(0o755)).unwrap();
-            ruta
-        }
+        let (ruta, guion) = (
+            carpeta.join("motor.sh"),
+            format!("#!/bin/sh\necho '{linea}'\n"),
+        );
+        crate::plataforma::ordenes_de_prueba::escribir_guion_ejecutable(&ruta, &guion);
+        ruta
     }
 
     /// Un GGUF de juguete con esa arquitectura y ese pre-tokenizador.

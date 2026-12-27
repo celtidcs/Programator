@@ -242,9 +242,22 @@ fn fichero_de(eleccion: Eleccion, cuantizacion: &str) -> Option<FicheroGuardado>
     })
 }
 
-/// Un repositorio en un nombre de fichero: la barra entre autor y nombre, como `__`.
+/// Un repositorio en un nombre de fichero: la barra entre autor y nombre, como `__`, y cualquier
+/// otro carácter que no sea letra, cifra, `-`, `_` o `.` (los que admite un nombre de repositorio
+/// de Hugging Face), como `_`, para que la barra inversa u otro separador no saquen el fichero de
+/// la carpeta de revisiones.
 fn plano(repositorio: &str) -> String {
-    repositorio.replace('/', "__")
+    repositorio
+        .replace('/', "__")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn nombre_de_la_lista(autor: &str, pagina: usize) -> String {
@@ -362,6 +375,14 @@ mod pruebas {
         assert!(nombres.contains(&"generacion-mistralai__Devstral-Small-2507.json".to_string()));
     }
 
+    /// Un repositorio con barra inversa o dos puntos no saca su fichero de la carpeta.
+    #[test]
+    fn plano_no_deja_separadores() {
+        assert_eq!(plano("a/b"), "a__b");
+        assert_eq!(plano("a\\..\\b:c"), "a_.._b_c");
+        assert_eq!(nombre_del_detalle("x/..\\y"), "detalle-x__.._y.json");
+    }
+
     #[test]
     fn t9_sin_generation_config_el_muestreo_queda_sin_publicar() {
         let catalogo = hugging_face_falso(15, Some(499));
@@ -453,7 +474,7 @@ mod pruebas {
         );
     }
 
-    /// Auditoría de la 1.4.0: con todo reutilizado y la cuota en el margen, la página siguiente
+    /// Con todo reutilizado y la cuota en el margen, la página siguiente
     /// de la lista no se pide.
     #[test]
     fn sin_cuota_no_se_pide_la_pagina_siguiente() {

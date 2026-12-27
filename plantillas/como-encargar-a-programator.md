@@ -280,7 +280,8 @@ Para Programator: rechazada: cola-002.lua — no compila con la versión del mot
   su nombre y el mismo contenido (copiada tal cual; los saltos de línea dan igual), y por
   **sustituida** si después te entregó otra para el mismo nombre. Lo que modifiques antes de copiar
   no lo puede deducir: díselo.
-- Lo que pasa 30 días sin que se diga ni se deduzca nada queda «sin confirmar».
+- Si pasa el plazo de `[entregas] dias_sin_confirmar` de la configuración de Programator (30 días
+  por defecto) sin que se diga ni se deduzca nada, la propuesta queda «sin confirmar».
 - Lo resuelto sale de la carpeta a su subcarpeta `archivo/AAAA-MM/` en la pasada siguiente, no en
   el acto: arriba solo queda lo que espera que lo revises. Si en el archivo ya hay un fichero con
   ese nombre, va con sufijo (`fechas-003.py`); el campo `archivada` de `entregas.toml` dice cuál es
@@ -331,8 +332,11 @@ compilarla, que añade el arnés**:
 He dejado la propuesta «rangos.py» en disco.
 
 **Comprobación de las propuestas** (la hace el arnés, no el modelo):
-- `rangos.py`: ✅ pasa la comprobación
+- `rangos.py`: (icono de visto bueno) pasa la comprobación
 ```
+
+En el buzón, delante de «pasa la comprobación» va un icono de visto bueno, y delante de «NO pasa
+la comprobación», uno de aspa; aquí se describen con palabras.
 
 **Esa línea la escribe el arnés, no él.** Si dice que no pasa, no pasa, lo que él haya escrito
 arriba da igual. Y si dice `SIN COMPROBAR — no hay comprobador configurado para «.<extensión>»`,
@@ -352,7 +356,9 @@ propio que copie la propuesta sobre una copia de tu proyecto real antes de compi
 
 **Cada entrega dice también cuánta memoria de la tarjeta costó**, en una línea que empieza por
 `Memoria:` con el modelo, las capas que cupieron en la tarjeta y la memoria libre antes de cargar,
-la que ocupa el motor y la libre al terminar. Si cupieron menos capas que las que midió el banco, lo
+la que ocupa el motor y la libre al terminar. Si el modelo es de una arquitectura cuya memoria
+Programator no calcula, las capas las decide llama-server al cargar, y en su lugar dice «las capas
+que ajustó llama-server en la tarjeta». Si cupieron menos capas que las que midió el banco, lo
 avisa: el encargo se hizo igual, solo que más despacio. Un mismo modelo puede salir con tres cifras
 de capas distintas, y cada una mide otra cosa. Que no coincidan no es un error:
 
@@ -450,7 +456,8 @@ encargo en curso) y `error` (algo falló, con el motivo). Si tiene un modelo car
 el campo `"modelo_cargado"` dice cuál; sin modelo, el campo no aparece. Mientras atiende, el campo
 `"encargo"` dice de qué buzón es (`"buzon"`), su primera línea (`"resumen"`) y su identificador
 (`"id"`). Mientras atiende no lleva `"proximo_sondeo"`: lo nuevo del canal se lee al terminar
-la vuelta, y mientras tanto solo mira, cada medio segundo, si cancelan el encargo en curso. En cuanto publica la respuesta
+la vuelta, y mientras tanto solo mira, cada `[ciclo] mirar_cancelacion_cada_ms` de su configuración
+(500 milisegundos por defecto, medio segundo), si cancelan el encargo en curso. En cuanto publica la respuesta
 de un encargo vuelve a `reposo` (si el encargo se abortó o se pasó de plazo, se queda en `error`), sin esperar al final
 de la vuelta. Vigilar la transición de `atendiendo` a `reposo` o `error` es la forma más rápida de
 saber cuándo ha terminado, sin esperar a ver algo nuevo en el canal.

@@ -63,7 +63,7 @@ const LIMITE_ELEMENTOS_CONSERVADOS: u64 = 65_536;
 
 /// Una clave que llama.cpp admite como un valor para todas las capas o como una lista con uno por
 /// capa (`get_key_or_arr` en `src/llama-model-loader.cpp`,
-/// https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-model.cpp#L1701).
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-model.cpp#L1727).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PorCapa {
     /// El mismo valor en todas las capas.
@@ -104,12 +104,69 @@ pub struct MetadatosModelo {
     /// Cada cuántas capas hay una de atención completa (`full_attention_interval`); las demás son
     /// recurrentes. Solo cuenta si falta `attention.recurrent_layers`.
     pub intervalo_de_atencion_completa: Option<u64>,
+    /// Cuántas de las últimas capas de `block_count` son de predicción de varios tokens (MTP o
+    /// NextN, `nextn_predict_layers`). llama.cpp no las usa al servir sin borrador MTP.
+    pub capas_mtp: Option<u64>,
     /// Los tokens del vocabulario (la longitud de `tokenizer.ggml.tokens`).
     pub vocabulario: Option<u64>,
     /// El pre-tokenizador (`tokenizer.ggml.pre`): el motor que no lo conoce no carga el modelo.
     pub pre_tokenizador: Option<String>,
     pub longitud_contexto: Option<u64>,
     pub alineacion: Option<u64>,
+    /// La ventana deslizante, en tokens (`attention.sliding_window`).
+    pub ventana_deslizante: Option<u64>,
+    /// Qué capas usan la ventana (`attention.sliding_window_pattern`): un periodo (`Todas`) o una
+    /// lista con un 1 en cada capa SWA (`Cada`).
+    pub patron_de_la_ventana: Option<PorCapa>,
+    /// El tamaño de cada cabeza de las claves en las capas SWA (`attention.key_length_swa`).
+    pub longitud_clave_swa: Option<u64>,
+    /// El tamaño de cada cabeza de los valores en las capas SWA (`attention.value_length_swa`).
+    pub longitud_valor_swa: Option<u64>,
+    /// `attention.key_length_mla`: con `value_length_mla`, dice si el modelo es MLA.
+    pub longitud_clave_mla: Option<u64>,
+    /// `attention.value_length_mla`.
+    pub longitud_valor_mla: Option<u64>,
+    /// Las últimas capas que usan la caché de otra (`attention.shared_kv_layers`).
+    pub capas_con_cache_compartida: Option<u64>,
+    /// Si la atención es causal (`attention.causal`); llama.cpp la toma por causal si falta.
+    pub atencion_causal: Option<bool>,
+    /// Las últimas capas que forman la cabeza de decisión (`decision.block_count`).
+    pub capas_de_decision: Option<u64>,
+    /// Las claves del estado de las capas recurrentes.
+    pub recurrente: ClavesRecurrentes,
+}
+
+/// Las claves de las que sale el estado de las capas recurrentes y las cachés que lo acompañan.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClavesRecurrentes {
+    /// `ssm.conv_kernel`.
+    pub nucleo_de_convolucion: Option<u64>,
+    /// `ssm.inner_size`.
+    pub dimension_interna: Option<u64>,
+    /// `ssm.state_size`.
+    pub dimension_del_estado: Option<u64>,
+    /// `ssm.group_count`.
+    pub grupos: Option<u64>,
+    /// `wkv.head_size`.
+    pub cabeza_wkv: Option<u64>,
+    /// `token_shift_count`.
+    pub desplazamientos_de_token: Option<u64>,
+    /// `shortconv.l_cache`.
+    pub cache_de_convolucion_corta: Option<u64>,
+    /// `attention.indexer.key_length`.
+    pub clave_del_indexador: Option<u64>,
+    /// `attention.compress_ratios`, uno para todas las capas o uno por capa.
+    pub ratios_de_compresion: Option<PorCapa>,
+    /// `ple.layers`.
+    pub capas_ple: Option<Vec<u64>>,
+    /// `ple.ngram_size`.
+    pub ngrama_ple: Option<u64>,
+    /// `ple.heads_per_ngram`.
+    pub cabezas_por_ngrama_ple: Option<u64>,
+    /// `ple.conv_kernel`.
+    pub nucleo_ple: Option<u64>,
+    /// `hyper_connection.count`.
+    pub hiperconexiones: Option<u64>,
 }
 
 fn error_gguf(ruta: &Path, causa: String) -> Error {
@@ -287,11 +344,17 @@ pub fn leer_modelo(ruta: &Path) -> Resultado<InformeGguf> {
 }
 
 /// Reparte el valor recién leído entre los campos de `metadatos` según el nombre de la clave.
-/// Se compara por sufijo (`.block_count`, etc.) en vez de exigir el prefijo exacto de la
-/// arquitectura: así no importa en qué orden aparezcan las claves, y `general.architecture` puede
-/// venir antes o después de las claves prefijadas con su propio nombre.
+/// Se compara lo que va detrás del prefijo (`.block_count`, etc.) en vez de exigir el prefijo exacto
+/// de la arquitectura: así no importa en qué orden aparezcan las claves, y `general.architecture`
+/// puede venir antes o después de las claves prefijadas con su propio nombre. Lo de detrás tiene
+/// que ser entero: `lfm2.decision.block_count` o `wavtokenizer-dec.posnet.block_count` no son las
+/// capas del modelo.
 fn asignar_campo(metadatos: &mut MetadatosModelo, clave: &str, valor: ValorLeido) {
-    let terminada_en = |sufijo: &str| clave.ends_with(sufijo);
+    let terminada_en = |sufijo: &str| {
+        clave
+            .split_once('.')
+            .is_some_and(|(_, resto)| Some(resto) == sufijo.strip_prefix('.'))
+    };
     match (clave, valor) {
         ("general.architecture", ValorLeido::Cadena(t)) => metadatos.arquitectura = Some(t),
         ("general.name", ValorLeido::Cadena(t)) => metadatos.nombre = Some(t),
@@ -336,6 +399,9 @@ fn asignar_campo(metadatos: &mut MetadatosModelo, clave: &str, valor: ValorLeido
         (_, ValorLeido::Numero(n)) if terminada_en(".full_attention_interval") => {
             metadatos.intervalo_de_atencion_completa = Some(n)
         }
+        (_, ValorLeido::Numero(n)) if terminada_en(".nextn_predict_layers") => {
+            metadatos.capas_mtp = Some(n)
+        }
         ("tokenizer.ggml.tokens", ValorLeido::Lista { longitud, .. }) => {
             metadatos.vocabulario = Some(longitud)
         }
@@ -343,6 +409,88 @@ fn asignar_campo(metadatos: &mut MetadatosModelo, clave: &str, valor: ValorLeido
         (_, ValorLeido::Numero(n)) if terminada_en(".context_length") => {
             metadatos.longitud_contexto = Some(n)
         }
+        (_, valor) => asignar_campo_de_memoria(metadatos, clave, valor),
+    }
+}
+
+/// Las claves que deciden cuánta memoria reserva cada capa además de la caché corriente: ventana
+/// deslizante, MLA, caché compartida y estado recurrente, con los nombres de
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-arch.cpp#L290-L477.
+fn asignar_campo_de_memoria(metadatos: &mut MetadatosModelo, clave: &str, valor: ValorLeido) {
+    let Some((_, sufijo)) = clave.split_once('.') else {
+        return;
+    };
+    let recurrente = &mut metadatos.recurrente;
+    match (sufijo, valor) {
+        ("attention.sliding_window", ValorLeido::Numero(n)) => {
+            metadatos.ventana_deslizante = Some(n)
+        }
+        ("attention.sliding_window_pattern", ValorLeido::Numero(n)) => {
+            metadatos.patron_de_la_ventana = Some(PorCapa::Todas(n))
+        }
+        (
+            "attention.sliding_window_pattern",
+            ValorLeido::Lista {
+                numeros: Some(lista),
+                ..
+            },
+        ) => metadatos.patron_de_la_ventana = Some(PorCapa::Cada(lista)),
+        ("attention.key_length_swa", ValorLeido::Numero(n)) => {
+            metadatos.longitud_clave_swa = Some(n)
+        }
+        ("attention.value_length_swa", ValorLeido::Numero(n)) => {
+            metadatos.longitud_valor_swa = Some(n)
+        }
+        ("attention.key_length_mla", ValorLeido::Numero(n)) => {
+            metadatos.longitud_clave_mla = Some(n)
+        }
+        ("attention.value_length_mla", ValorLeido::Numero(n)) => {
+            metadatos.longitud_valor_mla = Some(n)
+        }
+        ("attention.shared_kv_layers", ValorLeido::Numero(n)) => {
+            metadatos.capas_con_cache_compartida = Some(n)
+        }
+        ("attention.causal", ValorLeido::Logico(causal)) => {
+            metadatos.atencion_causal = Some(causal)
+        }
+        ("decision.block_count", ValorLeido::Numero(n)) => metadatos.capas_de_decision = Some(n),
+        ("ssm.conv_kernel", ValorLeido::Numero(n)) => recurrente.nucleo_de_convolucion = Some(n),
+        ("ssm.inner_size", ValorLeido::Numero(n)) => recurrente.dimension_interna = Some(n),
+        ("ssm.state_size", ValorLeido::Numero(n)) => recurrente.dimension_del_estado = Some(n),
+        ("ssm.group_count", ValorLeido::Numero(n)) => recurrente.grupos = Some(n),
+        ("wkv.head_size", ValorLeido::Numero(n)) => recurrente.cabeza_wkv = Some(n),
+        ("token_shift_count", ValorLeido::Numero(n)) => {
+            recurrente.desplazamientos_de_token = Some(n)
+        }
+        ("shortconv.l_cache", ValorLeido::Numero(n)) => {
+            recurrente.cache_de_convolucion_corta = Some(n)
+        }
+        ("attention.indexer.key_length", ValorLeido::Numero(n)) => {
+            recurrente.clave_del_indexador = Some(n)
+        }
+        ("attention.compress_ratios", ValorLeido::Numero(n)) => {
+            recurrente.ratios_de_compresion = Some(PorCapa::Todas(n))
+        }
+        (
+            "attention.compress_ratios",
+            ValorLeido::Lista {
+                numeros: Some(lista),
+                ..
+            },
+        ) => recurrente.ratios_de_compresion = Some(PorCapa::Cada(lista)),
+        (
+            "ple.layers",
+            ValorLeido::Lista {
+                numeros: Some(lista),
+                ..
+            },
+        ) => recurrente.capas_ple = Some(lista),
+        ("ple.ngram_size", ValorLeido::Numero(n)) => recurrente.ngrama_ple = Some(n),
+        ("ple.heads_per_ngram", ValorLeido::Numero(n)) => {
+            recurrente.cabezas_por_ngrama_ple = Some(n)
+        }
+        ("ple.conv_kernel", ValorLeido::Numero(n)) => recurrente.nucleo_ple = Some(n),
+        ("hyper_connection.count", ValorLeido::Numero(n)) => recurrente.hiperconexiones = Some(n),
         _ => {}
     }
 }
@@ -407,6 +555,142 @@ mod pruebas {
         assert_eq!(metadatos.capas_recurrentes, Some(recurrentes.to_vec()));
         assert_eq!(metadatos.intervalo_de_atencion_completa, Some(4));
         assert_eq!(metadatos.vocabulario, Some(3));
+    }
+
+    /// Las claves de la memoria de cada capa, con los valores de las cabeceras de Gemma 4 E4B
+    /// (ventana, cabeza SWA y caché compartida), DeepSeek V2 Lite (MLA) y Qwen4-35B-A3B (estado
+    /// recurrente, indexador y PLE). El `shared_kv_layers` de Gemma 3n es flotante (15.0): no se
+    /// guarda, y Gemma 3n no lo usa.
+    #[test]
+    fn lee_las_claves_de_la_memoria_de_cada_capa() {
+        let pares = vec![
+            ("general.architecture", ValorPrueba::Cadena("gemma4".into())),
+            ("gemma4.attention.sliding_window", ValorPrueba::U32(512)),
+            (
+                "gemma4.attention.sliding_window_pattern",
+                ValorPrueba::ListaLogica(vec![true, false, true]),
+            ),
+            ("gemma4.attention.key_length_swa", ValorPrueba::U32(256)),
+            ("gemma4.attention.value_length_swa", ValorPrueba::U32(192)),
+            ("gemma4.attention.shared_kv_layers", ValorPrueba::U32(18)),
+            ("gemma4.attention.key_length_mla", ValorPrueba::U32(192)),
+            ("gemma4.attention.value_length_mla", ValorPrueba::U32(128)),
+            ("gemma4.ssm.conv_kernel", ValorPrueba::U32(4)),
+            ("gemma4.ssm.inner_size", ValorPrueba::U32(4_096)),
+            ("gemma4.ssm.state_size", ValorPrueba::U32(128)),
+            ("gemma4.ssm.group_count", ValorPrueba::U32(16)),
+            ("gemma4.wkv.head_size", ValorPrueba::U32(64)),
+            ("gemma4.token_shift_count", ValorPrueba::U32(1)),
+            ("gemma4.shortconv.l_cache", ValorPrueba::U32(3)),
+            ("gemma4.attention.indexer.key_length", ValorPrueba::U32(128)),
+            (
+                "gemma4.attention.compress_ratios",
+                ValorPrueba::ListaU32(vec![0, 0, 4]),
+            ),
+            ("gemma4.ple.layers", ValorPrueba::ListaU32(vec![1])),
+            ("gemma4.ple.ngram_size", ValorPrueba::U32(3)),
+            ("gemma4.ple.heads_per_ngram", ValorPrueba::U32(8)),
+            ("gemma4.ple.conv_kernel", ValorPrueba::U32(5)),
+            ("gemma4.hyper_connection.count", ValorPrueba::U32(4)),
+            ("gemma4.block_count", ValorPrueba::U32(3)),
+            ("gemma4.embedding_length", ValorPrueba::U32(64)),
+            ("gemma4.posnet.block_count", ValorPrueba::U32(9)),
+            ("gemma4.convnext.embedding_length", ValorPrueba::U32(99)),
+            ("gemma4.attention.causal", ValorPrueba::Logico(false)),
+            ("gemma4.decision.block_count", ValorPrueba::U32(2)),
+        ];
+        let (_dir, ruta) = escribir_temporal(&cabecera_valida(&pares));
+
+        let metadatos = leer_metadatos(&ruta).unwrap();
+
+        assert_eq!(metadatos.ventana_deslizante, Some(512));
+        assert_eq!(
+            metadatos.patron_de_la_ventana,
+            Some(PorCapa::Cada(vec![1, 0, 1]))
+        );
+        assert_eq!(metadatos.longitud_clave_swa, Some(256));
+        assert_eq!(metadatos.longitud_valor_swa, Some(192));
+        assert_eq!(metadatos.capas_con_cache_compartida, Some(18));
+        assert_eq!(metadatos.atencion_causal, Some(false));
+        assert_eq!(metadatos.capas_de_decision, Some(2));
+        assert_eq!(
+            metadatos.numero_capas,
+            Some(3),
+            "ni las de decisión ni las de posnet son las del modelo"
+        );
+        assert_eq!(metadatos.longitud_embedding, Some(64));
+        assert_eq!(metadatos.longitud_clave_mla, Some(192));
+        assert_eq!(metadatos.longitud_valor_mla, Some(128));
+        assert_eq!(
+            metadatos.longitud_clave, None,
+            "no la de las capas SWA ni la MLA"
+        );
+        assert_eq!(
+            metadatos.recurrente,
+            ClavesRecurrentes {
+                nucleo_de_convolucion: Some(4),
+                dimension_interna: Some(4_096),
+                dimension_del_estado: Some(128),
+                grupos: Some(16),
+                cabeza_wkv: Some(64),
+                desplazamientos_de_token: Some(1),
+                cache_de_convolucion_corta: Some(3),
+                clave_del_indexador: Some(128),
+                ratios_de_compresion: Some(PorCapa::Cada(vec![0, 0, 4])),
+                capas_ple: Some(vec![1]),
+                ngrama_ple: Some(3),
+                cabezas_por_ngrama_ple: Some(8),
+                nucleo_ple: Some(5),
+                hiperconexiones: Some(4),
+            }
+        );
+    }
+
+    /// Un patrón de la ventana con un solo número es un periodo; `shared_kv_layers` flotante, como
+    /// en Gemma 3n, no se guarda; un ratio de compresión único vale para todas las capas.
+    #[test]
+    fn el_patron_de_la_ventana_puede_ser_un_periodo() {
+        let pares = vec![
+            (
+                "general.architecture",
+                ValorPrueba::Cadena("gemma3n".into()),
+            ),
+            (
+                "gemma3n.attention.sliding_window_pattern",
+                ValorPrueba::U32(5),
+            ),
+            ("gemma3n.attention.shared_kv_layers", ValorPrueba::F32(15.0)),
+            ("gemma3n.attention.compress_ratios", ValorPrueba::U32(4)),
+            ("gemma3n.attention.sliding_window", ValorPrueba::U32(512)),
+        ];
+        let (_dir, ruta) = escribir_temporal(&cabecera_valida(&pares));
+
+        let metadatos = leer_metadatos(&ruta).unwrap();
+
+        assert_eq!(metadatos.patron_de_la_ventana, Some(PorCapa::Todas(5)));
+        assert_eq!(metadatos.capas_con_cache_compartida, None);
+        assert_eq!(
+            metadatos.recurrente.ratios_de_compresion,
+            Some(PorCapa::Todas(4))
+        );
+        assert_eq!(metadatos.ventana_deslizante, Some(512));
+    }
+
+    /// Las capas MTP salen de `<arquitectura>.nextn_predict_layers`, como las lee llama.cpp b13368
+    /// (`src/llama-model.cpp:1650`); sin la clave, no hay.
+    #[test]
+    fn lee_las_capas_mtp() {
+        let pares = vec![
+            ("general.architecture", ValorPrueba::Cadena("qwen35".into())),
+            ("qwen35.block_count", ValorPrueba::U32(41)),
+            ("qwen35.nextn_predict_layers", ValorPrueba::U32(1)),
+        ];
+        let (_dir, ruta) = escribir_temporal(&cabecera_valida(&pares));
+        assert_eq!(leer_metadatos(&ruta).unwrap().capas_mtp, Some(1));
+
+        let sin_clave = vec![("general.architecture", ValorPrueba::Cadena("qwen35".into()))];
+        let (_dir, ruta) = escribir_temporal(&cabecera_valida(&sin_clave));
+        assert_eq!(leer_metadatos(&ruta).unwrap().capas_mtp, None);
     }
 
     /// El pre-tokenizador sale de `tokenizer.ggml.pre`, como en la cabecera de Qwen4-35B-A3B.

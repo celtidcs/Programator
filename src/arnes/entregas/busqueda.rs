@@ -54,7 +54,12 @@ fn encontrado(raiz_real: &Path, ruta: String) -> Option<Encontrado> {
     if !completa.canonicalize().ok()?.starts_with(raiz_real) {
         return None;
     }
-    let contenido = std::fs::read_to_string(&completa).ok()?;
+    let mut contenido = String::new();
+    std::io::Read::read_to_string(
+        &mut crate::ficheros::abrir_fichero_normal(&completa).ok()?,
+        &mut contenido,
+    )
+    .ok()?;
     Some(Encontrado {
         huella: huella(&contenido),
         ruta: ruta.replace('\\', "/"),

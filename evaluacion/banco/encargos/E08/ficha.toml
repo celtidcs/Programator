@@ -12,18 +12,22 @@ orden = "bash probar.sh ejecuta"
 [[comprobaciones]]
 nombre = "resultado_con_datos_basicos"
 orden = "bash probar.sh resultado_con_datos_basicos"
+esperada = "sha256:1002818fbfc787f1cb6c9527107e6c8c41058c04c92da7f20211c28cd439ef3d"
 
 [[comprobaciones]]
 nombre = "solo_cuenta_las_ventas_de_2025"
 orden = "bash probar.sh solo_cuenta_las_ventas_de_2025"
+esperada = "sha256:9e6a43d3e8e91c860433060ad82834891d3b1beb43434e82dfaa6080345a9e2e"
 
 [[comprobaciones]]
 nombre = "un_pais_con_menos_de_tres_clientes"
 orden = "bash probar.sh un_pais_con_menos_de_tres_clientes"
+esperada = "sha256:59fb316373cfc2bce0e33aa88194bc4a07026c7f21770747652b39040810b4c1"
 
 [[comprobaciones]]
 nombre = "el_porcentaje_es_sobre_el_total_del_pais"
 orden = "bash probar.sh el_porcentaje_es_sobre_el_total_del_pais"
+esperada = "sha256:e29116cde021ecea2034f3bacb058eb03acae0997fbfbca6d878c3d9354f043c"
 
 [[texto]]
 nombre = "usa funciones de ventana"

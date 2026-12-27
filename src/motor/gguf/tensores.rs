@@ -23,15 +23,15 @@ pub(super) const LIMITE_NUMERO_TENSORES: u64 = 100_000;
 const ALINEACION_POR_DEFECTO: u64 = 32;
 
 /// Proyecciones de las FFN que llama.cpp reconoce en los expertos: `LLM_FFN_EXPS_REGEX`,
-/// `\.ffn_(up|down|gate|gate_up)_(ch|)exps`, en `common/common.h:1296` de b12977 (igual que en
-/// b10993).
+/// `\.ffn_(up|down|gate|gate_up)_(ch|)exps`, en `common/common.h:1304` de b13368 (igual que en
+/// b10993 y b12977).
 const PROYECCIONES_DE_EXPERTOS: [&str; 4] = ["up", "down", "gate", "gate_up"];
 
 /// Finales que admite ese mismo patrón tras la proyección: `_(ch|)exps`.
 const FINALES_DE_EXPERTOS: [&str; 2] = ["_exps", "_chexps"];
 
 /// Proyecciones de las FFN densas: `LLM_FFN_DENSE_REGEX`, `\.ffn_(up|down|gate)\.`, en
-/// `common/common.h:1298` de b12977 (igual que en b10993).
+/// `common/common.h:1306` de b13368 (igual que en b10993 y b12977).
 const PROYECCIONES_DENSAS: [&str; 3] = ["up", "down", "gate"];
 
 /// Qué opción de llama.cpp puede mandar un tensor a la CPU por capas.
@@ -82,9 +82,9 @@ pub struct PesoDelModelo {
 
 /// Los tensores de la capa de entrada, que llama.cpp deja siempre en la memoria del equipo: los de
 /// `LLM_TENSOR_LAYER_INPUT` en `src/llama-arch.cpp`
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-arch.cpp#L987, nombres en
-/// #L550-927), que `load_tensors` asigna a la CPU «porque subirlos aporta muy poco»
-/// (https://github.com/ggml-org/llama.cpp/blob/b12977/src/llama-model.cpp#L1942-1944).
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-arch.cpp#L993, nombres en
+/// #L553-933), que `load_tensors` asigna a la CPU «porque subirlos aporta muy poco»
+/// (https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama-model.cpp#L1968-1970).
 const TENSORES_DE_LA_ENTRADA: [&str; 8] = [
     "token_embd",
     "position_embd",
@@ -244,10 +244,7 @@ pub(super) fn leer_tensores_de<R: Read>(
         if numero_dimensiones > LIMITE_DIMENSIONES {
             return Err(error_gguf(
                 ruta,
-                format!(
-                    "el tensor «{nombre}» dice tener {numero_dimensiones} dimensiones, más del \
-                     límite de {LIMITE_DIMENSIONES}"
-                ),
+                mensajes::demasiadas_dimensiones(&nombre, numero_dimensiones, LIMITE_DIMENSIONES),
             ));
         }
         let mut dimensiones = Vec::with_capacity(numero_dimensiones as usize);
@@ -276,17 +273,12 @@ pub(super) fn leer_tensores_de<R: Read>(
             if capa as u64 >= tope_capas {
                 return Err(error_gguf(
                     ruta,
-                    match cabecera.metadatos.numero_capas {
-                        Some(declaradas) => format!(
-                            "el tensor «{nombre}» declara la capa {capa}, pero la cabecera \
-                             solo declara {declaradas} capas (`block_count`)"
-                        ),
-                        None => format!(
-                            "el tensor «{nombre}» declara la capa {capa}, más del límite de \
-                             {LIMITE_NUMERO_TENSORES} capas que se usa cuando la cabecera no \
-                             trae `block_count`"
-                        ),
-                    },
+                    mensajes::capa_de_mas(
+                        &nombre,
+                        capa,
+                        cabecera.metadatos.numero_capas,
+                        LIMITE_NUMERO_TENSORES,
+                    ),
                 ));
             }
         }
@@ -514,6 +506,13 @@ pub(crate) mod pruebas_apoyo {
     // Se construyó antes de que existiera `motor::encaje`, que es quien lo usa.
     #[allow(dead_code)]
     pub(crate) fn gguf_de_juguete() -> (tempfile::TempDir, std::path::PathBuf) {
+        gguf_de_juguete_de("llama")
+    }
+
+    /// El mismo GGUF de juguete con la arquitectura `arquitectura` en la cabecera.
+    pub(crate) fn gguf_de_juguete_de(
+        arquitectura: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
         let un_mib = 1024 * 1024 / 4; // en elementos F32, que ocupan cuatro bytes cada uno
         let tensores: Vec<TensorPrueba> = (0..4)
             .map(|capa| TensorPrueba {
@@ -528,13 +527,24 @@ pub(crate) mod pruebas_apoyo {
             }))
             .collect();
 
+        let clave = |sufijo: &str| format!("{arquitectura}.{sufijo}");
+        let claves = [
+            clave("block_count"),
+            clave("embedding_length"),
+            clave("attention.head_count"),
+            clave("attention.head_count_kv"),
+            clave("context_length"),
+        ];
         let pares = vec![
-            ("general.architecture", ValorPrueba::Cadena("llama".into())),
-            ("llama.block_count", ValorPrueba::U32(4)),
-            ("llama.embedding_length", ValorPrueba::U32(512)),
-            ("llama.attention.head_count", ValorPrueba::U32(8)),
-            ("llama.attention.head_count_kv", ValorPrueba::U32(2)),
-            ("llama.context_length", ValorPrueba::U32(32_768)),
+            (
+                "general.architecture",
+                ValorPrueba::Cadena(arquitectura.into()),
+            ),
+            (claves[0].as_str(), ValorPrueba::U32(4)),
+            (claves[1].as_str(), ValorPrueba::U32(512)),
+            (claves[2].as_str(), ValorPrueba::U32(8)),
+            (claves[3].as_str(), ValorPrueba::U32(2)),
+            (claves[4].as_str(), ValorPrueba::U32(32_768)),
         ];
 
         escribir_temporal(&fichero_con_tensores(&pares, &tensores, 32))
@@ -740,10 +750,14 @@ mod pruebas {
         );
         let (_dir, ruta) = escribir_temporal(&bytes);
 
-        let inicio = std::time::Instant::now();
         let fallo = leer_modelo(&ruta).unwrap_err();
-        let transcurrido = inicio.elapsed();
 
+        // Que no se reservó nada lo prueba el mensaje, no el reloj: esas dos frases solo las
+        // escribe la guarda de la tabla de tensores, que devuelve el error dentro del bucle, antes
+        // de `agregar_por_capa`, el único sitio que reserva por capa. No se exige
+        // además un tope de reloj: en una máquina de Windows muy cargada, uno de 2 s falló una vez
+        // de 50 sin que el código cambiara.
+        //
         // `contains("40")` no basta: "40" es un prefijo literal de "4000000000", el propio
         // nombre del tensor, así que esa aserción se cumpliría por el eco del nombre incluso si
         // el mensaje no dijera nada del tope de capas. Se exige en cambio la frase completa que
@@ -757,10 +771,6 @@ mod pruebas {
         assert!(
             mensaje.contains("solo declara 40 capas"),
             "el error debe nombrar el tope de capas aplicado: {fallo}"
-        );
-        assert!(
-            transcurrido < std::time::Duration::from_secs(2),
-            "rechazar un índice descomunal no puede tardar: tardó {transcurrido:?}"
         );
     }
 
@@ -809,22 +819,22 @@ mod pruebas {
         let bytes = fichero_con_tensores(&pares, &[tensor("blk.4999999999.w", &[30], 0)], 32);
         let (_dir, ruta) = escribir_temporal(&bytes);
 
-        let inicio = std::time::Instant::now();
         let fallo = leer_modelo(&ruta).unwrap_err();
-        let transcurrido = inicio.elapsed();
 
         assert!(
             matches!(fallo, Error::GgufInvalido { .. }),
             "un fichero que miente dos veces sigue siendo un GGUF inválido, no otra cosa: {fallo}"
         );
+        // Como arriba, que no se reservó nada lo prueba que el error sea el de la guarda, que
+        // vuelve antes de `agregar_por_capa`, y no el reloj. Sin el
+        // recorte contra `LIMITE_NUMERO_TENSORES`, la guarda dejaría pasar la capa y no saldría
+        // esta frase: o se reservarían miles de millones de posiciones, o el proceso abortaría.
         let mensaje = fallo.to_string();
         assert!(
-            mensaje.contains("4999999999"),
-            "el error debe nombrar el índice de capa visto: {fallo}"
-        );
-        assert!(
-            transcurrido < std::time::Duration::from_secs(2),
-            "rechazar el índice no puede tardar ni reservar memoria: tardó {transcurrido:?}"
+            mensaje.contains(
+                "declara la capa 4999999999, pero la cabecera solo declara 5000000000 capas"
+            ),
+            "el error debe ser el de la guarda, con el índice de capa visto: {fallo}"
         );
     }
 
@@ -880,7 +890,8 @@ mod pruebas {
 
     #[test]
     fn los_expertos_se_reconocen_como_los_reconoce_llama() {
-        // `LLM_FFN_EXPS_REGEX` de b12977: `\.ffn_(up|down|gate|gate_up)_(ch|)exps`, tras `blk\.<n>`.
+        // `LLM_FFN_EXPS_REGEX` de b12977 y b13368: `\.ffn_(up|down|gate|gate_up)_(ch|)exps`, tras
+        // `blk\.<n>`.
         for nombre in [
             "blk.0.ffn_up_exps.weight",
             "blk.7.ffn_down_exps.weight",
@@ -903,7 +914,7 @@ mod pruebas {
 
     #[test]
     fn las_ffn_densas_se_reconocen_como_las_reconoce_llama() {
-        // `LLM_FFN_DENSE_REGEX` de b12977: `\.ffn_(up|down|gate)\.`, tras `blk\.<n>`.
+        // `LLM_FFN_DENSE_REGEX` de b12977 y b13368: `\.ffn_(up|down|gate)\.`, tras `blk\.<n>`.
         for nombre in [
             "blk.0.ffn_up.weight",
             "blk.39.ffn_down.weight",
