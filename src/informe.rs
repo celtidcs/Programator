@@ -5,8 +5,10 @@
 //! modelo— con cuatro literales y sin tocar el hardware.
 
 use crate::carpeta::Memoria;
+use crate::motor::carpeta_de_modelos::JuegoIncompleto;
 use crate::motor::encaje::CapasPedidas;
 use crate::motor::hardware::{Gpu, Ram};
+use crate::motor::mensajes::el_motor_no_ve_ninguna_tarjeta;
 use crate::motor::proceso::MotorInstalado;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +25,8 @@ pub enum ResumenModelo {
     Falta {
         ruta: PathBuf,
     },
+    /// Está partido y le falta o le sobra algún fichero.
+    Incompleto(JuegoIncompleto),
     Ilegible {
         nombre: String,
         causa: String,
@@ -77,7 +81,7 @@ pub fn componer_informe(datos: &DatosDeArranque) -> String {
     lineas.push(fila("RAM:", &describir_ram(datos.ram, datos.tope_ram)));
     lineas.push(fila(
         "Motor:",
-        &describir_motor(datos.motor, datos.ruta_motor),
+        &describir_motor(datos.motor, datos.ruta_motor, datos.gpu),
     ));
     lineas.push(fila("Modelo:", &describir_modelo(&datos.modelo)));
     lineas.push(fila(
@@ -114,6 +118,9 @@ fn describir_carpeta(carpeta: Option<&Path>, memoria: Memoria) -> String {
 /// La línea «Encaje:» cuando falta el fichero del modelo. Sin él no hay nada que repartir, y hablar
 /// de capas (las 99 de cuando no se sabe) despista.
 pub const ENCAJE_SIN_FICHERO: &str = "no calculado: falta el fichero del modelo";
+
+/// La línea «Encaje:» de un modelo partido al que le falta o le sobra algún fichero.
+pub const ENCAJE_DE_UN_INCOMPLETO: &str = "no calculado: el modelo partido no está completo";
 
 /// La línea «Encaje:» cuando la configuración no nombra ningún modelo.
 pub const ENCAJE_SIN_MODELO: &str = "no calculado: la configuración no declara ningún modelo";
@@ -181,23 +188,31 @@ fn describir_ram(ram: Option<Ram>, tope: Option<u64>) -> String {
     }
 }
 
-fn describir_motor(motor: &MotorInstalado, ruta_motor: Option<&str>) -> String {
+fn describir_motor(motor: &MotorInstalado, ruta_motor: Option<&str>, gpu: Option<&Gpu>) -> String {
     match motor {
         // Sin la extension a proposito: el nombre real del fichero ya va detrás, en la ruta que
         // añade «con_ruta», y escribirlo aquí con «.exe» era dar por hecho el sistema.
         MotorInstalado::ListoConCuda => con_ruta("llama-server con CUDA", ruta_motor),
+        MotorInstalado::ConCudaSinVerTarjeta => format!(
+            "{}, pero {}",
+            con_ruta("llama-server con CUDA", ruta_motor),
+            el_motor_no_ve_ninguna_tarjeta(gpu)
+        ),
         MotorInstalado::SoloCpu => con_ruta(
             "llama-server SIN CUDA (solo CPU) — las capas en GPU no tendrán efecto",
             ruta_motor,
         ),
         MotorInstalado::Falta { ruta } => format!("FALTA «{}»", ruta.display()),
+        MotorInstalado::NoSePuedeLanzar { ruta, motivo } => {
+            format!("NO SE PUEDE LANZAR «{}»: {motivo}", ruta.display())
+        }
         MotorInstalado::NoDeclarado => "la configuración no declara ninguno".to_string(),
     }
 }
 
 /// Añade «, en {ruta}» cuando se conoce la ruta configurada del motor. Solo tiene sentido para los
-/// dos desenlaces que no nombran ya una ruta por su cuenta (`Falta` y `NoDeclarado` la nombran o
-/// explican su ausencia a su manera).
+/// dos desenlaces que no nombran ya una ruta por su cuenta (`Falta`, `NoSePuedeLanzar` y
+/// `NoDeclarado` la nombran o explican su ausencia a su manera).
 fn con_ruta(texto: &str, ruta_motor: Option<&str>) -> String {
     match ruta_motor {
         Some(ruta) => format!("{texto}, en {ruta}"),
@@ -220,6 +235,12 @@ fn describir_modelo(modelo: &ResumenModelo) -> String {
         },
         ResumenModelo::NoDeclarado => "la configuración no declara ninguno".to_string(),
         ResumenModelo::Falta { ruta } => format!("FALTA «{}»", ruta.display()),
+        ResumenModelo::Incompleto(juego) => {
+            format!(
+                "{} — partido e incompleto: {}",
+                juego.nombre, juego.que_le_pasa
+            )
+        }
         ResumenModelo::Ilegible { nombre, causa } => {
             format!("{nombre} — no se ha podido pesar: {causa}")
         }
@@ -455,6 +476,60 @@ mod pruebas {
 
         assert!(texto.contains("FALTA"), "{texto}");
         assert!(texto.contains("llama-server.exe"), "{texto}");
+    }
+
+    /// Uno que no se puede lanzar no se cuenta como instalado: con CUDA o sin ella no arranca.
+    #[test]
+    fn un_motor_que_no_se_puede_lanzar_dice_por_que() {
+        let danado = MotorInstalado::NoSePuedeLanzar {
+            ruta: "herramientas/llama-server".into(),
+            motivo: "el fichero está dañado".into(),
+        };
+        let texto = componer_informe(&DatosDeArranque {
+            motor: &danado,
+            ..datos_completos()
+        });
+
+        assert!(
+            texto
+                .contains("NO SE PUEDE LANZAR «herramientas/llama-server»: el fichero está dañado"),
+            "{texto}"
+        );
+        assert!(!texto.contains("CUDA"), "{texto}");
+    }
+
+    /// Con tarjeta de NVIDIA se dicen las causas posibles; sin ella, que no la hay, y nada de daños.
+    #[test]
+    fn un_motor_con_cuda_que_no_ve_tarjeta_dice_por_que_puede_ser() {
+        let informe = |gpu: Option<&Gpu>| {
+            componer_informe(&DatosDeArranque {
+                motor: &MotorInstalado::ConCudaSinVerTarjeta,
+                gpu,
+                ..datos_completos()
+            })
+        };
+        let tarjeta = |nombre: &str| Gpu {
+            nombre: nombre.into(),
+            vram_total: 1,
+            vram_libre: 1,
+        };
+        let con_nvidia = informe(Some(&tarjeta("NVIDIA GeForce RTX 3060")));
+        assert!(
+            con_nvidia.contains("con CUDA") && con_nvidia.contains("no ve ninguna tarjeta"),
+            "{con_nvidia}"
+        );
+        assert!(con_nvidia.contains("Puede que"), "{con_nvidia}");
+        assert!(con_nvidia.contains("dañada"), "{con_nvidia}");
+        for sin_nvidia in [
+            informe(None),
+            informe(Some(&tarjeta("AMD Radeon RX 7800 XT"))),
+        ] {
+            assert!(
+                sin_nvidia.contains("no se ha encontrado ninguna de NVIDIA"),
+                "{sin_nvidia}"
+            );
+            assert!(!sin_nvidia.contains("dañad"), "{sin_nvidia}");
+        }
     }
 
     #[test]

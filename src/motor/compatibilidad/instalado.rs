@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::{aviso_antes_de_cargar, aviso_tras_la_carga, ModeloMasNuevo};
-use crate::motor::compilacion::lista_incluida;
+use crate::motor::compilacion::{lista_incluida, NumeroDeCompilacion};
 use crate::motor::gguf;
 use crate::motor::version_del_motor::compilacion_instalada;
 
@@ -12,10 +12,18 @@ use crate::motor::version_del_motor::compilacion_instalada;
 /// lo reconoce o si no se sabe (el motor no dice su compilación, la lista no la trae o la cabecera
 /// no se puede leer).
 pub fn aviso_antes_de_lanzar(binario: &Path, modelo: &Path) -> Option<String> {
+    aviso_para_la_compilacion(|| compilacion_instalada(binario), modelo)
+}
+
+/// Como [`aviso_antes_de_lanzar`], con la compilación que dé `preguntar`, para quien ya la sabe.
+pub fn aviso_para_la_compilacion(
+    preguntar: impl FnOnce() -> Option<NumeroDeCompilacion>,
+    modelo: &Path,
+) -> Option<String> {
     // La cabecera primero: sin modelo que leer no hace falta preguntar nada al motor.
     let metadatos = gguf::leer_metadatos(modelo).ok()?;
     let lista = lista_incluida()?;
-    let instalada = compilacion_instalada(binario)?;
+    let instalada = preguntar()?;
     aviso_antes_de_cargar(
         &lista,
         instalada,
@@ -54,15 +62,21 @@ pub(crate) mod pruebas_apoyo {
         ruta
     }
 
-    /// Un GGUF de juguete con esa arquitectura y ese pre-tokenizador.
+    /// La alineación de fábrica del bloque de datos de un GGUF.
+    const ALINEACION: usize = 32;
+
+    /// Un GGUF de juguete entero, con el relleno tras la cabecera, de esa arquitectura y ese
+    /// pre-tokenizador.
     pub(crate) fn modelo(arquitectura: &str, pre: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        escribir_temporal(&cabecera_valida(&[
+        let mut contenido = cabecera_valida(&[
             (
                 "general.architecture",
                 ValorPrueba::Cadena(arquitectura.into()),
             ),
             ("tokenizer.ggml.pre", ValorPrueba::Cadena(pre.into())),
-        ]))
+        ]);
+        contenido.resize(contenido.len().next_multiple_of(ALINEACION), 0);
+        escribir_temporal(&contenido)
     }
 }
 

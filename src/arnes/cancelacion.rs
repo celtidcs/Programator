@@ -196,7 +196,7 @@ fn mensaje_no_encontrado(referencia: &str) -> String {
     }
     format!(
         "No se ha cancelado nada: ningún encargo responde a «{referencia}». Vale su etiqueta \
-         (`PG-12`), lo que siguió a `Para Programator:` o su identificador."
+         (`PG-12`), lo que seguía a los dos puntos en su línea o su identificador."
     )
 }
 

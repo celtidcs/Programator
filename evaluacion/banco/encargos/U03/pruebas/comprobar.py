@@ -32,6 +32,16 @@ def meses():
     return AZAR.randint(2, 480)
 
 
+def prestamo():
+    """Un préstamo al azar. Cada prueba escribe la cuota de dos: la de uno solo se acertaría a ciegas
+    una vez de cada cientos de miles, porque las cuotas pequeñas se repiten."""
+    return capital(), interes(), meses()
+
+
+def hipoteca():
+    return AZAR.randint(50_000, 900_000), AZAR.randint(50, 600) / 100, 360
+
+
 def cuotas(*casos):
     return ", ".join(f"{cuota_mensual(*argumentos):.2f}" for argumentos in casos)
 
@@ -49,20 +59,20 @@ def lo_que_lanza(argumentos):
 
 
 def rechaza(*casos):
-    antes = cuotas((capital(), interes(), meses()))
+    antes = cuotas(prestamo(), prestamo())
     return antes + "; " + ", ".join(lo_que_lanza(argumentos) for argumentos in casos)
 
 
 PRUEBAS = {
     "el_valor_del_enunciado": lambda: cuotas(
-        (10000, 5, 12), (capital(), interes(), meses())
+        (10000, 5, 12), prestamo(), prestamo()
     ),
-    "una_hipoteca_a_treinta_anos": lambda: cuotas(
-        (AZAR.randint(50_000, 900_000), AZAR.randint(50, 600) / 100, 360)
+    "una_hipoteca_a_treinta_anos": lambda: cuotas(hipoteca(), hipoteca()),
+    "sin_intereses": lambda: cuotas(
+        (capital(), 0, meses()), (capital(), 0, meses())
     ),
-    "sin_intereses": lambda: cuotas((capital(), 0, meses())),
     "interes_con_decimales": lambda: cuotas(
-        (capital(), AZAR.randint(1, 2000) / 100 + 0.005, meses())
+        (capital(), interes() + 0.005, meses()), (capital(), interes() + 0.005, meses())
     ),
     "un_solo_mes": lambda: cuotas((capital(), interes(), 1)),
     "rechaza_capital_no_positivo": lambda: rechaza(

@@ -9,10 +9,11 @@ use crate::motor::fichero_de_modelo::con_extension;
 use crate::registro::modelo::{EntradaDeModelo, Origen, Registro};
 
 use super::propuesta::{
-    lo_carga_todo, proponer, tiene_fichero, Categoria, Entrada, ParaRetirar, Propuesta,
+    lo_carga_todo, proponer, tiene_fichero, Categoria, Entrada, ParaRetirar, Procedencia, Propuesta,
 };
+use super::una_por_modelo::las_que_cuentan;
 
-/// El tamaño que se pone al fichero de un ausente cuyo origen no lo guarda. El mayor posible: en
+/// El tamaño que se pone al fichero de un ausente cuya entrada no lo guarda. El mayor posible: en
 /// el desempate por tamaño va detrás de cualquier tamaño real y, entre dos desconocidos, decide
 /// el nombre, como hace la propuesta con un tamaño que falta. Con 0 ganaría todos los desempates.
 const TAMANO_DESCONOCIDO: u64 = u64::MAX;
@@ -24,8 +25,11 @@ pub struct Ausentes {
     pub utiles: Vec<Util>,
     /// No ganaría nada y alguien le gana donde tiene nota: sale del registro.
     pub no_utiles: Vec<ParaRetirar>,
-    /// Notas solo en categorías que no se comparan, o ninguna: ni se repone ni se retira.
+    /// Alguna nota que no se ha podido comparar, o ninguna: ni se repone ni se retira.
     pub sin_decidir: Vec<String>,
+    /// Lo que se midió de los que sí tienen fichero, para saber si siguen siendo los mismos antes de
+    /// retirar a nadie por sus notas.
+    pub procedencia: Vec<Procedencia>,
 }
 
 /// Un ausente que se repone.
@@ -65,38 +69,34 @@ pub fn clasificar(
         // si el motor no los carga ya, lo dirá al cargarlos, después de reponerlos.
         lo_carga: &lo_carga_todo,
     });
-    repartir(&ausentes, &propuesta)
+    let mut repartidos = repartir(&ausentes, &propuesta);
+    repartidos.procedencia = propuesta.procedencia;
+    repartidos
+        .procedencia
+        .retain(|medido| tiene_fichero(&medido.nombre, en_modelos));
+    repartidos
 }
 
-/// Las entradas de esta tarjeta, sin retirar y sin fichero, sin repetir nombre.
+/// Las entradas que cuentan en esta tarjeta y no tienen fichero, una por modelo.
 fn ausentes_de<'a>(
     registro: &'a Registro,
     tarjeta: &str,
     en_modelos: &[(String, u64)],
 ) -> Vec<&'a EntradaDeModelo> {
-    let mut ausentes: Vec<&EntradaDeModelo> = Vec::new();
-    for entrada in registro.modelo.iter().filter(|e| {
-        e.tarjeta == tarjeta && e.retirado_el.is_none() && !tiene_fichero(&e.nombre, en_modelos)
-    }) {
-        if !ausentes.iter().any(|a| a.nombre == entrada.nombre) {
-            ausentes.push(entrada);
-        }
-    }
-    ausentes
+    las_que_cuentan(registro, tarjeta, en_modelos)
+        .into_iter()
+        .filter(|entrada| !tiene_fichero(&entrada.nombre, en_modelos))
+        .collect()
 }
 
-/// La carpeta de modelos con el fichero de cada ausente, del tamaño que guarda su origen.
+/// La carpeta de modelos con el fichero de cada ausente, del tamaño que guarda el registro.
 fn con_los_ausentes(
     en_modelos: &[(String, u64)],
     ausentes: &[&EntradaDeModelo],
 ) -> Vec<(String, u64)> {
     let mut todos = en_modelos.to_vec();
     todos.extend(ausentes.iter().map(|a| {
-        let tamano = a
-            .origen
-            .as_ref()
-            .and_then(|o| o.tamano)
-            .unwrap_or(TAMANO_DESCONOCIDO);
+        let tamano = a.pesaba().unwrap_or(TAMANO_DESCONOCIDO);
         (con_extension(&a.nombre), tamano)
     }));
     todos
@@ -171,6 +171,7 @@ mod pruebas {
             repositorio: format!("alguien/{}-GGUF", e.nombre),
             fichero: format!("{}.gguf", e.nombre),
             tamano,
+            partes: None,
         });
         e
     }
@@ -272,6 +273,26 @@ mod pruebas {
         assert_eq!(nombres_de_los_no_utiles(&ausentes), ["b"]);
         assert_eq!(ausentes.no_utiles[0].le_gana.nombre, "a");
         assert!(ausentes.sin_decidir.is_empty());
+    }
+
+    /// El que falta es el mejor en el código, puntuado de otra forma que el de los demás: no se sabe
+    /// que sobre, así que ni se repone ni sale del registro.
+    #[test]
+    fn un_ausente_con_el_codigo_puntuado_de_otra_forma_no_sale_del_registro() {
+        let mut c = modelo("c", 5.0);
+        c.codigo_puntuado_con = Some(CodigoPuntuadoCon::Rubrica);
+        c.familias.criterio = Some(1.0);
+        c.familias.uso = Some(1.0);
+        for clase in &mut c.clase {
+            clase.nota = Some(1.0);
+        }
+        let ausentes = clasificar_con(
+            vec![modelo("a", 4.0), modelo("b", 3.0), c],
+            &[("a", 100), ("b", 100)],
+            Some("a"),
+        );
+        assert!(ausentes.no_utiles.is_empty(), "{ausentes:?}");
+        assert_eq!(ausentes.sin_decidir, ["c"]);
     }
 
     #[test]

@@ -10,20 +10,27 @@
 //!
 //! La maquinaria de bytes —contar, acotar, descodificar— vive en [`lector`]: no sabe qué es un
 //! modelo ni una capa. Este módulo sabe qué significan esos bytes; [`tensores`] sabe a qué capa
-//! pertenece cada uno.
+//! pertenece cada uno; [`division`], qué parte es cada fichero de un modelo partido.
 
+mod division;
 mod lector;
 mod mensajes;
+#[cfg(test)]
+mod pruebas_de_partidos;
 pub(super) mod tensores;
 #[cfg(test)]
 pub(crate) use tensores::pruebas_apoyo;
 
+use super::partes::{ParteDeModelo, PRIMERA_PARTE};
 use crate::error::{Error, Resultado};
+use division::{juego_que_empieza_en, Division};
 use lector::{LectorAcotado, TipoValor, ValorLeido};
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufReader, Read};
-use std::path::Path;
-use tensores::LIMITE_NUMERO_TENSORES;
+use std::io::{BufReader, ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use tensores::{PesoDelModelo, TablaDeTensores, LIMITE_NUMERO_TENSORES};
 
 /// Número mágico que identifica un fichero GGUF: los cuatro bytes ASCII «GGUF».
 const MAGIA_GGUF: u32 = 0x4655_4747; // "GGUF" leído como u32 little-endian.
@@ -173,26 +180,41 @@ fn error_gguf(ruta: &Path, causa: String) -> Error {
     Error::GgufInvalido {
         ruta: ruta.to_path_buf(),
         causa,
+        cortado: false,
+    }
+}
+
+/// El fichero acaba antes de lo que dice.
+fn error_gguf_cortado(ruta: &Path, causa: String) -> Error {
+    Error::GgufInvalido {
+        ruta: ruta.to_path_buf(),
+        causa,
+        cortado: true,
     }
 }
 
 /// Lo que trae la primera mitad del fichero: el número de tensores que la tabla va a declarar y
-/// los pares clave-valor ya interpretados.
+/// los pares clave-valor ya interpretados, los del modelo y los que dicen qué parte es.
 struct Cabecera {
     numero_tensores: u64,
     metadatos: MetadatosModelo,
+    division: Division,
 }
 
 fn leer_cabecera_de<R: Read>(lector: &mut LectorAcotado<R>, ruta: &Path) -> Resultado<Cabecera> {
     let (numero_tensores, numero_claves) = leer_preambulo(lector, ruta)?;
     let mut metadatos = MetadatosModelo::default();
+    let mut division = Division::default();
     for _ in 0..numero_claves {
-        leer_un_par(lector, ruta, &mut metadatos)?;
+        let (clave, tipo, valor) = leer_un_par(lector, ruta)?;
+        division.apuntar(&clave, tipo, &valor);
+        asignar_campo(&mut metadatos, &clave, valor);
     }
 
     Ok(Cabecera {
         numero_tensores,
         metadatos,
+        division,
     })
 }
 
@@ -229,12 +251,11 @@ fn leer_preambulo<R: Read>(lector: &mut LectorAcotado<R>, ruta: &Path) -> Result
     Ok((numero_tensores, numero_claves))
 }
 
-/// Un par clave-valor, que se guarda en `metadatos` si interesa.
+/// Un par clave-valor, con el tipo que declara el fichero.
 fn leer_un_par<R: Read>(
     lector: &mut LectorAcotado<R>,
     ruta: &Path,
-    metadatos: &mut MetadatosModelo,
-) -> Resultado<()> {
+) -> Resultado<(String, TipoValor, ValorLeido)> {
     let clave = lector.leer_cadena(ruta)?;
     let codigo_tipo = lector.leer_u32(ruta)?;
     let tipo = TipoValor::desde_codigo(codigo_tipo).ok_or_else(|| {
@@ -244,8 +265,7 @@ fn leer_un_par<R: Read>(
         )
     })?;
     let valor = lector.consumir_valor(tipo, 0, ruta)?;
-    asignar_campo(metadatos, &clave, valor);
-    Ok(())
+    Ok((clave, tipo, valor))
 }
 
 /// El nombre con que se citaría el principio descargado en un error, que nunca sale de aquí: lo
@@ -265,10 +285,14 @@ pub fn leer_el_principio<R: Read>(lector: R) -> MetadatosModelo {
     };
     for _ in 0..numero_claves {
         let ya_lo_tiene = metadatos.arquitectura.is_some() && metadatos.pre_tokenizador.is_some();
-        // Un par que no se lee es, casi siempre, el corte del principio: se para con lo leído.
-        if ya_lo_tiene || leer_un_par(&mut lector, ruta, &mut metadatos).is_err() {
+        if ya_lo_tiene {
             break;
         }
+        // Un par que no se lee es, casi siempre, el corte del principio: se para con lo leído.
+        let Ok((clave, _, valor)) = leer_un_par(&mut lector, ruta) else {
+            break;
+        };
+        asignar_campo(&mut metadatos, &clave, valor);
     }
     metadatos
 }
@@ -277,11 +301,7 @@ pub fn leer_el_principio<R: Read>(lector: R) -> MetadatosModelo {
 /// hardware. Nunca lee los pesos del tensor: se detiene en cuanto termina de recorrer los pares
 /// clave-valor, mucho antes de llegar a la sección de tensores.
 pub fn leer_metadatos(ruta: &Path) -> Resultado<MetadatosModelo> {
-    let fichero = File::open(ruta).map_err(|causa| Error::Lectura {
-        ruta: ruta.to_path_buf(),
-        causa,
-    })?;
-    let mut lector = LectorAcotado::nuevo(BufReader::new(fichero));
+    let mut lector = LectorAcotado::nuevo(abrir(ruta)?);
     leer_metadatos_de(&mut lector, ruta)
 }
 
@@ -301,46 +321,180 @@ pub struct InformeGguf {
     pub pesos: tensores::PesoDelModelo,
 }
 
-/// Lee la cabecera **y** la tabla de tensores en una sola pasada, y devuelve los metadatos junto
-/// con el peso de cada capa. Sigue sin tocar un solo byte de los pesos: se detiene donde empieza
-/// el bloque de datos, y solo comprueba con `metadata()` que ese bloque cabe en el fichero, sin
-/// leer su contenido.
+/// Lee la cabecera **y** la tabla de tensores, y devuelve los metadatos junto con el peso de cada
+/// capa. Sigue sin tocar un solo byte de los pesos: se detiene donde empieza el bloque de datos, y
+/// solo comprueba con `metadata()` que ese bloque cabe en el fichero, sin leer su contenido.
+///
+/// Si `ruta` es la primera parte de un modelo partido, lee todas y da un solo informe, con los
+/// metadatos, los tensores y los pesos del modelo entero: los metadatos salen de la primera, como en
+/// el motor, y los tensores, de todas. Otra parte, o un juego que el motor no cargaría, es un error
+/// que nombra el fichero que falla.
 pub fn leer_modelo(ruta: &Path) -> Resultado<InformeGguf> {
-    let fichero = File::open(ruta).map_err(|causa| Error::Lectura {
-        ruta: ruta.to_path_buf(),
-        causa,
-    })?;
-    let mut lector = LectorAcotado::nuevo(BufReader::new(fichero));
+    let mut lector = LectorAcotado::nuevo(abrir(ruta)?);
     let cabecera = leer_cabecera_de(&mut lector, ruta)?;
-    let pesos = tensores::leer_tensores_de(&mut lector, &cabecera, ruta)?;
+    // De un nombre que no es UTF-8 no se saca el de las demás partes: cuenta como uno sin numerar.
+    let nombre = ruta.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    let juego = juego_que_empieza_en(nombre, &cabecera.division)
+        .map_err(|causa| error_gguf(ruta, causa))?;
 
-    // La tabla puede declarar tensores que no caben en el propio fichero —truncado o mentido—.
-    // No hace falta leer ese bloque para saberlo: basta el tamaño que ya conoce el sistema de
-    // ficheros. Detectarlo aquí evita que el encaje decida con un peso que no existe de verdad.
-    let fin_absoluto = pesos
-        .inicio_datos
-        .checked_add(pesos.fin_datos)
-        .ok_or_else(|| error_gguf(ruta, mensajes::bloque_de_datos_desbordado()))?;
-    let tamano_fichero = std::fs::metadata(ruta)
-        .map_err(|causa| Error::Lectura {
-            ruta: ruta.to_path_buf(),
-            causa,
-        })?
-        .len();
-    if fin_absoluto > tamano_fichero {
-        return Err(error_gguf(
-            ruta,
-            format!(
-                "el fichero mide {tamano_fichero} bytes pero la tabla de tensores declara datos \
-                 hasta el byte {fin_absoluto}: está truncado"
-            ),
-        ));
-    }
-
+    let primera = leer_tabla(
+        &mut lector,
+        &cabecera,
+        cabecera.metadatos.numero_capas,
+        ruta,
+    )?;
+    let tablas = match juego {
+        None => {
+            comprobar_que_caben(&primera, ruta)?;
+            vec![primera]
+        }
+        Some(parte) => leer_las_demas(&parte, &cabecera, primera, lector.gastados(), ruta)?,
+    };
     Ok(InformeGguf {
         metadatos: cabecera.metadatos,
-        pesos,
+        pesos: PesoDelModelo::de_las_tablas(tablas),
     })
+}
+
+/// El fichero del modelo de `ruta` que acaba antes de lo que dice su cabecera, y cómo se sabe. En un
+/// partido, el de la primera parte que esté así. `None` si están enteros, o si el modelo no se deja
+/// leer por otra cosa: puede ser de un formato más nuevo que este lector, y el motor sí lo cargaría.
+pub fn fichero_cortado(ruta: &Path) -> Option<(PathBuf, String)> {
+    match leer_modelo(ruta) {
+        Err(Error::GgufInvalido {
+            ruta,
+            causa,
+            cortado: true,
+        }) => Some((ruta, causa)),
+        _ => None,
+    }
+}
+
+/// Las tablas de todas las partes de un juego, en orden, a partir de la ya leída de la primera.
+/// `gastados` son los bytes de cabecera que llevó esa: los topes que protegen de un fichero
+/// malicioso valen para el conjunto.
+fn leer_las_demas(
+    parte: &ParteDeModelo,
+    cabecera: &Cabecera,
+    primera: TablaDeTensores,
+    mut gastados: u64,
+    ruta: &Path,
+) -> Resultado<Vec<TablaDeTensores>> {
+    let mut nombres = HashSet::new();
+    comprobar_la_tabla(&primera, &mut nombres, ruta)?;
+    let mut tablas = vec![primera];
+    for numero in PRIMERA_PARTE + 1..=parte.total {
+        let ruta = ruta.with_file_name(parte.nombre_de_la_parte(numero));
+        let mut lector =
+            LectorAcotado::con_gasto_previo(abrir_la_parte(&ruta, numero, parte.total)?, gastados);
+        let suya = leer_cabecera_de(&mut lector, &ruta)?;
+        suya.division
+            .comprobar(numero, parte.total)
+            .map_err(|causa| error_gguf(&ruta, causa))?;
+        let acumulados = suya.numero_tensores.saturating_add(nombres.len() as u64);
+        if acumulados > LIMITE_NUMERO_TENSORES {
+            return Err(error_gguf(
+                &ruta,
+                mensajes::demasiados_tensores_entre_las_partes(acumulados, LIMITE_NUMERO_TENSORES),
+            ));
+        }
+        let tabla = leer_tabla(&mut lector, &suya, cabecera.metadatos.numero_capas, &ruta)?;
+        comprobar_la_tabla(&tabla, &mut nombres, &ruta)?;
+        gastados = lector.gastados();
+        tablas.push(tabla);
+    }
+    cabecera
+        .division
+        .comprobar_los_tensores(nombres.len())
+        .map_err(|causa| error_gguf(ruta, causa))?;
+    Ok(tablas)
+}
+
+/// La tabla de tensores que sigue a `cabecera`. `numero_capas` son las del modelo, que en uno
+/// partido solo las declara la primera parte.
+fn leer_tabla<R: Read>(
+    lector: &mut LectorAcotado<R>,
+    cabecera: &Cabecera,
+    numero_capas: Option<u64>,
+    ruta: &Path,
+) -> Resultado<TablaDeTensores> {
+    tensores::leer_tensores_de(
+        lector,
+        cabecera.numero_tensores,
+        cabecera.metadatos.alineacion,
+        numero_capas,
+        ruta,
+    )
+}
+
+/// Comprueba una parte: sus datos caben en su fichero y ningún tensor suyo está ya en `nombres`,
+/// adonde los añade. Una parte sin tensores no tiene datos, y el motor no exige ni el relleno que
+/// los precede (https://github.com/ggml-org/llama.cpp/blob/b13368/ggml/src/gguf.cpp#L777).
+fn comprobar_la_tabla(
+    tabla: &TablaDeTensores,
+    nombres: &mut HashSet<String>,
+    ruta: &Path,
+) -> Resultado<()> {
+    if !tabla.tensores.is_empty() {
+        comprobar_que_caben(tabla, ruta)?;
+    }
+    for tensor in &tabla.tensores {
+        if !nombres.insert(tensor.nombre.clone()) {
+            return Err(error_gguf(ruta, mensajes::tensor_repetido(&tensor.nombre)));
+        }
+    }
+    Ok(())
+}
+
+/// Comprueba que los datos que declara la tabla caben en el fichero.
+///
+/// La tabla puede declarar tensores que no caben en el propio fichero —truncado o mentido—. No
+/// hace falta leer ese bloque para saberlo: basta el tamaño que ya conoce el sistema de ficheros.
+/// Detectarlo aquí evita que el encaje decida con un peso que no existe de verdad.
+fn comprobar_que_caben(tabla: &TablaDeTensores, ruta: &Path) -> Resultado<()> {
+    let fin_absoluto = tabla
+        .inicio_datos
+        .checked_add(tabla.fin_datos)
+        .ok_or_else(|| error_gguf(ruta, mensajes::bloque_de_datos_desbordado()))?;
+    let tamano_fichero = std::fs::metadata(ruta)
+        .map_err(|causa| error_de_lectura(ruta, causa))?
+        .len();
+    if fin_absoluto > tamano_fichero {
+        return Err(error_gguf_cortado(
+            ruta,
+            mensajes::datos_cortados(tamano_fichero, fin_absoluto),
+        ));
+    }
+    Ok(())
+}
+
+/// Abre un GGUF para leer su cabecera. Solo un fichero normal, o un enlace a uno: abrir una tubería
+/// sin nadie al otro lado se quedaría esperando.
+fn abrir(ruta: &Path) -> Resultado<BufReader<File>> {
+    let datos = std::fs::metadata(ruta).map_err(|causa| error_de_lectura(ruta, causa))?;
+    if !datos.is_file() {
+        return Err(error_gguf(ruta, mensajes::no_es_un_fichero_normal()));
+    }
+    File::open(ruta)
+        .map(BufReader::new)
+        .map_err(|causa| error_de_lectura(ruta, causa))
+}
+
+/// Abre una parte que no es la primera. Si no está, lo dice como lo que es: un juego incompleto.
+fn abrir_la_parte(ruta: &Path, numero: u32, total: u32) -> Resultado<BufReader<File>> {
+    abrir(ruta).map_err(|fallo| match fallo {
+        Error::Lectura { causa, .. } if causa.kind() == ErrorKind::NotFound => {
+            error_gguf(ruta, mensajes::falta_la_parte(numero, total))
+        }
+        otro => otro,
+    })
+}
+
+fn error_de_lectura(ruta: &Path, causa: std::io::Error) -> Error {
+    Error::Lectura {
+        ruta: ruta.to_path_buf(),
+        causa,
+    }
 }
 
 /// Reparte el valor recién leído entre los campos de `metadatos` según el nombre de la clave.

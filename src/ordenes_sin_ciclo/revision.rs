@@ -72,7 +72,13 @@ fn proponer_en_la_revision() -> Resultado<revision::proponer::PropuestaHecha> {
 
 /// Sin motor, GPU ni red.
 fn retirar_un_modelo(fichero: &str) -> Resultado<revision::retirada::Retirada> {
-    revision::ordenes::retirar(&Config::cargar(&ruta_de_la_configuracion())?, fichero)
+    let config = Config::cargar(&ruta_de_la_configuracion())?;
+    revision::ordenes::retirar(&config, fichero, &mut |se_lee, bytes| {
+        println!(
+            "{}",
+            revision::mensajes::va_a_leer_lo_que_se_retira(se_lee, bytes)
+        )
+    })
 }
 
 /// Sin GPU. Del TOML hace falta `[revision]` y, para saber qué carga el motor, `[motor] binario`.

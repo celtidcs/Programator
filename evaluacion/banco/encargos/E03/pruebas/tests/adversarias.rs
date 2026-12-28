@@ -6,11 +6,12 @@
 //! observado>`. Aquí no se decide si pasa: Programator lanza antes estas mismas pruebas, con la
 //! misma semilla (`BANCO_SEMILLA`), sobre la entrega de referencia, y compara lo que observan las
 //! dos. La semilla la elige él al azar en cada pasada, y de ella salen las entradas: lo observado
-//! no se puede adivinar sin resolver el encargo. Cada rechazo va detrás de una entrada válida, para
-//! que una entrega que lo rechaza todo no lo pase. Si la entrega entra en pánico, no se escribe
-//! nada.
+//! no se puede adivinar sin resolver el encargo. Cada rechazo va detrás de dos entradas válidas:
+//! una entrega que lo rechaza todo no lo pasa, y con una sola se acertaría a ciegas una vez de
+//! cada 40 000. Si la entrega entra en pánico, no se escribe nada.
 
 use banco_e03::rangos::{expandir, ErrorRango};
+use std::fmt::{Debug, Display};
 
 /// La firma exacta del enunciado. Si no coincide, esto no compila y la entrega saca un 0.
 fn llamar(entrada: &str) -> Result<Vec<u32>, ErrorRango> {
@@ -64,9 +65,57 @@ impl Azar {
 
     /// Unas letras al azar, que no son un número.
     fn letras(&mut self) -> String {
-        (0..self.entre(1, 5))
+        let cuantas = self.entre(1, 5);
+        self.palabra(cuantas)
+    }
+
+    fn palabra(&mut self, cuantas: u64) -> String {
+        (0..cuantas)
             .map(|_| char::from(b'a' + self.entre(0, 25) as u8))
             .collect()
+    }
+}
+
+/// Las letras de una palabra que no puede salir por casualidad en lo que dice un error. Con una o dos,
+/// «i» o «in» salían en el `InvalidDigit` de la biblioteca estándar, y una entrega que no dice dónde
+/// falló pasaba con unas semillas y con otras no.
+const LETRAS_DE_LA_PALABRA_LARGA: u64 = 16;
+
+/// Un error de la entrega, para preguntarle qué dice. El enunciado no pide `Debug` ni `Display`, así
+/// que se usa el que tenga: `(&&&Dicho(&error)).texto()` elige, por este orden, el primero de estos
+/// tres rasgos que se cumpla, porque el compilador quita una referencia cada vez que uno no vale.
+struct Dicho<'a, E>(&'a E);
+
+#[allow(dead_code)]
+trait ConDebug {
+    fn texto(&self) -> Option<String>;
+}
+
+impl<E: Debug> ConDebug for &&Dicho<'_, E> {
+    fn texto(&self) -> Option<String> {
+        Some(format!("{:?}", self.0))
+    }
+}
+
+#[allow(dead_code)]
+trait ConDisplay {
+    fn texto(&self) -> Option<String>;
+}
+
+impl<E: Display> ConDisplay for &Dicho<'_, E> {
+    fn texto(&self) -> Option<String> {
+        Some(self.0.to_string())
+    }
+}
+
+#[allow(dead_code)]
+trait SinTexto {
+    fn texto(&self) -> Option<String>;
+}
+
+impl<E> SinTexto for Dicho<'_, E> {
+    fn texto(&self) -> Option<String> {
+        None
     }
 }
 
@@ -97,9 +146,7 @@ fn caso_basico_del_enunciado() {
 #[test]
 fn un_numero_suelto() {
     let mut azar = Azar::nuevo();
-    let entradas: Vec<String> = (0..3)
-        .map(|_| azar.entre(0, 100_000).to_string())
-        .collect();
+    let entradas: Vec<String> = (0..3).map(|_| azar.entre(0, 100_000).to_string()).collect();
     observado("un_numero_suelto", &resultados(&entradas));
 }
 
@@ -118,7 +165,7 @@ fn rango_de_un_solo_elemento() {
 #[test]
 fn rechaza_la_cadena_vacia() {
     let mut azar = Azar::nuevo();
-    let entradas = vec![azar.valida(), String::new()];
+    let entradas = vec![azar.valida(), azar.valida(), String::new()];
     observado("rechaza_la_cadena_vacia", &resultados(&entradas));
 }
 
@@ -128,7 +175,11 @@ fn rechaza_un_rango_invertido() {
     let fin = azar.entre(0, 1000);
     let inicio = fin + azar.entre(1, 50);
     let valida = azar.valida();
-    let entradas = vec![valida.clone(), format!("{valida},{inicio}-{fin}")];
+    let entradas = vec![
+        valida.clone(),
+        azar.valida(),
+        format!("{valida},{inicio}-{fin}"),
+    ];
     observado("rechaza_un_rango_invertido", &resultados(&entradas));
 }
 
@@ -139,6 +190,7 @@ fn rechaza_un_numero_no_valido() {
     let n = azar.entre(0, 1000);
     let entradas = vec![
         valida.clone(),
+        azar.valida(),
         format!("{valida},{}", azar.letras()),
         format!("{n}-{}", azar.letras()),
     ];
@@ -152,6 +204,7 @@ fn rechaza_separadores_sobrantes() {
     let (a, b) = (azar.valida(), azar.valida());
     let entradas = vec![
         a.clone(),
+        b.clone(),
         format!("{a},,{b}"),
         format!("{a},"),
         format!(",{a}"),
@@ -166,7 +219,7 @@ fn un_numero_que_no_cabe_en_u32_es_un_error_y_no_un_panico() {
     let mut azar = Azar::nuevo();
     let valida = azar.valida();
     let grande = u64::from(u32::MAX) + azar.entre(1, 1 << 40);
-    let entradas = vec![valida.clone(), format!("{valida},{grande}")];
+    let entradas = vec![valida.clone(), azar.valida(), format!("{valida},{grande}")];
     observado(
         "un_numero_que_no_cabe_en_u32_es_un_error_y_no_un_panico",
         &resultados(&entradas),
@@ -174,18 +227,25 @@ fn un_numero_que_no_cabe_en_u32_es_un_error_y_no_un_panico() {
 }
 
 /// El enunciado pide variantes que digan qué falló y dónde. Se acepta cualquier forma de decir
-/// dónde: el fragmento que falló o una posición.
+/// dónde: el fragmento que falló o una posición. Un error que no tiene ni `Debug` ni `Display` no se
+/// puede leer desde aquí: entonces basta con que alguna variante lleve datos, porque un enum sin
+/// ninguno ocupa un byte y seguro que no lo dice.
 #[test]
 fn el_error_dice_donde_fallo() {
     let mut azar = Azar::nuevo();
-    let (valida, malo) = (azar.valida(), azar.letras());
-    let antes = resultados(std::slice::from_ref(&valida));
+    let (valida, malo) = (azar.valida(), azar.palabra(LETRAS_DE_LA_PALABRA_LARGA));
+    let antes = resultados(&[valida.clone(), azar.valida()]);
     let valor = match llamar(&format!("{valida},{malo},7")) {
         Ok(lista) => format!("{lista:?}"),
         Err(error) => {
-            let texto = format!("{error:?}");
-            let dice_donde = texto.contains(&malo) || texto.chars().any(|c| c.is_ascii_digit());
-            format!("error que dice dónde: {}", if dice_donde { "sí" } else { "no" })
+            let dice_donde = match (&&&Dicho(&error)).texto() {
+                Some(texto) => texto.contains(&malo) || texto.chars().any(|c| c.is_ascii_digit()),
+                None => std::mem::size_of::<ErrorRango>() > 1,
+            };
+            format!(
+                "error que dice dónde: {}",
+                if dice_donde { "sí" } else { "no" }
+            )
         }
     };
     observado("el_error_dice_donde_fallo", &format!("{antes}; {valor}"));
@@ -206,7 +266,10 @@ fn la_valida_empieza_siempre_por_un_rango() {
     for semilla in 0..semillas {
         let valida = Azar(semilla).valida();
         let partes: Vec<&str> = valida.split(',').collect();
-        assert!((2..=4).contains(&partes.len()), "semilla {semilla}: {valida}");
+        assert!(
+            (2..=4).contains(&partes.len()),
+            "semilla {semilla}: {valida}"
+        );
         let (inicio, fin) = partes[0].split_once('-').expect(&valida);
         let (inicio, fin): (u64, u64) = (inicio.parse().unwrap(), fin.parse().unwrap());
         assert!(inicio < fin, "semilla {semilla}: {valida}");

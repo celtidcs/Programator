@@ -3,15 +3,20 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::comparacion::{Campo, EstadoDePasada, Veredicto};
+use super::comparacion::{Campo, ComparacionDePasada, EstadoDePasada, Veredicto};
 use super::config::CLAVE_ACTIVA;
 use super::ficha::NOMBRE_RUBRICA;
 use super::pasadas::NOMBRE_PASADAS;
+use super::resultados::TandaIncompleta;
 use super::tanda::{CARPETA_DE_RESULTADOS, CARPETA_DE_RUBRICAS};
 use crate::argumentos::{OPCION_BANCO_COMPROBAR, OPCION_BANCO_INFORME};
 use crate::arnes::sesion::DesenlacePasada;
 use crate::concordancia::{cantidad, juntar_con_y, segun};
 use crate::error::Error;
+use crate::motor::encaje::RepartoMedido;
+use crate::motor::mensajes::inciso_del_reparto;
+use crate::motor::partes::{leer_parte, PRIMERA_PARTE};
+use crate::motor::proceso::EstadoServidor;
 use crate::orden_acotada::DesenlaceDeOrden;
 use crate::plataforma::NOMBRE_DEL_EJECUTABLE;
 use crate::unidades::MINUTOS_POR_HORA;
@@ -887,8 +892,15 @@ pub fn detalle_intentos_de_red(por_semilla: &[(i64, Vec<String>)]) -> String {
 }
 
 pub fn mensaje_calculando_huella(modelo: &Path) -> String {
+    let fichero = modelo.file_name().unwrap_or_default().to_string_lossy();
+    let las_demas = match leer_parte(&fichero).map(|parte| parte.total) {
+        Some(total) if total > PRIMERA_PARTE => {
+            format!(" y de las demás partes del modelo ({total} ficheros)")
+        }
+        _ => String::new(),
+    };
     format!(
-        "Calculando la huella SHA-256 de {} (tarda con un modelo grande)...",
+        "Calculando la huella SHA-256 de {}{las_demas}. Con un modelo grande tarda...",
         modelo.display()
     )
 }
@@ -903,15 +915,24 @@ pub fn mensaje_carga_agotada(tope: Duration) -> String {
 }
 
 /// El motor cargó: en cuánto, con cuántas capas en la tarjeta (`None` si las ajustó
-/// `llama-server` y no se saben) y cuánta VRAM ocupó.
-pub fn mensaje_motor_cargado(capas: Option<u32>, vram_mib: Option<u64>, carga: Duration) -> String {
+/// `llama-server` y no se saben), qué se quedó en la RAM y cuánta VRAM ocupó.
+pub fn mensaje_motor_cargado(
+    capas: Option<u32>,
+    reparto: &RepartoMedido,
+    vram_mib: Option<u64>,
+    carga: Duration,
+) -> String {
     let vram = vram_mib
         .map(|v| format!("{v} MiB de VRAM"))
         .unwrap_or_else(|| "VRAM sin medir".into());
     let capas = capas
         .map(|capas| format!("{capas} capas en la GPU"))
         .unwrap_or_else(|| "las capas que ajustó llama-server en la GPU".into());
-    format!("Motor cargado en {} s: {capas}, {vram}.", carga.as_secs())
+    let en_la_ram = inciso_del_reparto(reparto);
+    format!(
+        "Motor cargado en {} s: {capas}{en_la_ram}, {vram}.",
+        carga.as_secs()
+    )
 }
 
 /// Si un encargo del banco terminó antes de su tiempo máximo.
@@ -952,6 +973,171 @@ pub fn mensaje_de_avance(
         format!("sin respuesta a tiempo ({} s)", duracion.as_secs())
     };
     format!("[{numero}/{total}] {id}, semilla {semilla}: {como}")
+}
+
+/// La línea de un encargo con el que el motor se cayó una vez y que se va a repetir.
+pub fn mensaje_de_encargo_que_se_repite(
+    numero: usize,
+    total: usize,
+    id: &str,
+    semilla: i64,
+    motivo: &str,
+) -> String {
+    format!(
+        "[{numero}/{total}] {id}, semilla {semilla}: {motivo}. Se repite una vez, desde cero y con \
+         todo su tiempo"
+    )
+}
+
+/// La línea de un encargo con el que el motor se cayó también al repetirlo.
+pub fn mensaje_de_encargo_que_tumba_el_motor(
+    numero: usize,
+    total: usize,
+    id: &str,
+    semilla: i64,
+    motivo: &str,
+) -> String {
+    format!(
+        "[{numero}/{total}] {id}, semilla {semilla}: 0, {}",
+        motivo_de_la_doble_caida(motivo)
+    )
+}
+
+/// Por qué lleva un 0 un encargo con el que el motor se cayó dos veces. `motivo` es el de la
+/// segunda.
+pub fn motivo_de_la_doble_caida(motivo: &str) -> String {
+    format!("el motor se cayó dos veces con este encargo, la segunda al repetirlo: {motivo}")
+}
+
+/// En el detalle del informe: semillas que se repitieron por una caída del motor.
+pub fn detalle_repetido_por_una_caida(semillas: usize) -> String {
+    format!(
+        "el motor se cayó una vez en {}, que se {} desde cero; {} de la repetición",
+        cantidad(semillas, "semilla", "semillas"),
+        segun(semillas, "repitió", "repitieron"),
+        segun(semillas, "la nota es", "sus notas son"),
+    )
+}
+
+/// En el detalle del informe: semillas cuyas pruebas no se ejecutaron porque su código no compiló.
+pub fn detalle_sin_compilar(semillas: usize) -> String {
+    format!(
+        "{}, porque su código no compiló",
+        con_un_cero_sin_ejecutar(semillas)
+    )
+}
+
+/// En el detalle del informe: semillas de código que no entregaron, o no a tiempo.
+pub fn detalle_sin_entrega(semillas: usize) -> String {
+    format!(
+        "{}, porque no {} el código a tiempo",
+        con_un_cero_sin_ejecutar(semillas),
+        segun(semillas, "entregó", "entregaron"),
+    )
+}
+
+fn con_un_cero_sin_ejecutar(semillas: usize) -> String {
+    format!(
+        "{} con un 0 sin ejecutar las pruebas",
+        cantidad(semillas, "semilla", "semillas")
+    )
+}
+
+/// En el detalle del informe: semillas con un 0 porque el motor se cayó también al repetirlas.
+pub fn detalle_tumba_el_motor(semillas: usize) -> String {
+    format!(
+        "el motor se cayó dos veces en {}, también al {}, y {} un 0",
+        cantidad(semillas, "semilla", "semillas"),
+        segun(semillas, "repetirla", "repetirlas"),
+        segun(semillas, "lleva", "llevan"),
+    )
+}
+
+/// Lo que se dice de una tanda con menos pasadas hechas de las pedidas.
+pub fn aviso_de_tanda_incompleta(incompleta: TandaIncompleta) -> String {
+    let hechas = cantidad(incompleta.hechas, "pasada hecha", "pasadas hechas");
+    let que_falta = if incompleta.segun_el_banco {
+        dos_causas_de_que_falten_pasadas(incompleta)
+    } else {
+        format!(
+            "Hay {hechas} de las {} que se pidieron, así que las medias salen de menos encargos",
+            incompleta.pedidas
+        )
+    };
+    format!(
+        "{que_falta}. No se anota en el registro de modelos ni cuenta en la revisión: para eso, \
+         pasa una tanda nueva."
+    )
+}
+
+/// Por qué puede tener menos pasadas que su banco una tanda que no guardó cuántas se pidieron.
+pub fn dos_causas_de_que_falten_pasadas(incompleta: TandaIncompleta) -> String {
+    format!(
+        "Es de antes de la 1.8.0, que no guardaba cuántas pasadas se pedían: hay {} y el banco de \
+         ahora pide {}. O la tanda se cortó, o el banco tiene más encargos que entonces",
+        incompleta.hechas, incompleta.pedidas
+    )
+}
+
+/// Por qué no se hizo un encargo que el motor dejó a medias al caerse.
+pub fn motivo_motor_caido(fallo: &str) -> String {
+    format!(
+        "el motor se cayó mientras se hacía el encargo ({fallo}; ya nadie escucha en su puerto)"
+    )
+}
+
+/// Por qué para la tanda si a mitad de un encargo el motor rechaza la clave o contesta otro en su
+/// puerto.
+pub fn motivo_motor_que_no_es_el_suyo(fallo: &str, salud: EstadoServidor) -> String {
+    format!("el motor dejó de poder usarse mientras se hacía el encargo ({fallo}; {salud})")
+}
+
+/// Por qué no se hizo un encargo para el que no hubo motor.
+pub fn motivo_motor_sin_preparar(fallo: &Error) -> String {
+    format!("no había motor con el que hacer el encargo: {fallo}")
+}
+
+/// El motor se cayó, o no arrancó, y se lanza otra vez.
+pub fn motor_que_se_relanza(fallo: &Error) -> String {
+    format!("{fallo}\nSe vuelve a lanzar el motor y la tanda sigue.")
+}
+
+/// Cómo se aprovecha lo que ya se había pasado cuando la tanda para. Sin punto final: lo pone
+/// [`mensaje_fallo`].
+fn lo_ya_pasado_se_puede_puntuar() -> String {
+    format!(
+        "Lo ya pasado está guardado y se puede puntuar con «{OPCION_BANCO_COMPROBAR}» y la carpeta \
+         de la tanda; si falta algún encargo, no se anota en el registro de modelos"
+    )
+}
+
+/// El motor no arranca una y otra vez: la tanda para.
+pub fn motor_que_no_arranca(veces: usize, fallo: &Error) -> String {
+    format!(
+        "el motor no ha arrancado {veces} veces seguidas. La última: {fallo}\n{}",
+        lo_ya_pasado_se_puede_puntuar()
+    )
+}
+
+/// El motor se cae dos veces con cada encargo: la tanda para.
+pub fn motor_que_se_cae_siempre(encargos: usize, motivo: &str) -> String {
+    format!(
+        "en {encargos} encargos seguidos el motor se ha caído dos veces, también al repetirlos. La \
+         última: {motivo}\n{}",
+        lo_ya_pasado_se_puede_puntuar()
+    )
+}
+
+/// El motor no terminó de cargar o de soltar lo anterior en la espera máxima: la tanda para.
+pub fn motor_que_no_queda_libre(espera: Duration) -> String {
+    format!(
+        "el motor lleva {0} s sin quedar libre para el encargo siguiente; sigue \
+         cargando el modelo o con la respuesta anterior, que ya se cortó. Si en este equipo es \
+         normal que tarde tanto, pon «[motor] tiempo_lectura_segundos» por encima de {0} s en \
+         programator.toml. {1}",
+        espera.as_secs(),
+        lo_ya_pasado_se_puede_puntuar()
+    )
 }
 
 /// Las semillas separadas por comas, para una persona: no `[1, 2, 3]`, el `Debug` de la lista.
@@ -999,9 +1185,18 @@ fn texto_de_pendientes(pendientes: usize, resultados: &Path) -> String {
 }
 
 /// Al terminar la tanda. `resultados` es la ruta del TOML de resultados.
-pub fn mensaje_de_fin(resultados: &Path, informe: &Path, pendientes: usize) -> String {
+pub fn mensaje_de_fin(
+    resultados: &Path,
+    informe: &Path,
+    pendientes: usize,
+    incompleta: Option<TandaIncompleta>,
+) -> String {
+    let como_acaba = incompleta.map_or_else(
+        || "Tanda terminada.".to_string(),
+        |falta| format!("Tanda incompleta. {}", aviso_de_tanda_incompleta(falta)),
+    );
     format!(
-        "Tanda terminada.\nResultados: {}\nInforme: {}\n{}",
+        "{como_acaba}\nResultados: {}\nInforme: {}\n{}",
         resultados.display(),
         informe.display(),
         texto_de_pendientes(pendientes, resultados),
@@ -1062,30 +1257,45 @@ pub fn mensaje_comparacion(veredicto: &Veredicto, a: &Path, b: &Path) -> String 
                 .into(),
         );
     }
-    for pasada in &veredicto.pasadas {
-        if let Some(estado) = texto_del_estado(&pasada.estado) {
-            let corte = if pasada.cortada_por_tiempo {
-                " (la cortó el tiempo máximo, que depende del reloj)"
-            } else {
-                ""
-            };
-            lineas.push(format!(
-                "  - {} con la semilla {}: {estado}{corte}",
-                pasada.encargo, pasada.semilla
-            ));
-        }
-    }
+    lineas.extend(veredicto.pasadas.iter().filter_map(linea_de_la_pasada));
+    lineas.push(conclusion_de_la_comparacion(veredicto));
+    lineas.join("\n")
+}
+
+/// La línea de una pasada que no es idéntica, o `None` si lo es.
+fn linea_de_la_pasada(pasada: &ComparacionDePasada) -> Option<String> {
+    let estado = texto_del_estado(&pasada.estado)?;
+    let ya_dice_el_corte = pasada.estado == EstadoDePasada::CortadaSinComparar;
+    let corte = if pasada.cortada_por_tiempo && !ya_dice_el_corte {
+        " (la cortó el tiempo máximo, que depende del reloj)"
+    } else {
+        ""
+    };
+    Some(format!(
+        "  - {} con la semilla {}: {estado}{corte}",
+        pasada.encargo, pasada.semilla
+    ))
+}
+
+/// Lo último de la comparación: si son repetición, si no lo son o si no se puede saber.
+fn conclusion_de_la_comparacion(veredicto: &Veredicto) -> String {
     let cuenta = format!(
-        "{} de {} pasadas idénticas.",
+        "{} de {} pasadas idénticas",
         veredicto.identicas(),
         veredicto.pasadas.len()
     );
-    lineas.push(if veredicto.es_repeticion() {
-        format!("✅ Las dos tandas son repetición una de otra: {cuenta}")
+    let cortadas = match veredicto.cortadas_sin_comparar() {
+        0 => String::new(),
+        cuantas => format!(" y {cuantas} sin comparar por el tiempo máximo"),
+    };
+    let conclusion = if veredicto.es_repeticion() {
+        "✅ Las dos tandas son repetición una de otra"
+    } else if veredicto.queda_en_duda_por_las_cortadas() {
+        "⚠️ No se puede saber si las dos tandas son repetición una de otra"
     } else {
-        format!("🔴 Las dos tandas no son repetición una de otra: {cuenta}")
-    });
-    lineas.join("\n")
+        "🔴 Las dos tandas no son repetición una de otra"
+    };
+    format!("{conclusion}: {cuenta}{cortadas}.")
 }
 
 /// Cómo se nombra cada dato de la tanda que también compara el registro de modelos. Un solo
@@ -1095,6 +1305,8 @@ pub const NOMBRE_COMPILACION_DEL_MOTOR: &str = "la compilación de llama-server"
 pub const NOMBRE_VERSION_DE_PROGRAMATOR: &str = "la versión de Programator";
 /// Ver [`NOMBRE_COMPILACION_DEL_MOTOR`].
 pub const NOMBRE_CAPAS_EN_GPU: &str = "las capas en la GPU";
+/// Ver [`NOMBRE_COMPILACION_DEL_MOTOR`].
+pub const NOMBRE_REPARTO: &str = "el reparto entre la tarjeta y la RAM";
 
 fn nombre_del_campo(campo: Campo) -> &'static str {
     match campo {
@@ -1106,6 +1318,7 @@ fn nombre_del_campo(campo: Campo) -> &'static str {
         Campo::Temperatura => "la temperatura",
         Campo::TiempoMaximo => "el tiempo máximo por encargo",
         Campo::CapasEnGpu => NOMBRE_CAPAS_EN_GPU,
+        Campo::Reparto => NOMBRE_REPARTO,
         Campo::AjustesDelMotor => "los ajustes del motor",
         Campo::Tarjeta => "la tarjeta gráfica",
     }
@@ -1126,6 +1339,11 @@ fn texto_del_estado(estado: &EstadoDePasada) -> Option<String> {
         EstadoDePasada::SoloEnA => Some("solo está en A".into()),
         EstadoDePasada::SoloEnB => Some("solo está en B".into()),
         EstadoDePasada::SinConversacion => Some("alguna de las dos no dejó conversación".into()),
+        EstadoDePasada::CortadaSinComparar => Some(
+            "cortada por el tiempo máximo, no comparada (lo que el modelo estaba escribiendo no se \
+             guarda)"
+                .into(),
+        ),
     }
 }
 
@@ -1266,7 +1484,23 @@ pub(crate) fn familia_y_clase_no_casan(id: &str) -> String {
 #[cfg(test)]
 mod pruebas {
     use super::*;
-    use crate::banco::comparacion::{ComparacionDePasada, Diferencia};
+    use crate::banco::comparacion::Diferencia;
+
+    /// La ruta es la de un fichero que existe, también en un modelo partido.
+    #[test]
+    fn la_huella_se_anuncia_con_la_ruta_del_modelo() {
+        let entero = mensaje_calculando_huella(Path::new("modelos/m.gguf"));
+        assert_eq!(
+            entero,
+            "Calculando la huella SHA-256 de modelos/m.gguf. Con un modelo grande tarda..."
+        );
+        let partido = mensaje_calculando_huella(Path::new("modelos/q-00001-of-00002.gguf"));
+        assert_eq!(
+            partido,
+            "Calculando la huella SHA-256 de modelos/q-00001-of-00002.gguf y de las demás partes \
+             del modelo (2 ficheros). Con un modelo grande tarda..."
+        );
+    }
 
     /// Si el envoltorio no aísla aquí, se dice la alternativa que funciona en Ubuntu 24.04 y
     /// posteriores: bwrap, con la marca que tapa las carpetas.
@@ -1306,11 +1540,20 @@ mod pruebas {
     fn el_motor_cargado_dice_sus_capas_o_que_las_ajusto_llama_server() {
         let carga = Duration::from_secs(12);
         assert_eq!(
-            mensaje_motor_cargado(Some(34), Some(13_000), carga),
+            mensaje_motor_cargado(Some(34), &RepartoMedido::default(), Some(13_000), carga),
             "Motor cargado en 12 s: 34 capas en la GPU, 13000 MiB de VRAM."
         );
+        let con_expertos = RepartoMedido {
+            expertos_en_cpu: 5,
+            ..RepartoMedido::default()
+        };
         assert_eq!(
-            mensaje_motor_cargado(None, None, carga),
+            mensaje_motor_cargado(Some(41), &con_expertos, Some(13_000), carga),
+            "Motor cargado en 12 s: 41 capas en la GPU, con los expertos de las 5 primeras capas \
+             en la RAM, 13000 MiB de VRAM."
+        );
+        assert_eq!(
+            mensaje_motor_cargado(None, &RepartoMedido::default(), None, carga),
             "Motor cargado en 12 s: las capas que ajustó llama-server en la GPU, VRAM sin medir."
         );
     }
@@ -1457,14 +1700,27 @@ mod pruebas {
     #[test]
     fn el_fin_dice_donde_estan_los_resultados_y_cuantas_rubricas_quedan() {
         let resultados = Path::new("tanda").join("resultados.toml");
-        let texto = mensaje_de_fin(&resultados, &Path::new("tanda").join("informe.md"), 4);
+        let texto = mensaje_de_fin(&resultados, &Path::new("tanda").join("informe.md"), 4, None);
 
         assert!(texto.contains("resultados.toml"));
         assert!(texto.contains("Quedan 4 rúbricas"));
         assert!(texto.contains("--banco-informe"));
-        assert!(mensaje_de_fin(&resultados, &resultados, 0).contains("ninguna rúbrica"));
+        assert!(mensaje_de_fin(&resultados, &resultados, 0, None).contains("ninguna rúbrica"));
         // Con una sola, en singular.
-        let una = mensaje_de_fin(&resultados, &resultados, 1);
+        let falta = Some(TandaIncompleta {
+            hechas: 4,
+            pedidas: 6,
+            segun_el_banco: false,
+        });
+        let incompleta = mensaje_de_fin(&resultados, &resultados, 0, falta);
+        assert!(incompleta.contains("Tanda incompleta"), "{incompleta}");
+        assert!(
+            incompleta.contains("4 pasadas hechas de las 6"),
+            "{incompleta}"
+        );
+        assert!(incompleta.contains("No se anota"), "{incompleta}");
+
+        let una = mensaje_de_fin(&resultados, &resultados, 1, None);
         assert!(
             una.contains("Queda 1 rúbrica por puntuar") && una.contains("Cuando esté,"),
             "{una}"
@@ -1477,6 +1733,26 @@ mod pruebas {
 
         assert!(texto.contains("El banco de modelos se detuvo"));
         assert!(!texto.contains("canal"));
+    }
+
+    #[test]
+    fn las_caidas_del_detalle_concuerdan_con_cuantas_semillas_son() {
+        assert_eq!(
+            [1, 2].map(detalle_repetido_por_una_caida),
+            [
+                "el motor se cayó una vez en 1 semilla, que se repitió desde cero; la nota es de \
+                 la repetición",
+                "el motor se cayó una vez en 2 semillas, que se repitieron desde cero; sus notas \
+                 son de la repetición",
+            ]
+        );
+        assert_eq!(
+            [1, 2].map(detalle_tumba_el_motor),
+            [
+                "el motor se cayó dos veces en 1 semilla, también al repetirla, y lleva un 0",
+                "el motor se cayó dos veces en 2 semillas, también al repetirlas, y llevan un 0",
+            ]
+        );
     }
 
     /// `Error::Banco` ya lleva «banco de modelos:» en su texto: salía «El banco de modelos se
@@ -1645,6 +1921,32 @@ mod pruebas {
             "{texto}"
         );
         assert!(texto.contains("tiempo máximo"), "{texto}");
+    }
+
+    #[test]
+    fn la_comparacion_nombra_las_cortadas_y_no_afirma_que_sean_repeticion() {
+        let texto = mensaje_comparacion(
+            &veredicto(
+                Vec::new(),
+                vec![
+                    pasada("E01", EstadoDePasada::Identica, false),
+                    pasada("U01", EstadoDePasada::CortadaSinComparar, true),
+                ],
+            ),
+            Path::new("a"),
+            Path::new("b"),
+        );
+
+        for esperado in [
+            "U01 con la semilla 42: cortada por el tiempo máximo, no comparada",
+            "⚠️ No se puede saber",
+            "1 de 2 pasadas idénticas y 1 sin comparar",
+        ] {
+            assert!(texto.contains(esperado), "{texto}");
+        }
+        for sobra in ["✅", "🔴", "depende del reloj", "  (", "E01"] {
+            assert!(!texto.contains(sobra), "{texto}");
+        }
     }
 
     #[test]

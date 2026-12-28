@@ -7,9 +7,11 @@
 
 use crate::motor::compatibilidad::{self, ModeloMasNuevo};
 use crate::motor::comprobacion::{self, CausaDelFallo};
+use crate::plataforma::ejecutable_danado::lo_que_falta_en_el_sistema;
 use crate::registro_tecnico::filtro_del_motor::FiltroDelMotor;
 use crate::registro_tecnico::{EventoTecnico, RegistroTecnico};
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::sync::Mutex;
 
 /// Lo que el motor dijo que explica por qué se cerró, de cada cosa lo primero que dijo.
@@ -19,17 +21,20 @@ pub struct LoQueDijo {
     pub mas_nuevo: Option<ModeloMasNuevo>,
     /// La causa de la lista cerrada que dijo una de sus líneas, como una opción que no acepta.
     pub causa: Option<CausaDelFallo>,
+    /// La línea con que el cargador del sistema dijo que el motor pide uno más nuevo.
+    pub falta_en_el_sistema: Option<String>,
 }
 
 /// [`LoQueDijo`], compartido por los hilos que leen su salida y quien pregunta por qué terminó.
 pub type LoQueDijoCompartido = std::sync::Arc<Mutex<LoQueDijo>>;
 
-/// Guarda en `destino` lo que `linea` diga del modelo o de la causa; de cada cosa se queda con la
-/// primera, que es la causa.
-fn anotar_lo_que_dice(destino: &Mutex<LoQueDijo>, linea: &str) {
+/// Guarda en `destino` lo que `linea`, de una salida de `programa`, diga del modelo, de la causa o del
+/// sistema; de cada cosa se queda con la primera, que es la causa.
+pub(super) fn anotar_lo_que_dice(destino: &Mutex<LoQueDijo>, linea: &str, programa: &Path) {
     let falta = compatibilidad::en_la_linea(linea);
     let causa = comprobacion::causa_de_la_linea(linea);
-    if falta.is_none() && causa.is_none() {
+    let del_sistema = lo_que_falta_en_el_sistema(linea, programa);
+    if falta.is_none() && causa.is_none() && del_sistema.is_none() {
         return;
     }
     // Un hilo que entró en pánico con el dato tomado no puede dejar de leer el motor.
@@ -42,6 +47,9 @@ fn anotar_lo_que_dice(destino: &Mutex<LoQueDijo>, linea: &str) {
     if guardado.causa.is_none() {
         guardado.causa = causa;
     }
+    if guardado.falta_en_el_sistema.is_none() {
+        guardado.falta_en_el_sistema = del_sistema.map(str::to_string);
+    }
 }
 
 /// Escribe `linea` en `destino` y deja pasar el error. `println!` y `eprintln!` hacen pánico si
@@ -52,14 +60,15 @@ pub(super) fn escribir_sin_fallar(destino: &mut impl Write, linea: &str) {
     let _ = writeln!(destino, "{linea}");
 }
 
-/// Lee `lector` hasta que se cierra: pasa cada línea a `eco` y al registro lo que deja el filtro,
-/// y guarda en `dicho` lo que el motor diga no reconocer del modelo o la causa de la lista que
+/// Lee `lector`, una salida de `programa`, hasta que se cierra: pasa cada línea a `eco` y al registro lo
+/// que deja el filtro, y guarda en `dicho` lo que el motor diga no reconocer del modelo o la causa de la lista que
 /// diga. Al terminar anota cuántas líneas no pasaron y las devuelve.
 pub(super) fn escuchar(
     mut lector: impl BufRead,
     eco: &mut dyn FnMut(&str),
     registro: &dyn RegistroTecnico,
     dicho: &Mutex<LoQueDijo>,
+    programa: &Path,
 ) -> u64 {
     let mut omitidas = 0;
     let mut filtro = FiltroDelMotor::default();
@@ -73,7 +82,7 @@ pub(super) fn escuchar(
         let linea = String::from_utf8_lossy(&bytes);
         let linea = linea.trim_end_matches(['\r', '\n']);
         eco(linea);
-        anotar_lo_que_dice(dicho, linea);
+        anotar_lo_que_dice(dicho, linea, programa);
         match filtro.pasar(linea) {
             Some(evento) => registro.anotar(evento),
             None => omitidas += 1,
@@ -109,6 +118,7 @@ mod pruebas {
             &mut |linea| vistas.push(linea.to_string()),
             &registro,
             &Mutex::default(),
+            Path::new("llama-server"),
         );
 
         assert_eq!(vistas.len(), 1_000);
@@ -141,6 +151,7 @@ mod pruebas {
             &mut |_| vistas += 1,
             &registro,
             &Mutex::default(),
+            Path::new("llama-server"),
         );
 
         assert_eq!((vistas, omitidas), (4, 2));
@@ -172,6 +183,7 @@ mod pruebas {
             &mut |linea| escribir_sin_fallar(&mut cerrada, linea),
             &registro,
             &Mutex::default(),
+            Path::new("llama-server"),
         );
 
         assert_eq!(omitidas, 3);
@@ -189,6 +201,7 @@ mod pruebas {
             &mut |linea| vistas.push(linea.to_string()),
             &registro,
             &Mutex::default(),
+            Path::new("llama-server"),
         );
         assert_eq!(vistas.len(), 2);
         assert_eq!(vistas[1], "b");
@@ -213,6 +226,7 @@ mod pruebas {
             &mut |_| {},
             &registro,
             &dicho,
+            Path::new("llama-server"),
         );
         let dicho = dicho.lock().unwrap().clone();
         assert_eq!(
@@ -237,13 +251,35 @@ mod pruebas {
             &mut |_| {},
             &registro,
             &dicho,
+            Path::new("llama-server"),
         );
         assert_eq!(
             *dicho.lock().unwrap(),
             LoQueDijo {
                 mas_nuevo: None,
-                causa: Some(CausaDelFallo::OpcionRechazada)
+                causa: Some(CausaDelFallo::OpcionRechazada),
+                falta_en_el_sistema: None,
             }
+        );
+    }
+
+    /// La línea del cargador del sistema se guarda entera: es la que dice qué biblioteca falta.
+    #[test]
+    fn lo_que_el_cargador_echa_en_falta_se_guarda() {
+        let linea = "llama-server: /lib/libc.so.6: version `GLIBC_2.38' not found (required by \
+                     llama-server)";
+        let registro = RegistroDeMentira::default();
+        let dicho = Mutex::<LoQueDijo>::default();
+        escuchar(
+            std::io::Cursor::new(format!("{linea}\notra\n").into_bytes()),
+            &mut |_| {},
+            &registro,
+            &dicho,
+            Path::new("llama-server"),
+        );
+        assert_eq!(
+            dicho.lock().unwrap().falta_en_el_sistema.as_deref(),
+            Some(linea)
         );
     }
 
@@ -256,6 +292,7 @@ mod pruebas {
             &mut |_| {},
             &registro,
             &dicho,
+            Path::new("llama-server"),
         );
         assert_eq!(*dicho.lock().unwrap(), LoQueDijo::default());
     }

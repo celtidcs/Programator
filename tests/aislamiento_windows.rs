@@ -41,14 +41,46 @@ const SID_DE_INTEGRIDAD_BAJA: &str = "S-1-16-4096";
 /// El SID del nivel de integridad medio: el del usuario sin aislar.
 const SID_DE_INTEGRIDAD_MEDIA: &str = "S-1-16-8192";
 
-/// Un lanzador aislado como el de la configuración de fábrica con `integridad_baja`, con este
-/// Programator de ayudante.
-fn lanzador_aislado() -> LanzadorLocal {
-    let config = ComprobacionLocal {
+/// El fichero con que las pruebas de este ejecutable, también las de otros procesos suyos, se turnan
+/// para limpiar los perfiles.
+const FICHERO_DEL_TURNO: &str = "turno-de-los-perfiles.cerrojo";
+
+/// El fichero del turno, sin tomarlo. Se suelta al cerrarlo.
+fn turno_de_los_perfiles() -> std::fs::File {
+    let ruta = Path::new(env!("CARGO_TARGET_TMPDIR")).join(FICHERO_DEL_TURNO);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(ruta)
+        .unwrap()
+}
+
+/// Un lanzador con `config` y este Programator de ayudante. Crear uno borra los perfiles de todos los
+/// Programator muertos, sea quien sea quien los dejó: aquí se espera a que ninguna prueba esté mirando
+/// el de uno que ha matado ella. Los que solo limpian no se esperan entre sí.
+fn lanzador_con(config: &ComprobacionLocal) -> LanzadorLocal {
+    let turno = turno_de_los_perfiles();
+    turno.lock_shared().unwrap();
+    lanzador_con_el_turno_tomado(config)
+}
+
+/// Lo de [`lanzador_con`], para quien ya tiene el turno.
+fn lanzador_con_el_turno_tomado(config: &ComprobacionLocal) -> LanzadorLocal {
+    LanzadorLocal::para(config).con_el_ayudante(PathBuf::from(env!("CARGO_BIN_EXE_programator")))
+}
+
+/// La configuración de fábrica con `integridad_baja`.
+fn con_integridad_baja() -> ComprobacionLocal {
+    ComprobacionLocal {
         aislamiento: Aislamiento::IntegridadBaja,
         ..ComprobacionLocal::default()
-    };
-    LanzadorLocal::para(&config).con_el_ayudante(env!("CARGO_BIN_EXE_programator").into())
+    }
+}
+
+/// Un lanzador aislado como el de la configuración de fábrica con `integridad_baja`.
+fn lanzador_aislado() -> LanzadorLocal {
+    lanzador_con(&con_integridad_baja())
 }
 
 /// Una carpeta nueva, vacía, en la carpeta temporal de las pruebas.
@@ -685,6 +717,32 @@ fn perfiles_de_programator() -> Vec<String> {
         .collect()
 }
 
+/// Si está el perfil del contenedor `nombre`.
+fn existe_el_perfil(nombre: &str) -> bool {
+    perfiles_de_programator()
+        .iter()
+        .any(|perfil| perfil.eq_ignore_ascii_case(nombre))
+}
+
+/// Los contenedores que tienen permiso en `carpeta`: el que la preparó. Los perfiles de otras
+/// pruebas, que corren a la vez y van y vienen, no lo tienen.
+fn contenedores_de(carpeta: &Path) -> Vec<String> {
+    use programator::aislamiento_windows::concesiones::{tiene, Permiso};
+    use programator::aislamiento_windows::contenedor::{
+        nombre_y_proceso_del_perfil, sid_de_la_capacidad_de_la_carpeta,
+    };
+
+    perfiles_de_programator()
+        .iter()
+        .filter_map(|perfil| nombre_y_proceso_del_perfil(perfil))
+        .map(|(nombre, _)| nombre)
+        .filter(|nombre| {
+            let capacidad = sid_de_la_capacidad_de_la_carpeta(nombre).unwrap();
+            tiene(carpeta, &capacidad, Permiso::Modificar).unwrap()
+        })
+        .collect()
+}
+
 /// Lo que se concede a la carpeta preparada se retira al terminar, y su perfil se borra: con la
 /// pieza que lo hace y con el lanzador, que lo hace al soltarse.
 #[test]
@@ -696,7 +754,6 @@ fn lo_concedido_a_la_carpeta_se_retira_y_el_perfil_se_borra() {
     };
     use programator::aislamiento_windows::CarpetaDelContenedor;
 
-    let antes = perfiles_de_programator();
     let carpeta = carpeta_nueva();
     let preparada = CarpetaDelContenedor::preparar(carpeta.path()).unwrap();
     let nombre = preparada.nombre_del_contenedor().unwrap().to_string();
@@ -709,8 +766,8 @@ fn lo_concedido_a_la_carpeta_se_retira_y_el_perfil_se_borra() {
     let del_contenedor = sid_del_contenedor(&nombre).unwrap();
     assert!(!tiene(carpeta.path(), &del_contenedor, Permiso::LeerYEjecutar).unwrap());
     assert!(
-        perfiles_de_programator().len() > antes.len(),
-        "{:?}",
+        existe_el_perfil(&nombre),
+        "{nombre}: {:?}",
         perfiles_de_programator()
     );
 
@@ -723,7 +780,7 @@ fn lo_concedido_a_la_carpeta_se_retira_y_el_perfil_se_borra() {
         Permiso::LeerYEjecutar
     )
     .unwrap());
-    assert_eq!(perfiles_de_programator(), antes);
+    assert!(!existe_el_perfil(&nombre), "{nombre}");
 
     let otra = carpeta_nueva();
     let mut lanzador = preparado_en(otra.path());
@@ -733,9 +790,10 @@ fn lo_concedido_a_la_carpeta_se_retira_y_el_perfil_se_borra() {
         &["cmd", "/d", "/c", "echo x"],
         &[],
     );
-    assert!(perfiles_de_programator().len() > antes.len());
+    let suyos = contenedores_de(otra.path());
+    assert_eq!(suyos.len(), 1, "{suyos:?}");
     drop(lanzador);
-    assert_eq!(perfiles_de_programator(), antes);
+    assert!(!existe_el_perfil(&suyos[0]), "{suyos:?}");
 }
 
 /// Las herramientas se conceden a la capacidad de Programator una vez y se quedan; las que
@@ -901,8 +959,7 @@ fn el_bash_del_banco(carpeta: &Path) -> (Vec<String>, LanzadorLocal) {
     };
     let (con_copia, aviso) = con_la_copia(&config, &banco, &TerminalCallada).unwrap();
     assert_eq!(aviso, None, "sin Git for Windows no se puede comprobar");
-    let mut lanzador =
-        LanzadorLocal::para(&con_copia).con_el_ayudante(env!("CARGO_BIN_EXE_programator").into());
+    let mut lanzador = lanzador_con(&con_copia);
     lanzador.preparar_carpeta(carpeta).unwrap();
     (con_copia.interprete_efectivo(), lanzador)
 }
@@ -1062,22 +1119,21 @@ fn un_perfil_que_deja_un_programator_muerto_se_borra_al_empezar() {
                 .map(str::to_string)
         })
         .unwrap();
+    // Mientras vive, nadie toca su perfil. Desde que muere, lo borraría cualquier lanzador que cree otra
+    // prueba: con el turno, el que lo borra es el de esta.
+    let turno = turno_de_los_perfiles();
+    turno.lock().unwrap();
     el_que_muere.kill().unwrap();
     el_que_muere.wait().unwrap();
     let capacidad = sid_de_la_capacidad_de_la_carpeta(&nombre).unwrap();
-    let del_muerto = |perfiles: Vec<String>| {
-        perfiles
-            .iter()
-            .any(|perfil| perfil.eq_ignore_ascii_case(&nombre))
-    };
-    assert!(del_muerto(perfiles_de_programator()), "{nombre}");
+    assert!(existe_el_perfil(&nombre), "{nombre}");
     assert!(tiene(carpeta.path(), &capacidad, Permiso::Modificar).unwrap());
     assert!(tiene(hermana.path(), &capacidad, Permiso::LeerYEjecutar).unwrap());
 
-    let _lanzador = lanzador_aislado();
+    let _lanzador = lanzador_con_el_turno_tomado(&con_integridad_baja());
 
     assert!(
-        !del_muerto(perfiles_de_programator()),
+        !existe_el_perfil(&nombre),
         "{nombre}: {:?}",
         perfiles_de_programator()
     );
@@ -1127,8 +1183,7 @@ fn rustc_enlaza_en_el_contenedor_sin_las_carpetas_de_visual_studio() {
         ..de_fabrica
     };
     let carpeta = carpeta_nueva();
-    let mut lanzador =
-        LanzadorLocal::para(&config).con_el_ayudante(env!("CARGO_BIN_EXE_programator").into());
+    let mut lanzador = lanzador_con(&config);
     lanzador.preparar_carpeta(carpeta.path()).unwrap();
     std::fs::write(
         carpeta.path().join("hola.rs"),
@@ -1196,8 +1251,7 @@ fn la_ruta_de_lectura_que_no_se_concede_va_en_la_vigilancia() {
         .lectura_del_codigo
         .push(cerrada.display().to_string());
     let carpeta = carpeta_nueva();
-    let mut lanzador =
-        LanzadorLocal::para(&config).con_el_ayudante(env!("CARGO_BIN_EXE_programator").into());
+    let mut lanzador = lanzador_con(&config);
     lanzador.preparar_carpeta(carpeta.path()).unwrap();
 
     let desenlace = lanzar(
@@ -1253,8 +1307,7 @@ fn el_codigo_de_una_entrega_no_deja_sin_lanzar_las_ordenes_siguientes() {
     };
     let (con_copia, aviso) = con_la_copia(&config, &banco, &TerminalCallada).unwrap();
     assert_eq!(aviso, None, "sin Git for Windows no se puede comprobar");
-    let lanzador =
-        LanzadorLocal::para(&con_copia).con_el_ayudante(env!("CARGO_BIN_EXE_programator").into());
+    let lanzador = lanzador_con(&con_copia);
     let tanda = carpeta_nueva();
     let montada = carpeta_nueva();
     std::fs::write(montada.path().join("entrega.txt"), "x").unwrap();

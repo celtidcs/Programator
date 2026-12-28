@@ -3,6 +3,7 @@
 //! motor. Todo son funciones puras: el informe y el registro de modelos parten de las mismas cifras.
 
 use super::filas::FILAS_DE_DESEMPENO;
+use super::sin_ejecutar::{comprobaciones_pedidas, cuantas, SinEjecutar};
 use super::{EstadoDeNota, PuntuadaCon, ResultadoDeEncargo, ResultadoDeSemilla, ResumenDeClase};
 use crate::banco::ficha::{ClaseDeUso, Familia};
 use crate::banco::puntuacion::{resumir, Nota, Resumen};
@@ -18,7 +19,12 @@ pub struct ResumenDeEncargo<'a> {
     /// `None` mientras quede alguna semilla pendiente.
     pub resumen: Option<Resumen>,
     pub pendientes: usize,
+    /// Las comprobaciones superadas y las que había, contando las de las semillas sin ejecutar.
     pub superadas: Option<(usize, usize)>,
+    /// Las semillas con un 0 porque su código no compiló: sus pruebas no se ejecutaron.
+    pub sin_compilar: usize,
+    /// Las semillas de código con un 0 porque no entregaron, o no a tiempo.
+    pub sin_entrega: usize,
     pub aciertos: Option<(usize, usize)>,
     pub inventados: usize,
     /// Por qué no se evaluaron las semillas que no se evaluaron, sin repetir. Sin esto, un
@@ -28,6 +34,10 @@ pub struct ResumenDeEncargo<'a> {
     pub intentos_de_red: Vec<(i64, Vec<String>)>,
     /// Las semillas de código puntuadas con la rúbrica, leyendo el código, y no con las pruebas.
     pub por_rubrica: usize,
+    /// Las semillas que se repitieron porque el motor se cayó, y salieron.
+    pub repetidas: usize,
+    /// Las semillas en que el motor se cayó también al repetirlas, y llevan un 0.
+    pub tumban_el_motor: usize,
 }
 
 fn sumar_opciones(valores: impl Iterator<Item = Option<usize>>) -> Option<usize> {
@@ -71,8 +81,10 @@ pub fn resumir_encargos(encargos: &[ResultadoDeEncargo]) -> Vec<ResumenDeEncargo
                 pendientes,
                 superadas: par(
                     sumar_opciones(semillas.iter().map(|s| s.comprobaciones_superadas)),
-                    sumar_opciones(semillas.iter().map(|s| s.comprobaciones_total)),
+                    sumar_opciones(grupo.iter().flat_map(|e| comprobaciones_pedidas(e))),
                 ),
+                sin_compilar: cuantas(&semillas, SinEjecutar::NoCompila),
+                sin_entrega: cuantas(&semillas, SinEjecutar::NoEntrega),
                 aciertos: par(
                     sumar_opciones(semillas.iter().map(|s| s.aciertos)),
                     sumar_opciones(semillas.iter().map(|s| s.sembrados)),
@@ -84,6 +96,8 @@ pub fn resumir_encargos(encargos: &[ResultadoDeEncargo]) -> Vec<ResumenDeEncargo
                     .filter(|s| !s.intentos_de_red.is_empty())
                     .map(|s| (s.semilla, s.intentos_de_red.clone()))
                     .collect(),
+                repetidas: semillas.iter().filter(|s| s.caidas == 1).count(),
+                tumban_el_motor: semillas.iter().filter(|s| s.caidas > 1).count(),
                 por_rubrica: semillas
                     .iter()
                     .filter(|s| s.puntuada_con == Some(PuntuadaCon::Rubrica))
@@ -201,6 +215,37 @@ mod pruebas {
         assert_eq!(resumenes.len(), 1);
         assert_eq!(resumenes[0].id, "E10");
         assert_eq!(resumenes[0].resumen.unwrap().media, Some(3.0));
+    }
+
+    /// La variante que no ejecutó ninguna no suma comprobaciones que no se conocen, pero se cuenta.
+    #[test]
+    fn las_semillas_sin_ejecutar_se_cuentan_con_las_comprobaciones_de_su_encargo() {
+        let con = |puntuada_con, total: Option<usize>, caidas| ResultadoDeSemilla {
+            puntuada_con: Some(puntuada_con),
+            comprobaciones_superadas: total,
+            comprobaciones_total: total,
+            caidas,
+            ..semilla(42, EstadoDeNota::Evaluada, Some(0.0))
+        };
+        let mut a = encargo("E10a", Familia::Oficio, None);
+        a.cuenta_como = "E10".into();
+        a.semillas = vec![
+            con(PuntuadaCon::PruebasOcultas, Some(12), 0),
+            con(PuntuadaCon::PruebasOcultas, None, 0),
+            con(PuntuadaCon::SinEntrega, None, 1),
+            con(PuntuadaCon::SinEntrega, None, 2),
+            con(PuntuadaCon::Rubrica, None, 0),
+        ];
+        let mut b = a.clone();
+        b.id = "E10b".into();
+        b.semillas = vec![con(PuntuadaCon::PruebasOcultas, None, 0)];
+
+        let encargos = [a, b];
+        let resumen = resumir_encargos(&encargos).remove(0);
+
+        assert_eq!(resumen.superadas, Some((12, 48)));
+        assert_eq!((resumen.sin_compilar, resumen.sin_entrega), (2, 1));
+        assert_eq!(resumen.tumban_el_motor, 1);
     }
 
     #[test]

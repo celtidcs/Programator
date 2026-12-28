@@ -657,8 +657,12 @@ impl crate::motor::Motor for MotorQueMiraElLatido {
         self.doble.ultimo_consumo()
     }
 
-    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
-        self.doble.contar_tokens(conversacion)
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[crate::motor::Mensaje],
+        vigilancia: &crate::motor::Vigilancia,
+    ) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion, vigilancia)
     }
 }
 
@@ -846,8 +850,12 @@ impl crate::motor::Motor for MotorQueDestapa {
         self.doble.ultimo_consumo()
     }
 
-    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
-        self.doble.contar_tokens(conversacion)
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[crate::motor::Mensaje],
+        vigilancia: &crate::motor::Vigilancia,
+    ) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion, vigilancia)
     }
 }
 
@@ -1771,8 +1779,12 @@ impl crate::motor::Motor for MotorQueGuardaLaConversacion {
         self.doble.ultimo_consumo()
     }
 
-    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
-        self.doble.contar_tokens(conversacion)
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[crate::motor::Mensaje],
+        vigilancia: &crate::motor::Vigilancia,
+    ) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion, vigilancia)
     }
 }
 
@@ -2258,8 +2270,78 @@ impl crate::motor::Motor for MotorQueCancelaAlResponder {
         self.doble.ultimo_consumo()
     }
 
-    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
-        self.doble.contar_tokens(conversacion)
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[crate::motor::Mensaje],
+        vigilancia: &crate::motor::Vigilancia,
+    ) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion, vigilancia)
+    }
+}
+
+/// Un motor colgado: no contesta a la cuenta de tokens, y mientras la espera quien encargó cancela.
+struct MotorColgadoAlContar {
+    ruta: std::path::PathBuf,
+}
+
+impl crate::motor::Motor for MotorColgadoAlContar {
+    fn responder(&mut self, _: &[crate::motor::Mensaje]) -> Resultado<Respuesta> {
+        unreachable!("el encargo ya estaba cancelado")
+    }
+
+    fn contar_tokens(
+        &mut self,
+        _: &[crate::motor::Mensaje],
+        vigilancia: &crate::motor::Vigilancia,
+    ) -> Resultado<Option<u32>> {
+        assert!((vigilancia.cortar)().is_none());
+        let antes = std::fs::read_to_string(&self.ruta).unwrap();
+        std::fs::write(
+            &self.ruta,
+            format!("{antes}\nPara Programator: cancelar: PG-3\n"),
+        )
+        .unwrap();
+        match (vigilancia.cortar)() {
+            Some(crate::motor::MotivoParaCortar::Cancelado(quien)) => {
+                Err(Error::MotorCancelado(quien))
+            }
+            otro => panic!("la cuenta no ve la cancelación: {otro:?}"),
+        }
+    }
+}
+
+/// La cuenta de tokens también se corta al cancelar, y sin llegar al modelo ni decir que el
+/// encargo no cabe, aunque lo estimado pase de la ventana.
+#[test]
+fn cancelar_mientras_se_cuentan_los_tokens_corta_el_encargo() {
+    for ventana_justa in [false, true] {
+        let (_dir, carpeta) = carpeta_de_prueba();
+        sembrar_registro_no_vacio(&carpeta);
+        let ruta = carpeta.join(".gestor/canal/codex.md");
+        std::fs::write(
+            &ruta,
+            "# Bandeja de Codex\n\nPara Programator: PG-3 escribir la cola\n",
+        )
+        .unwrap();
+        let mut motor = Some(MotorColgadoAlContar { ruta });
+        let mut asegurar_motor = move || -> Resultado<EstadoMotor> {
+            Ok(EstadoMotor::Disponible(Box::new(motor.take().unwrap())))
+        };
+        let limites = Limites::default();
+        let verificacion = Verificacion::default();
+        let mut ajustes =
+            Ajustes::con_limites(&limites, &verificacion, &crate::terminal::TerminalReal);
+        if ventana_justa {
+            ajustes.ventana = 1;
+        }
+
+        ejecutar_pasada(&carpeta, "Programator", &ajustes, &mut asegurar_motor).unwrap();
+
+        let buzon = buzon_propio(&carpeta);
+        assert!(
+            buzon.contains("Cancelado, sin atender: «escribir la cola»"),
+            "{buzon}"
+        );
     }
 }
 

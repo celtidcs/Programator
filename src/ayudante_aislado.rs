@@ -248,10 +248,10 @@ fn lanzar_y_esperar(
     programa: &str,
     argumentos: &[String],
 ) -> Result<i32, String> {
-    let estado = comando
-        .args(argumentos)
-        .status()
-        .map_err(|causa| mensaje_no_se_lanzo(programa, &causa))?;
+    let estado = comando.args(argumentos).status().map_err(|causa| {
+        let motivo = crate::plataforma::ejecutable_danado::motivo_de_no_lanzarse(&causa);
+        mensaje_no_se_lanzo(programa, &motivo)
+    })?;
     Ok(estado.code().unwrap_or(CODIGO_AISLAMIENTO_FALLIDO))
 }
 

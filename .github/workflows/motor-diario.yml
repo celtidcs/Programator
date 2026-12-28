@@ -4,9 +4,12 @@
 # su «nightly-tag.txt». Si esa compilación no está en «motor/compatibles.toml» ni tiene ya un aviso
 # abierto, la prueba en Linux y en Windows con CPU (los ejecutores no tienen tarjeta): baja su
 # paquete y el modelo pequeño, comprueba sus huellas antes de usarlos, compila Programator y lanza
-# «programator --comprobar-motor». Si todo pasa, abre o pone al día una sola petición de cambio que
-# añade la compilación a la lista; si algo falla, un solo aviso. La lista solo cambia cuando el
-# dueño del repositorio acepta la petición.
+# «programator --comprobar-motor» dos veces: con el modelo en un fichero y con el mismo modelo
+# partido en varios por el «llama-gguf-split» del paquete. Si todo pasa, abre o pone al día una sola
+# petición de cambio que añade la compilación a la lista; si algo falla, un solo aviso, que dice si
+# lo que falla es solo el modelo partido. Un fallo ajeno al motor (la red, el disco, no poder partir
+# el modelo) abre otro aviso, que se cierra solo cuando la comprobación termina. La lista solo cambia cuando el dueño
+# del repositorio acepta la petición.
 #
 # El guion es «herramientas/motor-diario/motor_diario.py»; lo que se puede cambiar (el modelo, los
 # paquetes, los títulos) está al principio de ese guion, con su origen.

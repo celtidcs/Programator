@@ -4,16 +4,16 @@
 
 use super::mensajes;
 use super::{
-    error_gguf, LIMITE_BYTES_METADATOS, LIMITE_ELEMENTOS_CONSERVADOS, LIMITE_ELEMENTOS_LISTA,
-    LIMITE_LONGITUD_CADENA, LIMITE_PROFUNDIDAD_LISTA,
+    error_gguf, error_gguf_cortado, LIMITE_BYTES_METADATOS, LIMITE_ELEMENTOS_CONSERVADOS,
+    LIMITE_ELEMENTOS_LISTA, LIMITE_LONGITUD_CADENA, LIMITE_PROFUNDIDAD_LISTA,
 };
 use crate::error::Resultado;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 /// Los doce tipos de valor que define la especificación GGUF (códigos 0 a 12, sin contar el 9 de
 /// array, que se representa aparte porque lleva tipo de elemento y longitud propios).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TipoValor {
     U8,
     I8,
@@ -75,18 +75,27 @@ pub(super) enum ValorLeido {
 pub(super) struct LectorAcotado<R: Read> {
     interior: R,
     leidos: u64,
+    /// Lo que ya consumieron de ese tope las cabeceras de las partes anteriores del mismo modelo.
+    gastados_antes: u64,
 }
 
 impl<R: Read> LectorAcotado<R> {
     pub(super) fn nuevo(interior: R) -> Self {
+        Self::con_gasto_previo(interior, 0)
+    }
+
+    /// Un lector para otra parte del mismo modelo, del que ya se leyeron `gastados_antes` bytes: el
+    /// tope vale para el conjunto.
+    pub(super) fn con_gasto_previo(interior: R, gastados_antes: u64) -> Self {
         Self {
             interior,
             leidos: 0,
+            gastados_antes,
         }
     }
 
     fn comprobar_presupuesto(&self, adicionales: u64, ruta: &Path) -> Resultado<()> {
-        if self.leidos.saturating_add(adicionales) > LIMITE_BYTES_METADATOS {
+        if self.gastados().saturating_add(adicionales) > LIMITE_BYTES_METADATOS {
             return Err(error_gguf(
                 ruta,
                 mensajes::cabecera_demasiado_grande(LIMITE_BYTES_METADATOS),
@@ -97,9 +106,14 @@ impl<R: Read> LectorAcotado<R> {
 
     fn leer_exacto(&mut self, destino: &mut [u8], ruta: &Path) -> Resultado<()> {
         self.comprobar_presupuesto(destino.len() as u64, ruta)?;
-        self.interior
-            .read_exact(destino)
-            .map_err(|causa| error_gguf(ruta, mensajes::fichero_truncado(&causa)))?;
+        self.interior.read_exact(destino).map_err(|causa| {
+            let texto = mensajes::fichero_truncado(&causa);
+            match causa.kind() {
+                ErrorKind::UnexpectedEof => error_gguf_cortado(ruta, texto),
+                // Un fallo del disco no dice nada del fichero.
+                _ => error_gguf(ruta, texto),
+            }
+        })?;
         self.leidos += destino.len() as u64;
         Ok(())
     }
@@ -245,6 +259,11 @@ impl<R: Read> LectorAcotado<R> {
     /// lector nunca salta hacia atrás.
     pub(super) fn posicion(&self) -> u64 {
         self.leidos
+    }
+
+    /// Bytes consumidos del tope entre este fichero y las partes anteriores.
+    pub(super) fn gastados(&self) -> u64 {
+        self.gastados_antes.saturating_add(self.leidos)
     }
 }
 

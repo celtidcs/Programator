@@ -33,7 +33,9 @@ use crate::motor::comprobacion::sondas::SondasDelMotor;
 use crate::motor::comprobacion::{self, CausaDelFallo, Comprobacion};
 use crate::motor::ficha::{ficha_junto_a, FichaDelMotor};
 use crate::motor::hardware::Gpu;
-use crate::motor::version_del_motor::compilacion_instalada;
+use crate::motor::mensajes::falta_el_fichero_del_modelo;
+use crate::motor::modelo_entero::por_que_no_esta_entero;
+use crate::motor::tarjeta_del_motor::se_perderia_la_tarjeta;
 use crate::registro_tecnico::eventos::{EventoTecnico, ResultadoDeLaPuestaAlDia};
 
 /// La carpeta donde instalan el motor los guiones de preparación, junto a la configuración.
@@ -50,8 +52,12 @@ pub struct MotorDelEquipo {
     pub instalado: MotorInstalado,
 }
 
-/// El motor de `config`; `None` sin `[motor] binario`.
-pub fn motor_del_equipo(config: &Config) -> Option<MotorDelEquipo> {
+/// El motor de `config`; `None` sin `[motor] binario`. La compilación de uno sin ficha es `dicha`, la que
+/// dijo él.
+pub fn motor_del_equipo(
+    config: &Config,
+    dicha: Option<NumeroDeCompilacion>,
+) -> Option<MotorDelEquipo> {
     let binario = config.ruta_del_motor()?.ruta;
     let herramientas = carpeta_del_motor(config);
     let ficha = herramientas
@@ -60,7 +66,7 @@ pub fn motor_del_equipo(config: &Config) -> Option<MotorDelEquipo> {
         .flatten();
     let instalado = match ficha {
         Some(ficha) => MotorInstalado::DeProgramator(ficha),
-        None => MotorInstalado::AMano(compilacion_instalada(&binario)),
+        None => MotorInstalado::AMano(dicha),
     };
     Some(MotorDelEquipo {
         binario,
@@ -176,8 +182,11 @@ pub enum Adopcion {
     },
     /// No se pudo comprobar, o falló por algo del equipo (sin modelo, otro servidor en el puerto,
     /// la tarjeta ocupada): se deja para la próxima. Si no arrancó, se cuenta en
-    /// [`sin_arrancar`].
-    SinComprobar { nueva: NumeroDeCompilacion },
+    /// [`sin_arrancar`]. `motivo`, si es por el modelo de la persona o porque no ve la tarjeta.
+    SinComprobar {
+        nueva: NumeroDeCompilacion,
+        motivo: Option<String>,
+    },
 }
 
 impl Adopcion {
@@ -200,7 +209,9 @@ impl Adopcion {
                 enlace,
                 anotada: false,
             } => mensajes::rechazada_sin_anotar(*anterior, *nueva, *causa, enlace.as_deref()),
-            Adopcion::SinComprobar { nueva } => mensajes::sin_comprobar(*nueva),
+            Adopcion::SinComprobar { nueva, motivo } => {
+                mensajes::sin_comprobar(*nueva, motivo.as_deref())
+            }
         }
     }
 
@@ -229,8 +240,19 @@ impl Adopcion {
 /// El fichero del modelo de la persona, si está configurado y existe: sin él no se puede
 /// comprobar una compilación.
 fn modelo_del_equipo(config: &Config) -> Option<PathBuf> {
-    let modelo = config.resolver(config.motor.modelo.as_deref()?);
+    let modelo = config.ruta_del_modelo()?.ruta;
     modelo.is_file().then_some(modelo)
+}
+
+/// Por qué no se puede comprobar una compilación con el modelo de la persona: no hay ninguno
+/// configurado, falta su fichero o no está entero. `None` si está bien.
+fn por_que_no_sirve_el_modelo(config: &Config) -> Option<String> {
+    let Some(modelo) = config.ruta_del_modelo() else {
+        return Some(mensajes::sin_modelo_configurado());
+    };
+    let ruta = modelo.ruta;
+    por_que_no_esta_entero(&ruta)
+        .or_else(|| (!ruta.is_file()).then(|| falta_el_fichero_del_modelo(&ruta)))
 }
 
 /// El modelo y la configuración del motor con que se comprueba una compilación en el equipo de la
@@ -248,10 +270,24 @@ fn lo_que_se_comprueba(config: &Config, gpu: Option<&Gpu>) -> Option<(PathBuf, M
 
 /// La comprobación del motor `binario` con la configuración y el modelo de la persona, con las
 /// mismas opciones y conversaciones que `--comprobar-motor`; `None` si no se puede ni empezar
-/// (sin modelo, sin clave del motor o con una configuración que no carga el modelo).
+/// (sin modelo, sin clave del motor o con una configuración que no carga el modelo). Si con ese motor se
+/// dejaría de usar la tarjeta, falla con [`CausaDelFallo::NoVeLaTarjeta`] sin cargar el modelo.
 pub fn comprobar_con_la_configuracion(config: &Config, binario: &Path) -> Option<Comprobacion> {
-    let gpu = crate::motor::hardware::describir_gpu();
+    comprobar_con_la_tarjeta(config, binario, crate::motor::hardware::describir_gpu())
+}
+
+/// [`comprobar_con_la_configuracion`] en un equipo con la tarjeta `gpu`.
+fn comprobar_con_la_tarjeta(
+    config: &Config,
+    binario: &Path,
+    gpu: Option<Gpu>,
+) -> Option<Comprobacion> {
     let (modelo, motor) = lo_que_se_comprueba(config, gpu.as_ref())?;
+    // Antes que lo demás: cargar el modelo sin la tarjeta puede tardar minutos.
+    let actual = config.ruta_del_motor().map(|motor| motor.ruta);
+    if actual.is_some_and(|actual| se_perderia_la_tarjeta(gpu.as_ref(), binario, &actual)) {
+        return Some(Comprobacion::sin_arrancar_por(CausaDelFallo::NoVeLaTarjeta));
+    }
     let clave = ClaveDelMotor::nueva(&motor.clave).ok()?;
     let mut sondas = SondasDelMotor::nuevas(&motor, binario, &modelo, clave);
     Some(comprobacion::comprobar(
@@ -410,8 +446,11 @@ pub(super) fn adoptar_y_limpiar(
     };
     let anterior = ficha.compilacion();
     // Sin el modelo no hay comprobación que valga: no se lanza nada y se deja para la próxima.
-    if modelo_del_equipo(config).is_none() {
-        return Ok(Some(Adopcion::SinComprobar { nueva }));
+    if let Some(motivo) = por_que_no_sirve_el_modelo(config) {
+        return Ok(Some(Adopcion::SinComprobar {
+            nueva,
+            motivo: Some(motivo),
+        }));
     }
     let carpeta_nueva = carpeta_de_la_descarga(herramientas, nueva);
     let binario_nuevo = carpeta_nueva.join(nombre_del_motor_en_este_sistema());
@@ -427,7 +466,10 @@ pub(super) fn adoptar_y_limpiar(
         avisar(mensajes::cuenta_sin_guardar(&fallo));
     }
     match decision.veredicto {
-        Veredicto::SinComprobar => Ok(Some(Adopcion::SinComprobar { nueva })),
+        Veredicto::SinComprobar => Ok(Some(Adopcion::SinComprobar {
+            nueva,
+            motivo: por_que_queda_sin_comprobar(comprobacion.as_ref()),
+        })),
         Veredicto::Rechazar(causa) => {
             // El enlace se compone antes de borrar la carpeta: lee la ficha de la compilación.
             let enlace = del_equipo::enlace_del_equipo(
@@ -473,6 +515,12 @@ pub(super) fn adoptar_y_limpiar(
             Ok(Some(Adopcion::Adoptada { anterior, nueva }))
         }
     }
+}
+
+/// Lo que se dice de una comprobación que no cuenta, si se sabe qué pasó y no es del modelo.
+fn por_que_queda_sin_comprobar(comprobacion: Option<&Comprobacion>) -> Option<String> {
+    let (_, causa) = comprobacion?.fallo()?;
+    (causa == CausaDelFallo::NoVeLaTarjeta).then(mensajes::no_ve_la_tarjeta)
 }
 
 /// Lo que sobra con `nueva` ya puesta: la cuenta de las veces que se volvió a bajar y las descargas
@@ -615,6 +663,9 @@ mod pruebas {
     };
     use crate::motor::puesta_al_dia::rechazadas::NOMBRE_DE_LAS_RECHAZADAS;
     use crate::motor::puesta_al_dia::sin_arrancar::NOMBRE_DE_LA_CUENTA;
+    use crate::motor::tarjeta_del_motor::pruebas_apoyo::{
+        lanzado_con, motor_con_cuda, CON_TARJETA, SIN_TARJETA,
+    };
 
     /// Donde se anotan el rechazo y la cuenta.
     const FICHEROS_DE_LA_INSTALACION: [&str; 2] = [NOMBRE_DE_LAS_RECHAZADAS, NOMBRE_DE_LA_CUENTA];
@@ -662,6 +713,18 @@ mod pruebas {
             motor.paralelo,
             comprobacion::CONVERSACIONES_DE_LA_COMPROBACION
         );
+    }
+
+    /// El modelo de la persona, escrito por su nombre, es el fichero con que se carga.
+    #[test]
+    fn el_modelo_del_equipo_se_encuentra_por_su_nombre() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let primera = carpeta.path().join("p-00001-of-00001.gguf");
+        std::fs::write(&primera, "").unwrap();
+        let ruta = carpeta.path().join("programator.toml");
+        std::fs::write(&ruta, "[motor]\nmodelo = \"p\"\n").unwrap();
+        let config = Config::cargar(&ruta).unwrap();
+        assert_eq!(modelo_del_equipo(&config), Some(primera));
     }
 
     fn b(texto: &str) -> NumeroDeCompilacion {
@@ -719,6 +782,14 @@ mod pruebas {
         })
     }
 
+    /// La compilación se deja para la próxima, y no por el modelo.
+    fn sin_comprobar(nueva: &str) -> Option<Adopcion> {
+        Some(Adopcion::SinComprobar {
+            nueva: b(nueva),
+            motivo: None,
+        })
+    }
+
     fn falla(causa: CausaDelFallo) -> Option<Comprobacion> {
         Some(Comprobacion {
             puntos: vec![(Punto::Opciones, Estado::Falla(causa))],
@@ -747,7 +818,7 @@ mod pruebas {
     #[test]
     fn el_motor_de_los_guiones_es_de_programator() {
         let (_raiz, config) = instalacion("automatico");
-        let motor = motor_del_equipo(&config).unwrap();
+        let motor = motor_del_equipo(&config, None).unwrap();
         assert!(motor.herramientas.is_some());
         assert_eq!(motor.instalado.compilacion(), Some(b("b100")), "{motor:?}");
         assert!(matches!(motor.instalado, MotorInstalado::DeProgramator(_)));
@@ -1187,7 +1258,10 @@ mod pruebas {
         );
         assert_eq!(lo_que_dice_el_motor(raiz.path()), "b200");
         assert_eq!(
-            motor_del_equipo(&config).unwrap().instalado.compilacion(),
+            motor_del_equipo(&config, None)
+                .unwrap()
+                .instalado
+                .compilacion(),
             Some(b("b200"))
         );
         let anterior = herramientas.join(CARPETA_DEL_MOTOR_ANTERIOR);
@@ -1199,6 +1273,38 @@ mod pruebas {
         assert!(!herramientas.join("motor-b200").exists());
         // Ya no queda nada que adoptar.
         assert_eq!(adoptar(&config, bien()).0, None);
+    }
+
+    /// Un motor nuevo que no ve la tarjeta que el de ahora sí ve no se adopta: se dice por qué, sin
+    /// llegar a cargar el modelo, y se deja para otro arranque.
+    #[test]
+    fn un_motor_que_no_ve_la_tarjeta_no_se_adopta_en_silencio() {
+        let (raiz, mut config) = instalacion("automatico");
+        let sano = motor_con_cuda(raiz.path(), "sano", CON_TARJETA);
+        let ciego = motor_con_cuda(raiz.path(), "ciego", SIN_TARJETA);
+        let gpu = Gpu {
+            nombre: TARJETA.into(),
+            vram_total: 1 << 30,
+            vram_libre: 1 << 30,
+        };
+        config.motor.binario = Some(sano.to_string_lossy().into_owned());
+        let comprobacion = comprobar_con_la_tarjeta(&config, &ciego, Some(gpu));
+        assert_eq!(
+            comprobacion.as_ref().and_then(Comprobacion::fallo),
+            Some((Punto::Salud, CausaDelFallo::NoVeLaTarjeta))
+        );
+        assert_eq!(lanzado_con(&ciego), ["--list-devices"]);
+
+        let (raiz, config) = instalacion("automatico");
+        let adopcion = adoptar(&config, comprobacion).0.unwrap();
+        assert!(
+            adopcion.mensaje().contains("no ve la tarjeta"),
+            "{}",
+            adopcion.mensaje()
+        );
+        assert!(matches!(adopcion, Adopcion::SinComprobar { .. }));
+        assert_eq!(lo_que_dice_el_motor(raiz.path()), "b100");
+        assert!(raiz.path().join("herramientas/motor-b200").exists());
     }
 
     /// No pasa: sigue la b100, la b200 se borra y se anota, y no se vuelve a probar aunque se
@@ -1247,7 +1353,7 @@ mod pruebas {
         ] {
             let (raiz, config) = instalacion("automatico");
             let (adopcion, _) = adoptar(&config, resultado);
-            assert_eq!(adopcion, Some(Adopcion::SinComprobar { nueva: b("b200") }));
+            assert_eq!(adopcion, sin_comprobar("b200"));
             let herramientas = raiz.path().join(CARPETA_DE_LAS_HERRAMIENTAS);
             assert_eq!(lo_que_dice_el_motor(raiz.path()), "b100");
             assert!(herramientas.join("motor-b200").exists());
@@ -1264,7 +1370,7 @@ mod pruebas {
         let herramientas = raiz.path().join(CARPETA_DE_LAS_HERRAMIENTAS);
         for veces in 1..super::super::VECES_SIN_ARRANCAR_PARA_RECHAZAR {
             let (adopcion, _) = adoptar(&config, falla(CausaDelFallo::NoArranca));
-            assert_eq!(adopcion, Some(Adopcion::SinComprobar { nueva: b("b200") }));
+            assert_eq!(adopcion, sin_comprobar("b200"));
             assert!(herramientas.join("motor-b200").exists());
             assert!(rechazadas::leer(&herramientas).is_empty());
             assert_eq!(
@@ -1325,13 +1431,13 @@ mod pruebas {
         std::fs::write(&modelo, b"un modelo").unwrap();
         assert_eq!(sin_arrancar::leer(&herramientas), cuenta("b200", 1));
         let (adopcion, _) = adoptar(&config, falla(CausaDelFallo::NoArranca));
-        assert_eq!(adopcion, Some(Adopcion::SinComprobar { nueva: b("b200") }));
+        assert_eq!(adopcion, sin_comprobar("b200"));
         assert_eq!(sin_arrancar::leer(&herramientas), cuenta("b200", 2));
 
         // Llega la b300: su primer NoArranca es el primero.
         poner_motor(&herramientas.join("motor-b300"), "b300", Some("1.6.0"));
         let (adopcion, _) = adoptar(&config, falla(CausaDelFallo::NoArranca));
-        assert_eq!(adopcion, Some(Adopcion::SinComprobar { nueva: b("b300") }));
+        assert_eq!(adopcion, sin_comprobar("b300"));
         assert_eq!(sin_arrancar::leer(&herramientas), cuenta("b300", 1));
         assert!(rechazadas::leer(&herramientas).is_empty());
     }
@@ -1402,13 +1508,46 @@ mod pruebas {
         assert!(rechazadas::leer(&herramientas).is_empty());
     }
 
+    /// Con el modelo cortado o al que le falta una parte tampoco, y no se anuncia una comprobación que
+    /// no se va a hacer: se dice qué le pasa.
+    #[test]
+    fn con_el_modelo_a_medias_no_se_anuncia_la_comprobacion_y_se_dice_por_que() {
+        for (fichero, contenido, motivo) in [
+            ("m.gguf", "GGUF", "no está entero"),
+            ("m-00001-of-00002.gguf", "", "falta la parte 2 de 2"),
+        ] {
+            let (raiz, config) = instalacion("automatico");
+            std::fs::remove_file(raiz.path().join("m.gguf")).unwrap();
+            std::fs::write(raiz.path().join(fichero), contenido).unwrap();
+            let mut avisos = Vec::new();
+            let adopcion = adoptar_si_toca(
+                &config,
+                version(),
+                None,
+                &mut |_| panic!("no se lanza nada"),
+                &mut |aviso| avisos.push(aviso),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(avisos, Vec::<String>::new());
+            assert!(
+                matches!(&adopcion, Adopcion::SinComprobar { nueva, .. } if *nueva == b("b200")),
+                "{adopcion:?}"
+            );
+            let mensaje = adopcion.mensaje();
+            assert!(mensaje.contains(motivo), "{mensaje}");
+            assert!(mensaje.contains("Se volverá a intentar"), "{mensaje}");
+        }
+    }
+
     /// Sin el fichero del modelo no se lanza la comprobación y la compilación queda pendiente.
     #[test]
     fn sin_el_modelo_no_se_comprueba_ni_se_rechaza() {
         let (raiz, config) = instalacion("automatico");
         std::fs::remove_file(raiz.path().join("m.gguf")).unwrap();
         let (adopcion, comprobados) = adoptar(&config, falla(CausaDelFallo::OpcionRechazada));
-        assert_eq!(adopcion, Some(Adopcion::SinComprobar { nueva: b("b200") }));
+        let mensaje = adopcion.unwrap().mensaje();
+        assert!(mensaje.contains("falta el fichero del modelo"), "{mensaje}");
         assert!(comprobados.is_empty(), "no se lanza nada sin modelo");
         let herramientas = raiz.path().join(CARPETA_DE_LAS_HERRAMIENTAS);
         assert!(herramientas.join("motor-b200").exists());
@@ -1450,9 +1589,9 @@ mod pruebas {
         )
         .unwrap();
         let config = Config::cargar(&ruta).unwrap();
-        let motor = motor_del_equipo(&config).unwrap();
+        let motor = motor_del_equipo(&config, Some(b("b100"))).unwrap();
         assert_eq!(motor.herramientas, None);
-        assert!(matches!(motor.instalado, MotorInstalado::AMano(_)));
+        assert_eq!(motor.instalado, MotorInstalado::AMano(Some(b("b100"))));
         assert_eq!(adoptar(&config, bien()).0, None);
         assert_eq!(config.actualizaciones.motor, ModoDelMotor::Automatico);
     }
@@ -1512,7 +1651,7 @@ mod pruebas {
             linea,
             "motor puesto al día: anterior=b100 nueva=b200 resultado=adoptada"
         );
-        assert_eq!(Adopcion::SinComprobar { nueva: b("b200") }.evento(), None);
+        assert_eq!(sin_comprobar("b200").unwrap().evento(), None);
 
         // Una rechazada tampoco: ni en el suceso ni en el aviso al autor.
         let herramientas = marcada.join(CARPETA_DE_LAS_HERRAMIENTAS);

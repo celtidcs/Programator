@@ -232,7 +232,7 @@ impl Revision for EnElMundo<'_> {
         self.mundo.carpeta_del_mes =
             carpeta_que_se_cierra(&revisiones, &self.mundo.carpeta_del_mes)?;
         let mut probados = probados::cargar(&self.mundo.carpeta_del_mes)?;
-        let en_uso = self.mundo.config.motor.nombre_del_modelo();
+        let en_uso = self.mundo.config.nombre_del_modelo();
         let cerrado = cerrar(&mut probados, en_uso.as_deref(), &mut self.mundo)?;
         Ok(publicacion::cierre(&cerrado))
     }

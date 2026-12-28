@@ -8,7 +8,9 @@ use programator::carpeta;
 use programator::config::Config;
 use programator::diagnostico::reunir_datos_de_arranque;
 use programator::informe::{componer_informe, DatosDeArranque, ResumenModelo};
+use programator::motor::encaje::EnCpu;
 use programator::motor::hardware::Gpu;
+use programator::motor::version_del_motor::RespuestaDelMotor;
 use programator::terminal::TerminalReal;
 use std::path::Path;
 
@@ -19,6 +21,8 @@ pub(super) struct EncajeDelArranque {
     /// Las capas que se pedirán a `llama-server`. `None` sin modelo declarado.
     pub(super) capas_en_gpu: Option<u32>,
     pub(super) capas_totales: Option<u32>,
+    /// Lo que de esas capas se queda en la RAM.
+    pub(super) en_cpu: EnCpu,
 }
 
 impl EncajeDelArranque {
@@ -56,8 +60,14 @@ fn capas_totales_del_modelo(modelo: &ResumenModelo) -> Option<u32> {
 /// desde la 0.4.0. La fila de carpeta va última a propósito (2026-10-01): si el diálogo decide
 /// la carpeta más abajo, la línea que lo confirma se imprime justo después, sin nada entre
 /// medias.
-pub(super) fn informar_del_arranque(config: &Config, orden: &Orden) -> EncajeDelArranque {
-    let datos = reunir_datos_de_arranque(config, &TerminalReal);
+///
+/// `respuesta` es lo que contestó el motor a `--version`.
+pub(super) fn informar_del_arranque(
+    config: &Config,
+    orden: &Orden,
+    respuesta: Option<&RespuestaDelMotor>,
+) -> EncajeDelArranque {
+    let datos = reunir_datos_de_arranque(config, respuesta, &TerminalReal);
     // Capturado antes de que `componer_informe` se lleve `datos.modelo` por valor: lo necesita el
     // registro del historial de encaje, una vez se conoce la carpeta de trabajo.
     let capas_totales = capas_totales_del_modelo(&datos.modelo);
@@ -78,6 +88,7 @@ pub(super) fn informar_del_arranque(config: &Config, orden: &Orden) -> EncajeDel
         gpu: datos.gpu,
         capas_en_gpu: datos.capas_en_gpu,
         capas_totales,
+        en_cpu: datos.en_cpu,
     }
 }
 

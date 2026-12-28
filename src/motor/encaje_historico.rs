@@ -12,8 +12,9 @@
 //! texto con lo que ya se decidió y la añade a un fichero. Mezclar las dos cosas haría que ninguna
 //! se leyera entera.
 
+use super::encaje::{MedidaDelBanco, RepartoMedido};
 use super::hardware::Gpu;
-use super::mensajes::en_gib;
+use super::mensajes::{en_gib, inciso_del_reparto_sin_barras};
 use crate::error::{Error, Resultado};
 use std::io::Write;
 use std::path::Path;
@@ -31,6 +32,8 @@ pub struct DatosDeEncaje<'a> {
     pub capas_en_gpu: u32,
     /// Capas totales del modelo, si se conocen. `None` cuando no se pudo pesar el GGUF.
     pub capas_totales: Option<u32>,
+    /// Lo que de esas capas se queda en la RAM.
+    pub reparto: &'a RepartoMedido,
     pub version: &'a str,
 }
 
@@ -53,10 +56,11 @@ pub fn linea_historico(datos: &DatosDeEncaje) -> String {
         Some(total) => format!("{capas_en_gpu} de {total} capas en GPU"),
         None => format!("{capas_en_gpu} capas en GPU"),
     };
+    let en_la_ram = inciso_del_reparto_sin_barras(datos.reparto);
     let marca_tiempo = datos.marca_tiempo;
     let version = datos.version;
     let contexto = datos.contexto;
-    format!("{marca_tiempo} | v{version} | {vram} | contexto {contexto} | {capas}")
+    format!("{marca_tiempo} | v{version} | {vram} | contexto {contexto} | {capas}{en_la_ram}")
 }
 
 /// Añade una línea al historial de encaje, creando el fichero y la carpeta del agente si hace
@@ -88,8 +92,11 @@ pub struct Memoria {
     /// Las capas que se pidieron a la tarjeta, o `None` si las ajustó `llama-server` y no se
     /// saben.
     pub capas: Option<u32>,
-    /// Las que midió el banco con este modelo en esta tarjeta.
-    pub capas_medidas: Option<u32>,
+    /// Lo que de esas capas se quedó en la RAM: con los expertos en ella, «todas las capas» no es
+    /// todo el modelo.
+    pub reparto: RepartoMedido,
+    /// Lo que midió el banco con este modelo en esta tarjeta.
+    pub medida: Option<MedidaDelBanco>,
     /// Las capas del modelo, de su cabecera GGUF.
     pub capas_totales: Option<u32>,
     pub libre_antes_mib: Option<u64>,
@@ -103,9 +110,9 @@ use crate::unidades::SIN_MEDIR;
 /// sabe cuántas subió.
 const CAPAS_QUE_AJUSTO_EL_MOTOR: &str = "las capas que ajustó llama-server en la tarjeta";
 
-/// La línea de memoria de una entrega: modelo, capas en la tarjeta, VRAM libre antes de cargar,
-/// VRAM que ocupa el motor y VRAM libre al terminar. Se separa con `·` y nunca con `|`: el banco
-/// cuenta como fila de tabla toda línea con tres barras.
+/// La línea de memoria de una entrega: modelo, capas en la tarjeta y lo que va a la RAM, VRAM libre
+/// antes de cargar, VRAM que ocupa el motor y VRAM libre al terminar. Se separa con `·` y nunca con
+/// `|`: el banco cuenta como fila de tabla toda línea con tres barras.
 pub fn linea_de_memoria(memoria: &Memoria) -> String {
     let mib = |cifra: Option<u64>| {
         cifra
@@ -122,8 +129,9 @@ pub fn linea_de_memoria(memoria: &Memoria) -> String {
         (Some(capas), Some(total)) => format!("{capas} de {total} capas en la tarjeta"),
         (Some(capas), None) => format!("{capas} capas en la tarjeta"),
     };
+    let en_la_ram = inciso_del_reparto_sin_barras(&memoria.reparto);
     format!(
-        "Memoria: {} · {capas} · libre antes de cargar: {} · ocupa el motor: {} · libre al \
+        "Memoria: {} · {capas}{en_la_ram} · libre antes de cargar: {} · ocupa el motor: {} · libre al \
          terminar: {}",
         memoria.modelo,
         mib(memoria.libre_antes_mib),
@@ -134,9 +142,11 @@ pub fn linea_de_memoria(memoria: &Memoria) -> String {
 
 /// El aviso de la entrega cuando el encaje dejó menos capas en la tarjeta que las que midió el
 /// banco: el encargo se atendió igual, más lento. Las dos cifras se acotan a `total + 1` (las
-/// capas más la de salida), porque el banco puede haber guardado 99 por «todas».
+/// capas más la de salida), porque el banco puede haber guardado 99 por «todas». Solo se comparan
+/// con el mismo reparto: con otro, la diferencia es de la configuración y no de la memoria libre.
 pub fn aviso_menos_capas(memoria: &Memoria) -> Option<String> {
-    let medidas = memoria.capas_medidas?;
+    let medida = memoria.medida.as_ref();
+    let medidas = medida.filter(|m| m.reparto == memoria.reparto)?.capas;
     let usadas = memoria.capas?;
     let acotar = |capas: u32| match memoria.capas_totales {
         Some(total) => capas.min(total.saturating_add(1)),
@@ -202,6 +212,7 @@ mod pruebas {
             contexto: 16384,
             capas_en_gpu: 39,
             capas_totales: Some(40),
+            reparto: &con_expertos(5),
             version: "0.10.4",
         });
 
@@ -210,7 +221,12 @@ mod pruebas {
         assert!(linea.contains("GiB"));
         assert!(linea.contains("libres de"));
         assert!(linea.contains("contexto 16384"));
-        assert!(linea.contains("39 de 40 capas en GPU"));
+        assert!(
+            linea.ends_with(
+                "| 39 de 40 capas en GPU, con los expertos de las 5 primeras capas en la RAM"
+            ),
+            "{linea}"
+        );
     }
 
     #[test]
@@ -221,6 +237,7 @@ mod pruebas {
             contexto: 16384,
             capas_en_gpu: 99,
             capas_totales: None,
+            reparto: &RepartoMedido::default(),
             version: "0.10.4",
         });
 
@@ -237,6 +254,7 @@ mod pruebas {
             contexto: 16384,
             capas_en_gpu: 99,
             capas_totales: None,
+            reparto: &RepartoMedido::default(),
             version: "0.10.4",
         });
 
@@ -283,11 +301,30 @@ mod pruebas {
         assert!(mensaje.contains("Qué hacer:"));
     }
 
+    fn con_expertos(expertos_en_cpu: u32) -> RepartoMedido {
+        RepartoMedido {
+            expertos_en_cpu,
+            ..RepartoMedido::default()
+        }
+    }
+
+    fn medida(capas: u32, reparto: RepartoMedido) -> Option<MedidaDelBanco> {
+        Some(MedidaDelBanco {
+            capas,
+            vram_ocupada_mib: 13_763,
+            contexto: 16_384,
+            cache_kv: "q8_0".to_string(),
+            paralelo: 1,
+            reparto,
+        })
+    }
+
     fn memoria() -> Memoria {
         Memoria {
             modelo: "devstral".to_string(),
             capas: Some(41),
-            capas_medidas: Some(41),
+            reparto: RepartoMedido::default(),
+            medida: medida(41, RepartoMedido::default()),
             capas_totales: Some(40),
             libre_antes_mib: Some(15_000),
             motor_mib: Some(13_763),
@@ -374,17 +411,80 @@ mod pruebas {
         );
         assert_eq!(
             aviso_menos_capas(&Memoria {
-                capas_medidas: None,
+                medida: None,
                 ..menos
             }),
             None
         );
     }
 
+    /// Con todas las capas en la tarjeta y expertos en la RAM, la línea dice las dos cosas.
+    #[test]
+    fn la_linea_de_memoria_dice_lo_que_va_a_la_ram() {
+        let linea = linea_de_memoria(&Memoria {
+            reparto: con_expertos(5),
+            ..memoria()
+        });
+        assert!(
+            linea.contains(
+                "· las 40 capas y la de salida en la tarjeta, con los expertos de las 5 primeras \
+                 capas en la RAM · libre antes"
+            ),
+            "{linea}"
+        );
+    }
+
+    /// Los patrones son expresiones regulares: su «|» partiría la línea en columnas.
+    #[test]
+    fn los_patrones_de_tensores_no_llevan_barras_a_ninguna_de_las_dos_lineas() {
+        let reparto = RepartoMedido {
+            tensores_en_cpu: vec![r"blk\.(0|1|2|3)\.ffn".to_string()],
+            ..RepartoMedido::default()
+        };
+        let historico = linea_historico(&DatosDeEncaje {
+            marca_tiempo: "2026-10-01 16:24",
+            gpu: None,
+            contexto: 16384,
+            capas_en_gpu: 40,
+            capas_totales: Some(40),
+            reparto: &reparto,
+            version: "0.10.4",
+        });
+        let linea = linea_de_memoria(&Memoria {
+            reparto,
+            ..memoria()
+        });
+        for texto in [&historico, &linea] {
+            assert!(
+                texto.contains("con los tensores de tensores_en_cpu en la RAM"),
+                "{texto}"
+            );
+        }
+        assert!(!linea.contains('|'), "{linea}");
+        assert_eq!(historico.matches('|').count(), 4, "{historico}");
+    }
+
+    /// Medido con expertos en la RAM y cargado sin ellos caben menos capas, pero no por la memoria
+    /// libre: el aviso aconsejaría lo que no es.
+    #[test]
+    fn no_se_compara_con_lo_medido_con_otro_reparto() {
+        let menos = Memoria {
+            capas: Some(29),
+            medida: medida(41, con_expertos(5)),
+            ..memoria()
+        };
+        assert_eq!(aviso_menos_capas(&menos), None);
+        let con_el_mismo = Memoria {
+            reparto: con_expertos(5),
+            ..menos
+        };
+        assert!(aviso_menos_capas(&con_el_mismo).is_some());
+    }
+
     #[test]
     fn el_99_del_banco_cuenta_como_todas_las_capas() {
         let todas = Memoria {
-            capas_medidas: Some(99),
+            medida: medida(99, RepartoMedido::default()),
             ..memoria()
         };
         assert_eq!(aviso_menos_capas(&todas), None);

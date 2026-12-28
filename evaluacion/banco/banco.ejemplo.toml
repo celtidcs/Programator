@@ -17,6 +17,8 @@ temperatura = 0.2
 margen_lineas = 2
 
 # Cuánto se espera a que el modelo entregue un encargo antes de darlo por no entregado, en segundos.
+# Al llegar, se corta la respuesta que el motor esté escribiendo. Empieza a contar con el motor ya
+# cargado y libre del encargo anterior.
 # Por defecto 900: un encargo tardó entre dos y tres minutos con Devstral.
 tiempo_maximo_encargo_segundos = 900
 

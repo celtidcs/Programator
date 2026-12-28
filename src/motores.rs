@@ -8,29 +8,33 @@
 //! [`MotoresDelCiclo`], al principio de cada pasada; lo que se decide con esas medidas está en
 //! funciones puras, probadas aparte.
 
+mod decision_de_la_carga;
 pub mod preparar;
 
 use crate::arnes::clase_pedida::{clase_pedida, mensaje_clase_desconocida, ClasePedida};
 use crate::arnes::espacio::ruta_del_encaje_historico;
-use crate::arnes::sesion::{Espera, EstadoMotor, ModeloPedido, Motores, Preparacion};
-use crate::config::Config;
+use crate::arnes::sesion::{Espera, EstadoMotor, ModeloPedido, Motores, Preparacion, SinModelo};
+use crate::config::{Config, MotorConfig};
 use crate::error::Resultado;
-use crate::motor::encaje::por_que_no_se_atiende;
+use crate::motor::encaje::RepartoMedido;
 use crate::motor::encaje_historico::{self, Memoria};
 use crate::motor::fichero_de_modelo;
 use crate::motor::gguf;
-use crate::motor::hardware::{describir_gpu, describir_ram};
+use crate::motor::hardware::{describir_gpu, Memorias};
+use crate::motor::modelo_entero::por_que_no_esta_entero;
 use crate::motor::proceso::{hay_servidor, EstadoServidor, ServidorLocal};
-use crate::motor::topes::tope_de_ram;
+use crate::motores::decision_de_la_carga::por_que_no_se_atiende;
 use crate::motores::preparar::{
-    asegurar_motor_para, esperar_motor_para, medida_registrada, PedidoDeMotor,
+    asegurar_motor_para, esperar_motor_para, medida_que_vale, medida_registrada, PedidoDeMotor,
 };
 use crate::protocolo::Encargo;
+use crate::registro::con_sus_tandas::leer_para_decidir;
 use crate::registro::{mensajes, modelo};
 use crate::reloj::RelojReal;
-use crate::revision::eleccion::{elegir_modelo, Eleccion, Motivo};
+use crate::revision::donde_se_cargan::DondeSeCargan;
+use crate::revision::eleccion::{elegir_modelo, Eleccion, ModeloEnUso};
+use crate::revision::mensajes::mensaje_del_suplente;
 use crate::revision::motor_del_equipo::MotorDelEquipo;
-use crate::revision::proponer::ficheros_con_tamano;
 use crate::terminal::Terminal;
 use crate::unidades::BYTES_POR_MIB;
 use std::cell::RefCell;
@@ -66,12 +70,12 @@ impl<'a> MotoresDelCiclo<'a> {
         carpeta: &Path,
         terminal: &'a dyn Terminal,
     ) -> Self {
-        let registro = modelo::leer(&config.resolver(&config.agente.registro_de_modelos))
-            .unwrap_or_else(|fallo| {
-                terminal.avisar(&mensajes::mensaje_registro_ilegible(&fallo));
-                modelo::Registro::default()
-            });
-        let en_modelos = ficheros_con_tamano(&config.resolver(&config.revision.carpeta_de_modelos))
+        let registro = leer_para_decidir(config).unwrap_or_else(|fallo| {
+            terminal.avisar(&mensajes::mensaje_registro_ilegible(&fallo));
+            modelo::Registro::default()
+        });
+        let en_modelos = DondeSeCargan::de(config)
+            .modelos_con_tamano()
             .unwrap_or_default();
         Self {
             config,
@@ -96,6 +100,18 @@ impl<'a> MotoresDelCiclo<'a> {
         self.registro_tecnico = registro;
         self
     }
+
+    /// Si contesta en el puerto un servidor que no arrancó este proceso.
+    fn hay_un_servidor_ajeno(&self) -> bool {
+        self.servidor.borrow().is_none()
+            && matches!(
+                hay_servidor(
+                    self.config.motor.puerto,
+                    crate::motor::clave::vigente(self.config).as_ref()
+                ),
+                EstadoServidor::Listo
+            )
+    }
 }
 
 impl Motores for MotoresDelCiclo<'_> {
@@ -104,27 +120,36 @@ impl Motores for MotoresDelCiclo<'_> {
         let carpeta = self
             .config
             .resolver(&self.config.revision.carpeta_de_modelos);
-        let lo_carga = |nombre: &str| {
-            self.motor
-                .carga_el_modelo(&carpeta, &self.en_modelos, nombre)
-        };
+        let se_cargan = DondeSeCargan::de(self.config);
+        let lo_carga = |nombre: &str| se_cargan.lo_carga(&self.motor, &self.en_modelos, nombre);
+        let por_defecto = self
+            .config
+            .ruta_del_modelo()
+            .map(|modelo| ruta_del_modelo(&modelo.ruta));
+        let en_uso = self.config.nombre_del_modelo();
+        // El que ya está cargado atiende aunque se haya borrado su fichero, y un servidor ajeno
+        // atiende con el suyo.
+        let falta = self.config.falta_el_modelo()
+            && (por_defecto.is_none() || self.cargado() != por_defecto)
+            && !self.hay_un_servidor_ajeno();
         let eleccion = elegir_modelo(
             &self.registro,
             &clase,
             self.tarjeta.as_deref(),
             &self.en_modelos,
+            en_uso
+                .as_deref()
+                .map(|nombre| ModeloEnUso { nombre, falta }),
             &lo_carga,
         );
-        let por_defecto = self
-            .config
-            .motor
-            .modelo
-            .as_deref()
-            .map(|m| ruta_del_modelo(&self.config.resolver(m)));
         modelo_pedido(
             &eleccion,
             &clase,
             |nombre| {
+                // Las notas del configurado son las del suyo, no las de otro con el mismo nombre.
+                if let Some(ruta) = se_cargan.el_configurado(nombre) {
+                    return Some(ruta_del_modelo(ruta));
+                }
                 fichero_del_modelo(&self.en_modelos, nombre)
                     .map(|fichero| ruta_del_modelo(&carpeta.join(fichero)))
             },
@@ -146,31 +171,17 @@ impl Motores for MotoresDelCiclo<'_> {
         // Antes de lanzar nada: si el modelo pedido falta o no cabe, no se intenta. El que ya está
         // cargado no se vuelve a pesar, y con un servidor ajeno respondiendo se usa ese, tenga el
         // modelo que tenga.
-        let ajeno_listo = || {
-            self.servidor.borrow().is_none()
-                && matches!(
-                    hay_servidor(
-                        config.motor.puerto,
-                        crate::motor::clave::vigente(config).as_ref()
-                    ),
-                    EstadoServidor::Listo
-                )
-        };
         let por_pesar = modelo.filter(|m| self.cargado().as_deref() != Some(*m));
-        if let Some(ruta) = por_pesar.filter(|_| !ajeno_listo()) {
-            // El mismo criterio que la lista de disponibles, la carga y el aviso del arranque.
-            let tope_ram = tope_de_ram(&config.motor, describir_ram());
-            let gpu = describir_gpu();
-            if let Some(motivo) =
-                por_que_no_se_atiende(&config.motor, Path::new(ruta), gpu.as_ref(), tope_ram)
-            {
-                return Ok(Preparacion::SinModelo(motivo));
+        if let Some(ruta) = por_pesar.filter(|_| !self.hay_un_servidor_ajeno()) {
+            let equipo = Memorias::medir();
+            if let Some(sin_modelo) = sin_modelo_por(&config.motor, Path::new(ruta), &equipo) {
+                return Ok(Preparacion::SinModelo(sin_modelo));
             }
         }
         let pedido = PedidoDeMotor {
             modelo,
             muestreo: &config.muestreo,
-            medida: &|nombre, tarjeta| medida_registrada(config, nombre, tarjeta, self.terminal),
+            medida: &|ruta, tarjeta| medida_registrada(config, ruta, tarjeta, self.terminal),
             terminal: self.terminal,
             registro: std::sync::Arc::clone(&self.registro_tecnico),
         };
@@ -201,11 +212,15 @@ impl Motores for MotoresDelCiclo<'_> {
             let modelo = nombre_del_fichero(propio.modelo());
             Memoria {
                 capas: propio.capas_gpu().numero(),
-                capas_medidas: self
-                    .tarjeta
-                    .as_deref()
-                    .and_then(|tarjeta| self.registro.medida_para(&modelo, tarjeta))
-                    .map(|medida| medida.capas),
+                reparto: RepartoMedido::de(&self.config.motor, propio.en_cpu()),
+                medida: self.tarjeta.as_deref().and_then(|tarjeta| {
+                    medida_que_vale(
+                        self.registro.clone(),
+                        &self.config.motor.reparto,
+                        propio.modelo(),
+                        tarjeta,
+                    )
+                }),
                 capas_totales: capas_del_modelo(propio.modelo()),
                 libre_antes_mib: propio.vram_libre_antes().map(|b| b / BYTES_POR_MIB),
                 motor_mib: propio.vram_ocupada_mib(),
@@ -240,7 +255,7 @@ fn ruta_del_modelo(ruta: &Path) -> String {
     ruta.components().collect::<PathBuf>().display().to_string()
 }
 
-/// El nombre del modelo tal como lo conoce el registro: el fichero sin carpeta ni extensión.
+/// El nombre del modelo tal como lo conoce el registro.
 fn nombre_del_fichero(ruta: &Path) -> String {
     fichero_de_modelo::nombre_de_modelo(ruta).unwrap_or_else(|| ruta.display().to_string())
 }
@@ -254,7 +269,7 @@ fn capas_del_modelo(ruta: &Path) -> Option<u32> {
         .and_then(|capas| u32::try_from(capas).ok())
 }
 
-/// El fichero de la carpeta de modelos cuyo nombre sin extensión es `nombre`.
+/// El fichero con que se carga el modelo de la carpeta que se llama `nombre`.
 fn fichero_del_modelo<'m>(en_modelos: &'m [(String, u64)], nombre: &str) -> Option<&'m str> {
     en_modelos
         .iter()
@@ -274,10 +289,15 @@ fn modelo_pedido(
     por_defecto: Option<String>,
 ) -> ModeloPedido {
     let modelo = eleccion.modelo.as_deref().and_then(ruta_de).or(por_defecto);
-    let aviso = match &eleccion.motivo {
-        Motivo::ClaseDesconocida(escrita) => Some(mensaje_clase_desconocida(escrita)),
+    let de_la_clase = match clase {
+        ClasePedida::Desconocida(escrita) => Some(mensaje_clase_desconocida(escrita)),
         _ => None,
     };
+    let avisos: Vec<String> = de_la_clase
+        .into_iter()
+        .chain(mensaje_del_suplente(eleccion))
+        .collect();
+    let aviso = (!avisos.is_empty()).then(|| avisos.join("\n\n"));
     ModeloPedido {
         modelo,
         aviso,
@@ -285,10 +305,20 @@ fn modelo_pedido(
     }
 }
 
+/// Por qué no se atiende un encargo con el modelo de `ruta`, y si es porque el modelo no está
+/// entero: le falta alguna parte o un fichero está cortado.
+/// `None` si se intenta.
+fn sin_modelo_por(config: &MotorConfig, ruta: &Path, equipo: &Memorias) -> Option<SinModelo> {
+    let motivo = por_que_no_se_atiende(config, ruta, equipo)?;
+    let incompleto = por_que_no_esta_entero(ruta).is_some();
+    Some(SinModelo { motivo, incompleto })
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
     use crate::banco::resultados::FilaDeDesempeno;
+    use crate::revision::eleccion::Motivo;
 
     const FILA: FilaDeDesempeno = FilaDeDesempeno::Diagnostico;
 
@@ -319,6 +349,33 @@ mod pruebas {
         );
     }
 
+    /// De esto depende qué se le aconseja a quien encarga: completar el modelo o buscar otro.
+    #[test]
+    fn un_modelo_que_falta_y_uno_incompleto_no_se_confunden() {
+        let carpeta = tempfile::tempdir().unwrap();
+        std::fs::write(carpeta.path().join("p-00002-of-00002.gguf"), "").unwrap();
+        let toml = "[motor]\nmodelo = \"m.gguf\"\n";
+        let config = Config::interpretar(toml, Path::new("programator.toml")).unwrap();
+        let sin_medir = Memorias {
+            gpu: None,
+            ram: None,
+        };
+        let por = |fichero: &str| {
+            sin_modelo_por(&config.motor, &carpeta.path().join(fichero), &sin_medir)
+        };
+        let incompleto = por("p-00001-of-00002.gguf").unwrap();
+        assert!(incompleto.incompleto);
+        assert!(incompleto.motivo.contains("falta la parte 1 de 2"));
+        std::fs::write(carpeta.path().join("cortado.gguf"), "GGUF").unwrap();
+        let cortado = por("cortado.gguf").unwrap();
+        assert!(cortado.incompleto);
+        assert!(cortado.motivo.contains("no está entero"));
+        assert!(cortado.motivo.contains("descargarlo"));
+        let falta = por("no-esta.gguf").unwrap();
+        assert!(!falta.incompleto);
+        assert!(falta.motivo.contains("falta el fichero"));
+    }
+
     #[test]
     fn el_nombre_del_modelo_es_su_fichero_sin_carpeta_ni_extension() {
         assert_eq!(
@@ -337,6 +394,11 @@ mod pruebas {
         let en_modelos = vec![("a.gguf".to_string(), 1), ("b-Q4.gguf".to_string(), 2)];
         assert_eq!(fichero_del_modelo(&en_modelos, "b-Q4"), Some("b-Q4.gguf"));
         assert_eq!(fichero_del_modelo(&en_modelos, "b"), None);
+        let partido = vec![("p-00001-of-00002.gguf".to_string(), 3)];
+        assert_eq!(
+            fichero_del_modelo(&partido, "p"),
+            Some("p-00001-of-00002.gguf")
+        );
     }
 
     #[test]
@@ -350,6 +412,188 @@ mod pruebas {
         assert_eq!(pedido.modelo.as_deref(), Some("modelos/rapido.gguf"));
         assert!(pedido.por_clase);
         assert_eq!(pedido.aviso, None);
+    }
+
+    /// Sin medidas ni modelos en la carpeta, y sin mirar la tarjeta del equipo.
+    fn motores_de_prueba<'a>(
+        config: &'a Config,
+        servidor: &'a RefCell<Option<ServidorLocal>>,
+        carpeta: &Path,
+        terminal: &'a dyn Terminal,
+    ) -> MotoresDelCiclo<'a> {
+        MotoresDelCiclo {
+            config,
+            servidor,
+            registro: modelo::Registro::default(),
+            tarjeta: None,
+            en_modelos: Vec::new(),
+            motor: MotorDelEquipo::del_binario(None),
+            carpeta: carpeta.to_path_buf(),
+            historial: carpeta.join("historial.md"),
+            terminal,
+            registro_tecnico: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
+        }
+    }
+
+    /// La línea de memoria de la entrega y la del historial dicen lo que se pidió dejar en la RAM al
+    /// lanzar el motor, que aquí es un guion que no hace nada.
+    #[test]
+    fn la_linea_de_memoria_dice_lo_que_el_motor_dejo_en_la_ram() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let toml = "[motor]\nmodelo = \"m.gguf\"\ncache_en_cpu = true\n";
+        let config = Config::interpretar(toml, Path::new("programator.toml")).unwrap();
+        let (nombre, guion) = if cfg!(windows) {
+            ("motor.cmd", "@exit 0\r\n")
+        } else {
+            ("motor.sh", "#!/bin/sh\nexit 0\n")
+        };
+        let binario = carpeta.path().join(nombre);
+        crate::plataforma::ordenes_de_prueba::escribir_guion_ejecutable(&binario, guion);
+        let motor = ServidorLocal::arrancar(
+            &config.motor,
+            &binario,
+            Path::new("m.gguf"),
+            crate::motor::proceso::Reparto {
+                capas_gpu: crate::motor::encaje::CapasPedidas::Fijas(20),
+                en_cpu: crate::motor::encaje::EnCpu {
+                    expertos: 0,
+                    ffn: 3,
+                },
+                vram_libre_antes: None,
+                capas_del_modelo: None,
+            },
+            &crate::motor::clave::ClaveDelMotor::de_texto("k"),
+            std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
+        )
+        .unwrap();
+        let terminal = crate::terminal::TerminalDeMentira::default();
+        let servidor = RefCell::new(Some(motor));
+        let mut motores = motores_de_prueba(&config, &servidor, carpeta.path(), &terminal);
+        let linea = motores.tras_el_encargo().unwrap();
+        let en_la_ram = "con la FFN de las 3 primeras capas y la caché en la RAM";
+        assert!(linea.contains(en_la_ram), "{linea}");
+        let historial = std::fs::read_to_string(carpeta.path().join("historial.md")).unwrap();
+        assert!(historial.contains(en_la_ram), "{historial}");
+    }
+
+    /// Un encargo sin clase va al modelo de la configuración, escrito aquí con una parte cualquiera.
+    #[test]
+    fn el_modelo_por_defecto_es_el_fichero_con_que_se_carga() {
+        let carpeta = tempfile::tempdir().unwrap();
+        for parte in ["p-00001-of-00002.gguf", "p-00002-of-00002.gguf"] {
+            std::fs::write(carpeta.path().join(parte), "").unwrap();
+        }
+        let toml = carpeta.path().join("programator.toml");
+        std::fs::write(&toml, "[motor]\nmodelo = \"p-00002-of-00002.gguf\"\n").unwrap();
+        let config = Config::cargar(&toml).unwrap();
+        let terminal = crate::terminal::TerminalDeMentira::default();
+        let sin_motor = RefCell::new(None);
+        let motores = motores_de_prueba(&config, &sin_motor, carpeta.path(), &terminal);
+        let pedido = motores.modelo_para(&Encargo {
+            de: "codex.md".to_string(),
+            texto: "Escribe una prueba".to_string(),
+            forma: crate::protocolo::encargo::Forma::Linea,
+            latido: None,
+        });
+        assert_eq!(
+            pedido.modelo.map(PathBuf::from),
+            Some(carpeta.path().join("p-00001-of-00002.gguf"))
+        );
+    }
+
+    /// Sin el fichero del modelo por defecto atiende su suplente, con clase o sin ella, y se dice. Con
+    /// el fichero en su sitio, él.
+    #[test]
+    fn si_falta_el_modelo_por_defecto_atiende_su_suplente_y_se_dice() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let modelos = carpeta.path().join("modelos");
+        std::fs::create_dir(&modelos).unwrap();
+        let puerto = crate::red::puerto_sin_escucha::PuertoSinEscucha::reservar();
+        let toml = carpeta.path().join("programator.toml");
+        std::fs::write(
+            &toml,
+            format!(
+                "[motor]\nmodelo = \"modelos/a.gguf\"\npuerto = {}\n",
+                puerto.numero()
+            ),
+        )
+        .unwrap();
+        let config = Config::cargar(&toml).unwrap();
+        let terminal = crate::terminal::TerminalDeMentira::default();
+        let sin_motor = RefCell::new(None);
+        let mut motores = motores_de_prueba(&config, &sin_motor, carpeta.path(), &terminal);
+        for (nombre, nota) in [("c", 4.0), ("b", 5.0)] {
+            let mut entrada = modelo::pruebas::entrada_de_ejemplo();
+            entrada.nombre = nombre.into();
+            entrada.retirado_el = None;
+            entrada.encargos_evaluados = None;
+            entrada.familias.criterio = Some(nota);
+            for clase in &mut entrada.clase {
+                clase.nota = Some(nota);
+            }
+            motores.tarjeta = Some(entrada.tarjeta.clone());
+            motores.registro.modelo.push(entrada);
+            motores.en_modelos.push((format!("{nombre}.gguf"), 1));
+        }
+        let pedir = |motores: &MotoresDelCiclo, texto: &str| {
+            let pedido = motores.modelo_para(&Encargo {
+                de: "codex.md".to_string(),
+                texto: texto.to_string(),
+                forma: crate::protocolo::encargo::Forma::Linea,
+                latido: None,
+            });
+            let modelo = pedido.modelo.map(PathBuf::from);
+            let nombre = modelo.and_then(|ruta| fichero_de_modelo::nombre_de_modelo(&ruta));
+            (nombre, pedido.aviso)
+        };
+        for texto in ["Haz esto", "Haz esto\nClase: diagnóstico"] {
+            let (atiende, aviso) = pedir(&motores, texto);
+            assert_eq!(atiende.as_deref(), Some("b"), "{texto}");
+            let aviso = aviso.unwrap();
+            for esperado in ["«a»", "«b»", "provisional", "no se han podido comparar"] {
+                assert!(aviso.contains(esperado), "{esperado}: {aviso}");
+            }
+        }
+        std::fs::write(modelos.join("a.gguf"), "").unwrap();
+        assert_eq!(pedir(&motores, "Haz esto"), (Some("a".to_string()), None));
+    }
+
+    /// El configurado está en otra carpeta y en la de los modelos hay otro con su nombre: cuenta la
+    /// medida del suyo, y si gana la clase atiende el suyo. Si falta, el de la carpeta de modelos.
+    #[test]
+    fn si_el_configurado_gana_la_clase_atiende_su_fichero_y_no_otro_con_su_nombre() {
+        let carpeta = tempfile::tempdir().unwrap();
+        for (donde, contenido) in [("modelos", "uno"), ("otra", "uno más grande")] {
+            std::fs::create_dir(carpeta.path().join(donde)).unwrap();
+            std::fs::write(carpeta.path().join(donde).join("a.gguf"), contenido).unwrap();
+        }
+        let toml = carpeta.path().join("programator.toml");
+        std::fs::write(&toml, "[motor]\nmodelo = \"otra/a.gguf\"\n").unwrap();
+        let config = Config::cargar(&toml).unwrap();
+        let terminal = crate::terminal::TerminalDeMentira::default();
+        let sin_motor = RefCell::new(None);
+        for (donde, pesa) in [("otra", 15), ("modelos", 3)] {
+            let mut motores =
+                MotoresDelCiclo::nuevo(&config, &sin_motor, carpeta.path(), &terminal);
+            assert_eq!(motores.en_modelos, [("a.gguf".to_string(), pesa)]);
+            let mut entrada = modelo::pruebas::entrada_de_ejemplo();
+            entrada.nombre = "a".into();
+            entrada.retirado_el = None;
+            for clase in &mut entrada.clase {
+                clase.nota = Some(4.0);
+            }
+            motores.tarjeta = Some(entrada.tarjeta.clone());
+            motores.registro.modelo = vec![entrada];
+            let pedido = motores.modelo_para(&Encargo {
+                de: "codex.md".to_string(),
+                texto: "Haz esto\nClase: diagnóstico".to_string(),
+                forma: crate::protocolo::encargo::Forma::Linea,
+                latido: None,
+            });
+            let esperado = carpeta.path().join(donde).join("a.gguf");
+            assert_eq!(pedido.modelo.map(PathBuf::from), Some(esperado));
+            let _ = std::fs::remove_file(carpeta.path().join("otra/a.gguf"));
+        }
     }
 
     #[test]

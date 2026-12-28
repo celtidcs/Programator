@@ -8,6 +8,7 @@ use super::{PorQueNada, PorQueSoloAvisa, QueHacer};
 use crate::argumentos::OPCION_MOTOR_ANTERIOR;
 use crate::motor::compilacion::{NumeroDeCompilacion, Variante};
 use crate::motor::comprobacion::CausaDelFallo;
+use crate::motor::mensajes::opciones_para_rehacer_solo_el_motor;
 use crate::orden_acotada::DesenlaceDeOrden;
 
 /// Dónde ve una persona cada compilación de llama.cpp.
@@ -317,16 +318,6 @@ pub fn hay_un_cambio_sin_terminar() -> String {
     "hay un cambio del motor sin terminar".to_string()
 }
 
-/// Las opciones del script de preparación que ponen otra vez el motor sin volver a bajar el modelo,
-/// que pesa mucho más.
-fn opciones_para_rehacer_solo_el_motor() -> &'static str {
-    if cfg!(windows) {
-        "-Rehacer -SinModelo"
-    } else {
-        "--rehacer --sin-modelo"
-    }
-}
-
 /// La marca de un cambio sin terminar no se entiende.
 pub fn marca_ilegible(ruta: &Path) -> String {
     format!(
@@ -592,12 +583,32 @@ fn con_el_enlace(linea: String, enlace: Option<&str>) -> String {
 }
 
 /// No se pudo comprobar la compilación descargada (otro motor en el puerto, por ejemplo): se deja
-/// para el próximo arranque.
-pub fn sin_comprobar(nueva: NumeroDeCompilacion) -> String {
-    format!(
-        "⚠️ No se pudo comprobar la compilación {nueva} del motor en este arranque: se intentará \
-         en el próximo y, mientras, sigue el motor de ahora."
-    )
+/// para el próximo arranque. `motivo`, si es por el modelo de la persona.
+pub fn sin_comprobar(nueva: NumeroDeCompilacion, motivo: Option<&str>) -> String {
+    let no_se_pudo =
+        format!("⚠️ No se pudo comprobar la compilación {nueva} del motor en este arranque");
+    match motivo {
+        None => format!(
+            "{no_se_pudo}: se intentará en el próximo y, mientras, sigue el motor de ahora."
+        ),
+        Some(motivo) => format!(
+            "{no_se_pudo}: {motivo}. Se volverá a intentar en el próximo y, mientras, sigue el \
+             motor de ahora."
+        ),
+    }
+}
+
+/// La compilación nueva no ve la tarjeta y la de ahora no dice que no la vea. Va dentro de otra frase.
+pub fn no_ve_la_tarjeta() -> String {
+    "trae CUDA pero no ve la tarjeta de este equipo, y con ella el motor trabajaría solo con el \
+     procesador. Puede que haga falta un controlador de la tarjeta más nuevo o que la descarga esté \
+     dañada"
+        .to_string()
+}
+
+/// No hay modelo con que comprobar una compilación.
+pub fn sin_modelo_configurado() -> String {
+    "no hay ningún modelo en la clave modelo de [motor], y la comprobación lo carga".to_string()
 }
 
 /// La adopción no pudo mover los ficheros del motor: sigue el de antes.

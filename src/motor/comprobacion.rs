@@ -12,6 +12,8 @@ use crate::config::{ModoDeCarga, MotorConfig};
 use crate::motor::encaje::{self, CapasPedidas, EnCpu};
 use crate::motor::hardware::Gpu;
 use crate::motor::mensajes;
+use crate::motor::modelo_entero::por_que_no_esta_entero;
+use crate::motor::topes::RamParaElModelo;
 use crate::motor::ventana::ventana_de_cada_conversacion;
 use crate::registro_tecnico::eventos::TipoDeRechazo;
 
@@ -83,6 +85,8 @@ pub enum CausaDelFallo {
     NoArranca,
     /// Ya hay otro servidor en el puerto, que contestaría por el que se comprueba.
     PuertoOcupado,
+    /// Trae CUDA y no ve la tarjeta del equipo, que el motor de ahora sí usa.
+    NoVeLaTarjeta,
     /// No conoce la arquitectura del modelo.
     ArquitecturaDesconocida,
     /// No conoce el pre-tokenizador del modelo.
@@ -108,6 +112,7 @@ impl CausaDelFallo {
             CausaDelFallo::OpcionRechazada => "OpcionRechazada",
             CausaDelFallo::NoArranca => "NoArranca",
             CausaDelFallo::PuertoOcupado => "PuertoOcupado",
+            CausaDelFallo::NoVeLaTarjeta => "NoVeLaTarjeta",
             CausaDelFallo::ArquitecturaDesconocida => "ArquitecturaDesconocida",
             CausaDelFallo::PreTokenizadorDesconocido => "PreTokenizadorDesconocido",
             CausaDelFallo::NoQuedaListo => "NoQuedaListo",
@@ -181,13 +186,19 @@ pub const CAPAS_DE_LA_PRUEBA_DE_OPCIONES: CapasPedidas =
 
 /// Por qué no se puede ni empezar a comprobar el motor con `modelo` y la configuración `config`,
 /// en el equipo de la tarjeta `gpu`: si con ella no se cargaría el modelo con ninguna cifra de
-/// capas ([`encaje::resolver`]), lo que falla es la configuración, no el motor. `None` si se puede.
+/// capas ([`encaje::resolver`]), si está partido y le falta alguna parte, o si alguno de sus ficheros
+/// está cortado, lo que falla no es el motor. `None` si se puede.
 pub fn por_que_no_se_puede_empezar(
     config: &MotorConfig,
     modelo: &std::path::Path,
     gpu: Option<&Gpu>,
 ) -> Option<String> {
-    encaje::resolver(config, modelo, gpu, None).err()
+    if let Some(motivo) = por_que_no_esta_entero(modelo) {
+        return Some(motivo);
+    }
+    // La RAM solo decide cuántos expertos se mueven, no si se puede cargar con alguna cifra.
+    let ram = RamParaElModelo::nueva(config, None);
+    encaje::resolver(config, modelo, gpu, None, ram).err()
 }
 
 /// La configuración con que se prueba que el motor acepta las opciones del reparto: la del ciclo,
@@ -276,6 +287,18 @@ pub const CODIGO_SIN_FALLOS: i32 = 0;
 pub const CODIGO_CON_FALLOS: i32 = 1;
 
 impl Comprobacion {
+    /// La de un motor que no se llega a lanzar con el modelo por `causa`.
+    pub fn sin_arrancar_por(causa: CausaDelFallo) -> Self {
+        let puntos = Punto::TODOS
+            .iter()
+            .map(|punto| match punto {
+                Punto::Salud => (*punto, Estado::Falla(causa)),
+                _ => (*punto, Estado::SinMirar),
+            })
+            .collect();
+        Self { puntos }
+    }
+
     /// El primer punto que falló, con su causa.
     pub fn fallo(&self) -> Option<(Punto, CausaDelFallo)> {
         self.puntos.iter().find_map(|(punto, estado)| match estado {
@@ -625,6 +648,39 @@ mod pruebas {
         assert!(
             linea.contains("--n-gpu-layers auto --fit on --fit-target"),
             "{linea}"
+        );
+    }
+
+    #[test]
+    fn no_se_empieza_con_un_partido_incompleto() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let primera = carpeta.path().join("p-00001-of-00002.gguf");
+        std::fs::write(&primera, "").unwrap();
+        let motivo = por_que_no_se_puede_empezar(&motor_de(""), &primera, None).unwrap();
+        assert!(motivo.contains("falta la parte 2 de 2"), "{motivo}");
+    }
+
+    /// Con el fichero a medias falla el modelo, no el motor. Lo que no se entiende por otra cosa se
+    /// intenta: el motor puede saber más que este lector.
+    #[test]
+    fn no_se_empieza_con_un_modelo_cortado_y_si_con_uno_que_no_se_entiende() {
+        let (_dir, modelo) = crate::motor::gguf::tensores::pruebas_apoyo::gguf_de_juguete();
+        assert_eq!(
+            por_que_no_se_puede_empezar(&motor_de(""), &modelo, None),
+            None
+        );
+        let entero = std::fs::read(&modelo).unwrap();
+        // Sin el último byte de los datos y a mitad de la cabecera.
+        for bytes in [entero.len() - 1, 20, 0] {
+            std::fs::write(&modelo, &entero[..bytes]).unwrap();
+            let motivo = por_que_no_se_puede_empezar(&motor_de(""), &modelo, None).unwrap();
+            assert!(motivo.contains("no está entero"), "{bytes}: {motivo}");
+            assert!(motivo.contains(&modelo.display().to_string()), "{motivo}");
+        }
+        std::fs::write(&modelo, "esto no es un gguf").unwrap();
+        assert_eq!(
+            por_que_no_se_puede_empezar(&motor_de(""), &modelo, None),
+            None
         );
     }
 

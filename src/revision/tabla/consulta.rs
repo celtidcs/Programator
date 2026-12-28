@@ -12,7 +12,7 @@ use super::filtros::{admitir, nombre_de_licencia};
 use super::lista::{FicheroGuardado, ListaDeModelos, ModeloGuardado, MuestreoGuardado};
 use super::muestreo::{leer_muestreo, url_de_generacion};
 use crate::error::Resultado;
-use crate::revision::candidatos::{elegir, Eleccion};
+use crate::revision::candidatos::elegir;
 use crate::revision::catalogo::{url_de_lista, CatalogoDeModelos, ModeloDeLaLista};
 use crate::revision::config::ConfigRevision;
 
@@ -145,11 +145,13 @@ impl Pedido<'_> {
         Ok(Procedencia::Entera(guardados))
     }
 
-    /// El de la tabla anterior, si el repositorio no ha cambiado desde entonces.
+    /// El de la tabla anterior, si el repositorio no ha cambiado desde entonces y la tabla dice
+    /// cuáles son las partes de los partidos.
     fn reutilizable(&self, modelo: &ModeloDeLaLista) -> Option<ModeloGuardado> {
         let guardado = self.anterior?.modelo(&modelo.id)?;
         let sin_cambios = modelo.ultima_modificacion.is_some()
-            && guardado.ultima_modificacion == modelo.ultima_modificacion;
+            && guardado.ultima_modificacion == modelo.ultima_modificacion
+            && !guardado.sin_el_detalle_de_las_partes();
         sin_cambios.then(|| ModeloGuardado {
             me_gusta: modelo.me_gusta,
             descargas: modelo.descargas,
@@ -168,9 +170,7 @@ impl Pedido<'_> {
             .config
             .cuantizaciones
             .iter()
-            .filter_map(|cuantizacion| {
-                fichero_de(elegir(&detalle.datos.ficheros, cuantizacion)?, cuantizacion)
-            })
+            .filter_map(|cuantizacion| elegir(&detalle.datos.ficheros, cuantizacion))
             .collect();
         if ficheros.is_empty() {
             return Ok(None);
@@ -217,29 +217,6 @@ impl Pedido<'_> {
         self.muestreos.insert(base.to_string(), muestreo);
         Ok(muestreo)
     }
-}
-
-fn fichero_de(eleccion: Eleccion, cuantizacion: &str) -> Option<FicheroGuardado> {
-    Some(match eleccion {
-        Eleccion::Entero(fichero) => FicheroGuardado {
-            nombre: fichero.nombre.clone(),
-            cuantizacion: cuantizacion.to_string(),
-            tamano: fichero.tamano,
-            huella_sha256: fichero.huella_sha256.clone(),
-            partes: None,
-        },
-        Eleccion::Partido {
-            primera,
-            partes,
-            tamano,
-        } => FicheroGuardado {
-            nombre: primera.nombre.clone(),
-            cuantizacion: cuantizacion.to_string(),
-            tamano,
-            huella_sha256: None,
-            partes: Some(partes),
-        },
-    })
 }
 
 /// Un repositorio en un nombre de fichero: la barra entre autor y nombre, como `__`, y cualquier
@@ -579,27 +556,33 @@ mod pruebas {
             .any(|p| p.ends_with("/sobra")));
     }
 
+    /// Una tabla de una versión anterior no dice cuáles son las partes: aunque el repositorio no haya
+    /// cambiado, se vuelve a preguntar por él, y solo por él.
     #[test]
-    fn un_repositorio_partido_guarda_sus_partes_sin_huella() {
-        // El repositorio real trae el Q8_0 entero y en tres partes: sin el entero, quedan las partes.
-        let mut partido = crate::revision::catalogo::leer_detalle(include_str!(
-            "../pruebas/detalle-partido.json"
-        ))
-        .unwrap();
-        partido.ficheros.retain(|f| f.nombre.contains("-of-"));
-        let guardado = fichero_de(elegir(&partido.ficheros, "Q8_0").unwrap(), "Q8_0").unwrap();
-        assert_eq!(guardado.partes, Some(3), "{guardado:?}");
+    fn de_un_partido_sin_el_detalle_de_sus_partes_se_vuelve_a_preguntar() {
+        use crate::revision::tabla::lista::PartesGuardadas;
+        let catalogo = hugging_face_falso(15, None);
+        let mut anterior = consultar_con(&catalogo, 15, None).lista;
+        assert!(anterior.modelos.len() > 1);
+        anterior.modelos[0].ficheros[0].partes = Some(PartesGuardadas::SinDetalle(2));
+        let nueva = consultar_con(&catalogo, 15, Some(&anterior));
+        let detalles: Vec<&str> = nueva
+            .respuestas
+            .iter()
+            .map(|(nombre, _)| nombre.as_str())
+            .filter(|nombre| nombre.starts_with("detalle-"))
+            .collect();
         assert_eq!(
-            guardado.nombre,
-            "qwen2.5-coder-7b-instruct-q8_0-00001-of-00003.gguf"
+            detalles,
+            [nombre_del_detalle(&anterior.modelos[0].repositorio)]
         );
-        assert_eq!(guardado.huella_sha256, None);
+        assert!(!nueva.lista.modelos[0].sin_el_detalle_de_las_partes());
     }
 
     #[test]
     fn t4_de_un_detalle_real_se_toma_el_modelo_y_no_su_cabeza_mtp_ni_su_bf16() {
         let qwen = crate::revision::catalogo::leer_detalle(DETALLE_QWEN).unwrap();
-        let q4 = fichero_de(elegir(&qwen.ficheros, "Q4_0").unwrap(), "Q4_0").unwrap();
+        let q4 = elegir(&qwen.ficheros, "Q4_0").unwrap();
         assert_eq!(q4.nombre, "Qwen3.8-27B-Q4_0.gguf");
         assert!(q4.huella_sha256.is_some() && q4.tamano.is_some(), "{q4:?}");
         assert!(elegir(&qwen.ficheros, "BF16").is_none());

@@ -10,12 +10,23 @@ use crate::registro::modelo::{EntradaDeModelo, Registro};
 pub struct Medido {
     /// El nombre con que lo guarda el registro: el del fichero sin extensión.
     pub nombre: String,
+    pub huella_sha256: String,
     pub oficio: Option<f64>,
     pub criterio: Option<f64>,
     pub uso: Option<f64>,
     pub tokens_por_segundo: Option<f64>,
     pub medido_el: String,
     pub retirado_el: Option<String>,
+}
+
+impl Medido {
+    /// Si es del mismo modelo que `entrada`: del mismo fichero y con el mismo nombre.
+    pub fn es_de(&self, entrada: &EntradaDeModelo) -> bool {
+        self.nombre == entrada.nombre
+            && self
+                .huella_sha256
+                .eq_ignore_ascii_case(&entrada.huella_sha256)
+    }
 }
 
 /// El fichero de una fila, tal como lo da Hugging Face.
@@ -27,7 +38,8 @@ pub struct FicheroDeLaFila<'a> {
 
 /// Lo último que el banco midió en `tarjeta` del fichero de una fila: el de su misma huella o, si
 /// la entrada no la puede comparar, el que salió del mismo repositorio y fichero. `None`: sin
-/// probar, o sin tarjeta medida.
+/// probar, o sin tarjeta medida. Lo retirado solo vale si no hay otra cosa: de dos copias del mismo
+/// modelo se puede retirar una y seguir usando la otra.
 pub fn lo_medido(
     registro: &Registro,
     tarjeta: Option<&str>,
@@ -38,9 +50,10 @@ pub fn lo_medido(
         .modelo
         .iter()
         .filter(|entrada| entrada.tarjeta == tarjeta && es_el_de(entrada, fila))
-        .max_by(|a, b| a.medido_el.cmp(&b.medido_el))
+        .max_by_key(|entrada| (entrada.retirado_el.is_none(), entrada.medido_el.as_str()))
         .map(|entrada| Medido {
             nombre: entrada.nombre.clone(),
+            huella_sha256: entrada.huella_sha256.clone(),
             oficio: entrada.familias.oficio,
             criterio: entrada.familias.criterio,
             uso: entrada.familias.uso,
@@ -88,6 +101,7 @@ mod pruebas {
             repositorio: repositorio.into(),
             fichero: fichero.into(),
             tamano: None,
+            partes: None,
         });
         e
     }
@@ -109,6 +123,7 @@ mod pruebas {
             lo_medido(&registro, Some(TARJETA), &fila(Some("ABC"))),
             Some(Medido {
                 nombre: "medido-2026-11-20 10:00".into(),
+                huella_sha256: "abc".into(),
                 oficio: Some(4.0),
                 criterio: Some(3.5),
                 uso: None,
@@ -186,6 +201,19 @@ mod pruebas {
             lo_medido(&registro, Some(TARJETA), &fila(Some("abc"))).map(|m| m.medido_el),
             Some("2026-11-27".into())
         );
+    }
+
+    /// Dos copias del mismo modelo, y la que se retira se midió después que la que se sigue usando.
+    #[test]
+    fn una_copia_retirada_no_tapa_la_que_se_queda() {
+        let mut retirada = entrada("abc", "2026-11-27", None);
+        retirada.retirado_el = Some("2026-11-28".into());
+        let registro = Registro {
+            modelo: vec![entrada("abc", "2026-11-20", None), retirada],
+        };
+        let medido = lo_medido(&registro, Some(TARJETA), &fila(Some("abc"))).unwrap();
+        assert_eq!(medido.medido_el, "2026-11-20");
+        assert_eq!(medido.retirado_el, None);
     }
 
     #[test]

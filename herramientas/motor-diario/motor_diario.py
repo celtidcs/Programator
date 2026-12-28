@@ -5,10 +5,11 @@ La lanza el flujo `.github/workflows/motor-diario.yml`, en tres órdenes, una po
 
     consultar   ¿Hay una estable nueva que comprobar? Escribe la respuesta para el flujo.
     comprobar   En un sistema: baja el motor de CPU y el modelo pequeño, comprueba su huella antes
-                de usarlos, compila Programator y lanza `--comprobar-motor`. En Linux saca además
-                las listas de las fuentes, las revisa (ninguna vacía y, frente a la última entrada,
-                no faltan más nombres de los que admite el umbral) y compone la entrada nueva de
-                la lista de compatibles.
+                de usarlos, compila Programator y lanza `--comprobar-motor`. Si pasa, parte
+                el modelo en varios ficheros con el `llama-gguf-split` del mismo paquete y lo lanza
+                otra vez con la primera parte. En Linux saca además las listas de las fuentes, las
+                revisa (ninguna vacía y, frente a la última entrada, no faltan más nombres de los
+                que admite el umbral) y compone la entrada nueva de la lista de compatibles.
     informar    Con los resultados de los dos sistemas, abre o pone al día una sola petición de
                 cambio (si todo pasa) o un solo aviso (si algo falla).
 
@@ -17,7 +18,9 @@ ejecutores. No ejecuta nada bajado sin comprobar antes su huella contra la que p
 """
 
 import argparse
+import errno
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -27,6 +30,7 @@ import subprocess
 import sys
 import tarfile
 import tomllib
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -60,6 +64,9 @@ PAQUETES_DE_CPU = {
 }
 # El motor dentro de cada paquete.
 BINARIO_DEL_MOTOR = {"linux": "llama-server", "windows": "llama-server.exe"}
+# El programa que parte un modelo en varios ficheros, dentro del mismo paquete
+# (https://github.com/ggml-org/llama.cpp/tree/b13368/tools/gguf-split).
+BINARIO_DE_PARTIR = {"linux": "llama-gguf-split", "windows": "llama-gguf-split.exe"}
 # Programator compilado con «cargo build --release», desde la raíz del repositorio.
 PROGRAMATOR_COMPILADO = {
     "linux": "target/release/programator",
@@ -91,6 +98,17 @@ MODELO_BYTES = 804753632
 # Dirección de un fichero de una revisión fija (https://huggingface.co/docs/hub/en/api).
 DESCARGA_DE_HUGGING_FACE = "https://huggingface.co/{repositorio}/resolve/{revision}/{fichero}"
 
+# Cuántos tensores lleva como mucho cada parte del modelo partido (`--split-max-tensors`). El modelo
+# de arriba tiene 311: con 160 sale en dos partes, las justas para probar uno partido.
+TENSORES_MAXIMOS_POR_PARTE = 160
+# Dónde se dejan las partes, dentro de la carpeta de trabajo, y cómo empieza su nombre. Ocupan lo
+# mismo que el modelo y se borran al terminar de usarlas.
+CARPETA_DE_LAS_PARTES = "partido"
+PREFIJO_DE_LAS_PARTES = "modelo"
+# El final del nombre de cada parte, con su número y cuántas son
+# (`llama_split_path`, https://github.com/ggml-org/llama.cpp/blob/b13368/src/llama.cpp#L545).
+FORMA_DE_UNA_PARTE = re.compile(r".*-([0-9]{5})-of-([0-9]{5})\.gguf")
+
 # Las fuentes de llama.cpp de donde salen las listas: las que lee «--listas-del-motor» dentro de
 # su carpeta, bajadas de la etiqueta de la compilación.
 FUENTES_DE_LAS_LISTAS = ("src/llama-arch.cpp", "src/llama-vocab.cpp")
@@ -105,6 +123,20 @@ TITULO_DEL_AVISO = "llama.cpp {compilacion} rompe Programator"
 # El aviso de cuando los dos sistemas pasan pero no llegó la lista nueva (el artefacto de Linux):
 # la compilación no rompe nada, así que no lleva el título de arriba ni impide volver a probarla.
 TITULO_DEL_AVISO_SIN_LA_LISTA = "llama.cpp {compilacion} pasa, pero no llegó la lista nueva"
+# El aviso de cuando la comprobación no pudo terminar por algo ajeno al motor (la red, GitHub, Hugging
+# Face, el disco, la compilación de Programator o partir el modelo): no se sabe si la compilación
+# rompe algo. Tampoco impide volver a probarla.
+TITULO_DEL_AVISO_SIN_COMPROBAR = "llama.cpp {compilacion} sin comprobar"
+# El aviso de cuando una descarga completa no es lo que publica su origen. Alguien tiene que mirarlo:
+# mientras siga abierto no se vuelve a probar la compilación.
+TITULO_DEL_AVISO_DE_LA_DESCARGA = "llama.cpp {compilacion}: una descarga no es la publicada"
+# Los avisos que impiden volver a probar su compilación, salvo a mano, y los que dejan de hacer falta
+# en cuanto una comprobación posterior abre otra cosa.
+TITULOS_QUE_ESPERAN_A_UNA_PERSONA = (TITULO_DEL_AVISO, TITULO_DEL_AVISO_DE_LA_DESCARGA)
+TITULOS_PASAJEROS = (TITULO_DEL_AVISO_SIN_LA_LISTA, TITULO_DEL_AVISO_SIN_COMPROBAR)
+# Cómo se lee en el título de un aviso pasajero la compilación que nombra.
+FORMA_DE_UN_TITULO_PASAJERO = re.compile("|".join(
+    re.escape(titulo).replace(re.escape("{compilacion}"), "(b[0-9]+)") for titulo in TITULOS_PASAJEROS))
 TITULO_DE_LA_PETICION = "llama.cpp {compilacion} comprobado"
 RAMA_DE_LA_PETICION = "motor-diario/{compilacion}"
 # Cuántos abiertos se miran al buscar: de sobra para un repositorio con pocos avisos.
@@ -114,6 +146,11 @@ ABIERTOS_QUE_SE_MIRAN = 200
 # (https://github.com/actions/checkout#push-a-commit-using-the-built-in-token).
 AUTOR_DEL_COMMIT = "github-actions[bot]"
 CORREO_DEL_AUTOR = "41898282+github-actions[bot]@users.noreply.github.com"
+# Cómo nombra `gh` a ese mismo usuario como autor de un aviso o de una petición: a las aplicaciones
+# les pone «app/» delante (`MarshalJSON` de `Author`,
+# https://github.com/cli/cli/blob/trunk/api/queries_issue.go). Solo cuentan, se cambian y se cierran
+# los suyos: los de una persona, ni se miran.
+AUTOR_DE_LOS_AVISOS = "app/github-actions"
 
 # Cómo se presenta este guion a los servidores.
 AGENTE_HTTP = "programator-motor-diario"
@@ -124,6 +161,9 @@ AGENTE_HTTP = "programator-motor-diario"
 TIEMPO_DE_ESPERA_DE_LA_RED = 120
 TIEMPO_MAXIMO_DE_LA_COMPILACION = 3600
 TIEMPO_MAXIMO_DE_LA_COMPROBACION = 1800
+# Partir el modelo es leer y escribir 805 MB en el disco. Fijado sin medir en un ejecutor, holgado
+# hasta para un disco de unos pocos MB por segundo.
+TIEMPO_MAXIMO_DE_PARTIR = 600
 # «programator --listas-del-motor» solo lee dos fuentes ya bajadas, sin red: el tope únicamente
 # evita esperar a un Programator colgado. Fijado sin medir, holgado frente a una lectura local.
 TIEMPO_MAXIMO_DE_LAS_LISTAS = 120
@@ -155,8 +195,30 @@ SIN_RESULTADO = "sin resultado: el trabajo de este sistema no llegó a terminar"
 ETAPA_PREPARAR = "preparar"
 ETAPA_COMPILAR = "compilar"
 ETAPA_COMPROBAR = "comprobar"
+ETAPA_PARTIR = "partir"
+ETAPA_COMPROBAR_PARTIDO = "comprobar partido"
 ETAPA_LISTAS = "listas"
 ETAPA_HECHO = "hecho"
+
+# El encabezado de la tabla de cada comprobación en la salida de un sistema.
+MODELO_ENTERO = "Modelo en un fichero"
+MODELO_PARTIDO = "Modelo partido en varios ficheros"
+
+# De qué es el fallo que paró a un sistema, en la clave `CLAVE_DEL_FALLO` de su resultado.
+CLAVE_DEL_FALLO = "fallo"
+FALLO_DEL_MOTOR = "motor"
+FALLO_AJENO = "ajeno"
+FALLO_DE_LA_DESCARGA = "descarga"
+# Las etapas en que ningún fallo dice nada del motor: aún no se ha usado, o lo que falla es partir.
+ETAPAS_AJENAS_AL_MOTOR = (ETAPA_COMPILAR, ETAPA_PARTIR)
+# Lo que escribe «cargo test» cuando compiló las pruebas y alguna falló; sin ello, no llegó a
+# lanzarlas (la red, el disco, la compilación).
+SENAL_DE_PRUEBAS_EN_ROJO = "error: test failed"
+# Los colores y los enlaces que una orden mete en su salida, aunque no escriba en un terminal: el
+# flujo pone CARGO_TERM_COLOR=always. Son las secuencias CSI y OSC de ECMA-48
+# (https://ecma-international.org/publications-and-standards/standards/ecma-48/).
+SECUENCIAS_DE_TERMINAL = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 # Las dos listas que escribe «programator --listas-del-motor», con las claves de cada entrada de la
 # lista de compatibles.
@@ -184,16 +246,45 @@ class FalloDelMotorDiario(Exception):
     """Algo que impide seguir, dicho para quien lea el registro del flujo o el aviso."""
 
 
+class FalloAjeno(FalloDelMotorDiario):
+    """Un fallo que no dice nada del motor: una descarga cortada, una publicación a medio subir, una
+    orden que no termina. Mañana puede no estar."""
+
+
+class DescargaAlterada(FalloDelMotorDiario):
+    """Una descarga completa que no es la que publica su origen."""
+
+
 # Los fallos que paran una orden y se cuentan en una línea, sin traza: los propios y los que traen
 # la red (URLError es un OSError), una orden que no está (`gh` sin instalar: FileNotFoundError),
 # una respuesta de la API sin la clave esperada (KeyError) o con otro tipo de dato (TypeError,
-# ValueError, que incluye los fallos de JSON y de TOML).
-FALLOS_QUE_SE_CUENTAN = (FalloDelMotorDiario, OSError, KeyError, ValueError, TypeError)
+# ValueError, que incluye los fallos de JSON y de TOML). Una respuesta cortada a medias es una
+# HTTPException que no es OSError (IncompleteRead,
+# https://docs.python.org/3/library/http.client.html#http.client.IncompleteRead). MemoryError es
+# quedarse sin memoria.
+FALLOS_QUE_SE_CUENTAN = (FalloDelMotorDiario, OSError, http.client.HTTPException, KeyError,
+                         ValueError, TypeError, MemoryError)
+
+# Los errores del sistema al descomprimir: sin espacio, sin cuota o con el fichero demasiado grande;
+# sin permiso o en un disco de solo lectura; un disco que falla; demasiados ficheros abiertos, y sin
+# memoria (https://docs.python.org/3/library/errno.html). Cualquier otro es del comprimido, y salen de
+# muchas clases: con unos bytes de menos, `zipfile` pide al sistema una posición que no existe y es
+# un OSError con EINVAL.
+ERRORES_DEL_SISTEMA = frozenset({
+    errno.ENOSPC, errno.EDQUOT, errno.EFBIG, errno.EACCES, errno.EPERM, errno.EROFS, errno.EIO,
+    errno.EMFILE, errno.ENFILE, errno.ENOMEM})
+
+# El código HTTP de una dirección que no existe.
+HTTP_NO_ESTA = 404
 
 # Lo que se abre en GitHub al informar.
 ABRIR_LA_PETICION = "petición"
 ABRIR_EL_AVISO = "aviso"
 ABRIR_EL_AVISO_SIN_LA_LISTA = "aviso sin la lista"
+ABRIR_EL_AVISO_SIN_COMPROBAR = "aviso sin comprobar"
+ABRIR_EL_AVISO_DE_LA_DESCARGA = "aviso de la descarga"
+# Con cuáles de ellos la comprobación ha llegado a un resultado: se sabe si la compilación pasa.
+ABRIR_CON_RESULTADO = (ABRIR_LA_PETICION, ABRIR_EL_AVISO, ABRIR_EL_AVISO_SIN_LA_LISTA)
 
 
 class Paquete(NamedTuple):
@@ -297,13 +388,56 @@ def texto_ruta_que_sale_de_su_carpeta(archivo, nombre):
 
 
 def texto_no_se_descomprime(archivo, fallo):
-    """El fallo de un comprimido `archivo` que no se puede descomprimir sin riesgo."""
-    return f"«{archivo}» no se puede descomprimir sin riesgo: {fallo}"
+    """El fallo de un comprimido `archivo` que es el publicado y no se puede descomprimir."""
+    return (f"«{archivo}» ha llegado entero y con la huella publicada, pero no se puede "
+            f"descomprimir: {type(fallo).__name__}: {fallo}")
+
+
+def texto_direccion_que_no_esta(direccion):
+    """El fallo de una dirección que no existe, para que no parezca un corte de red."""
+    return (f"no existe «{direccion}» (404). No es un corte de red: o aún no está publicado, o ha "
+            f"cambiado de sitio. Si sigue faltando, hay que corregir la dirección, que sale de lo "
+            f"que hay al principio de {Path(__file__).name}")
 
 
 def texto_paquete_sin_el_binario(nombre):
     """El fallo de un paquete descomprimido que no trae el binario `nombre`."""
     return f"el paquete no trae «{nombre}»"
+
+
+def texto_aviso_superado(ejecucion):
+    """Lo que se escribe al cerrar un aviso pasajero que ya no hace falta."""
+    return f"La comprobación ha vuelto a correr y este aviso ya no hace falta. Ejecución: {ejecucion}"
+
+
+def texto_aviso_sustituido(compilacion, ejecucion):
+    """Lo que se escribe al cerrar un aviso pasajero de una compilación anterior."""
+    return f"Lo sustituye {compilacion}, más nueva y ya comprobada. Ejecución: {ejecucion}"
+
+
+def texto_no_se_parte(codigo, salida):
+    """El fallo de `llama-gguf-split`, con su código y lo que escribió."""
+    return f"llama-gguf-split no pudo partir el modelo (código {codigo}): {salida}"
+
+
+def texto_partes_que_no_casan(nombres):
+    """El fallo de unas partes que no son las de un modelo entero; `nombres` son las que hay."""
+    return ("llama-gguf-split no dejó un modelo entero en varias partes: "
+            f"{', '.join(nombres) or 'ningún fichero'}")
+
+
+def texto_tabla_de(modelo, salida):
+    """La salida de una comprobación, encabezada por el modelo con que se hizo."""
+    return f"{modelo}:\n{salida.strip()}"
+
+
+def texto_falla_solo_el_partido(compilacion, sistemas):
+    """Que en `sistemas` el modelo pasa en un fichero y no pasa partido."""
+    return (
+        f"**Falla solo el modelo partido** ({', '.join(sistemas)}): con el modelo en un fichero la "
+        f"comprobación pasa, y con el mismo modelo partido en varios por llama-gguf-split no. Lo "
+        f"que hay que mirar es cómo carga {compilacion} los modelos partidos."
+    )
 
 
 def texto_orden_sin_terminar(programa, tiempo_maximo):
@@ -373,12 +507,13 @@ def compilacion_de_la_estable(texto):
 
 
 def huella_del_digest(digest):
-    """La huella SHA-256 en minúscula de un `assets[].digest` de la API de GitHub."""
-    if not digest or not digest.startswith(ALGORITMO_DE_LA_HUELLA):
-        raise FalloDelMotorDiario(texto_paquete_sin_huella(digest))
+    """La huella SHA-256 en minúscula de un `assets[].digest` de la API de GitHub. Con otra forma no
+    hay con qué comparar la descarga, y eso no dice nada del motor."""
+    if not isinstance(digest, str) or not digest.startswith(ALGORITMO_DE_LA_HUELLA):
+        raise FalloAjeno(texto_paquete_sin_huella(digest))
     huella = digest[len(ALGORITMO_DE_LA_HUELLA):].lower()
     if len(huella) != LARGO_DE_LA_HUELLA or not all(c in "0123456789abcdef" for c in huella):
-        raise FalloDelMotorDiario(texto_huella_que_no_es_sha256(digest))
+        raise FalloAjeno(texto_huella_que_no_es_sha256(digest))
     return huella
 
 
@@ -392,7 +527,13 @@ def paquete_de(publicacion, nombre):
                 huella_del_digest(fichero.get("digest")),
                 int(fichero["size"]),
             )
-    raise FalloDelMotorDiario(texto_publicacion_sin_el_paquete(nombre))
+    raise FalloAjeno(texto_publicacion_sin_el_paquete(nombre))
+
+
+def es_del_sistema(fallo):
+    """Si lo que paró la descompresión es del sistema y no del comprimido."""
+    return isinstance(fallo, MemoryError) or (
+        isinstance(fallo, OSError) and fallo.errno in ERRORES_DEL_SISTEMA)
 
 
 def nombre_del_paquete(plantilla, compilacion):
@@ -401,11 +542,14 @@ def nombre_del_paquete(plantilla, compilacion):
 
 
 def comprobar_descarga(paquete, huella, bytes_bajados):
-    """Falla si lo bajado no es lo publicado: ni se descomprime ni se ejecuta."""
-    if bytes_bajados != paquete.bytes:
-        raise FalloDelMotorDiario(texto_peso_distinto(paquete, bytes_bajados))
+    """Falla si lo bajado no es lo publicado: ni se descomprime ni se ejecuta. Si faltan bytes, la
+    descarga se cortó; si están todos o sobran, no es el mismo fichero."""
+    if bytes_bajados < paquete.bytes:
+        raise FalloAjeno(texto_peso_distinto(paquete, bytes_bajados))
+    if bytes_bajados > paquete.bytes:
+        raise DescargaAlterada(texto_peso_distinto(paquete, bytes_bajados))
     if huella != paquete.sha256:
-        raise FalloDelMotorDiario(texto_huella_distinta(paquete, huella))
+        raise DescargaAlterada(texto_huella_distinta(paquete, huella))
 
 
 def versiones_de_la_lista(texto):
@@ -424,7 +568,8 @@ def hay_que_comprobar(compilacion, versiones, titulos_abiertos, a_mano):
         return False, texto_ya_en_la_lista(compilacion)
     if a_mano:
         return True, texto_pedida_a_mano(compilacion)
-    if TITULO_DEL_AVISO.format(compilacion=compilacion) in titulos_abiertos:
+    if any(titulo.format(compilacion=compilacion) in titulos_abiertos
+           for titulo in TITULOS_QUE_ESPERAN_A_UNA_PERSONA):
         return False, texto_con_el_aviso_abierto(compilacion)
     return True, texto_compilacion_nueva(compilacion)
 
@@ -435,6 +580,45 @@ def numero_del_abierto(abiertos, titulo):
         if abierto.get("title") == titulo:
             return abierto.get("number")
     return None
+
+
+def solo_los_del_flujo(abiertos):
+    """De unos avisos o peticiones, los que abrió el flujo. El autor falta si se borró su cuenta."""
+    return [abierto for abierto in abiertos
+            if (abierto.get("author") or {}).get("login") == AUTOR_DE_LOS_AVISOS]
+
+
+def avisos_que_cerrar(abiertos, compilacion, que, ejecucion):
+    """Los avisos abiertos que dejan de hacer falta al abrir `que` para `compilacion`: el número de
+    cada uno y lo que se escribe al cerrarlo. Son los pasajeros de esa compilación, menos el que se
+    acaba de abrir, y, si se ha llegado a un resultado, los de las anteriores. Solo los que abrió el
+    flujo."""
+    abierto_ahora = AVISOS[que][0] if que in AVISOS else None
+    superados = {pasajero.format(compilacion=compilacion)
+                 for pasajero in TITULOS_PASAJEROS if pasajero != abierto_ahora}
+    cerrar = []
+    for aviso in solo_los_del_flujo(abiertos):
+        pasajero = FORMA_DE_UN_TITULO_PASAJERO.fullmatch(aviso["title"])
+        if aviso["title"] in superados:
+            cerrar.append((aviso["number"], texto_aviso_superado(ejecucion)))
+        elif (que in ABRIR_CON_RESULTADO and pasajero
+              and _numero_de(pasajero[pasajero.lastindex]) < _numero_de(compilacion)):
+            cerrar.append((aviso["number"], texto_aviso_sustituido(compilacion, ejecucion)))
+    return cerrar
+
+
+def primera_parte(nombres):
+    """De los ficheros que dejó `llama-gguf-split`, el de la primera parte. Falla si no son todas
+    las de un modelo partido, o si es una sola: con ella no se probaría nada nuevo."""
+    por_numero = {}
+    for nombre in nombres:
+        forma = FORMA_DE_UNA_PARTE.fullmatch(nombre)
+        if forma:
+            por_numero[int(forma[1]), int(forma[2])] = nombre
+    cuantas = len(nombres)
+    if cuantas < 2 or set(por_numero) != {(n, cuantas) for n in range(1, cuantas + 1)}:
+        raise FalloDelMotorDiario(texto_partes_que_no_casan(sorted(nombres)))
+    return por_numero[1, cuantas]
 
 
 def version_de_programator(cargo_toml):
@@ -537,27 +721,55 @@ def entorno_sin_claves(entorno):
             if nombre.upper() not in VARIABLES_CON_CLAVES}
 
 
+def sin_colores(salida):
+    """`salida` sin los colores ni los enlaces de terminal: queda el texto que se lee."""
+    return SECUENCIAS_DE_TERMINAL.sub("", salida)
+
+
 def lista_con_la_entrada(lista, entrada):
     """La lista de compatibles con la entrada añadida al final, tras una línea en blanco."""
     return lista.rstrip("\n") + "\n\n" + entrada
 
 
-def todo_bien(resultados):
-    """Si los dos sistemas llegaron al final y la comprobación salió con 0."""
+def _paso(resultado):
+    """Si un sistema llegó al final y la comprobación salió con 0."""
+    return resultado.get("etapa") == ETAPA_HECHO and resultado.get("codigo") == 0
+
+
+def de_que_es_el_fallo(etapa, fallo):
+    """Si la excepción que paró la `etapa` acusa al motor, a una descarga alterada o a nada de eso.
+    Las que no son del guion vienen de la red, del disco o de una respuesta sin lo esperado."""
+    if isinstance(fallo, DescargaAlterada):
+        return FALLO_DE_LA_DESCARGA
+    if (isinstance(fallo, FalloAjeno) or not isinstance(fallo, FalloDelMotorDiario)
+            or etapa in ETAPAS_AJENAS_AL_MOTOR):
+        return FALLO_AJENO
+    return FALLO_DEL_MOTOR
+
+
+def fallos_de(resultados):
+    """De qué son los fallos de los sistemas que no llegaron al final. Uno sin resultado no llegó a
+    guardarlo (se cayó su ejecutor, por ejemplo): tampoco acusa al motor."""
     por_sistema = {resultado.get("sistema"): resultado for resultado in resultados}
-    return all(
-        por_sistema.get(sistema, {}).get("etapa") == ETAPA_HECHO
-        and por_sistema.get(sistema, {}).get("codigo") == 0
-        for sistema in SISTEMAS
-    )
+    return {
+        por_sistema[sistema].get(CLAVE_DEL_FALLO) or FALLO_DEL_MOTOR
+        if sistema in por_sistema else FALLO_AJENO
+        for sistema in SISTEMAS if not _paso(por_sistema.get(sistema, {}))
+    }
 
 
 def que_se_abre(resultados, llego_la_lista):
     """Qué se abre en GitHub: la petición si todo pasa y llegó la lista nueva; el aviso sin la
-    lista si todo pasa pero no llegó (no es que la compilación rompa nada); el aviso si algo
-    falla."""
-    if not todo_bien(resultados):
+    lista si todo pasa pero no llegó, y el aviso sin comprobar si solo hay fallos ajenos al motor
+    (en ninguno de los dos se ha visto que la compilación rompa nada); el de la descarga si alguna
+    está alterada; el aviso de rotura si falla el motor."""
+    fallos = fallos_de(resultados)
+    if FALLO_DE_LA_DESCARGA in fallos:
+        return ABRIR_EL_AVISO_DE_LA_DESCARGA
+    if FALLO_DEL_MOTOR in fallos:
         return ABRIR_EL_AVISO
+    if fallos:
+        return ABRIR_EL_AVISO_SIN_COMPROBAR
     if not llego_la_lista:
         return ABRIR_EL_AVISO_SIN_LA_LISTA
     return ABRIR_LA_PETICION
@@ -585,12 +797,20 @@ def _cuenta_de_los_sistemas(resultados):
     return "\n".join(partes)
 
 
+def _apartado_del_partido(compilacion, resultados):
+    """El párrafo del aviso que dice en qué sistemas falla solo el modelo partido, o nada."""
+    sistemas = [resultado["sistema"] for resultado in resultados
+                if resultado.get("etapa") == ETAPA_COMPROBAR_PARTIDO]
+    return f"{texto_falla_solo_el_partido(compilacion, sistemas)}\n\n" if sistemas else ""
+
+
 def cuerpo_del_aviso(compilacion, estable, resultados, ejecucion):
     """El texto del aviso cuando algo no pasa."""
     return (
         f"La comprobación diaria del motor ha probado Programator con llama.cpp {compilacion} "
         f"(la compilación de la estable {estable}) y algo no pasa. Mientras este aviso siga "
         f"abierto, la comprobación no vuelve a probar {compilacion}.\n\n"
+        f"{_apartado_del_partido(compilacion, resultados)}"
         f"Ejecución: {ejecucion}\n\n{_cuenta_de_los_sistemas(resultados)}"
     )
 
@@ -606,6 +826,41 @@ def cuerpo_del_aviso_sin_la_lista(compilacion, estable, resultados, ejecucion):
         f"vuelve a probar; también se puede lanzar el flujo a mano con esa compilación.\n\n"
         f"Ejecución: {ejecucion}\n\n{_cuenta_de_los_sistemas(resultados)}"
     )
+
+
+def cuerpo_del_aviso_sin_comprobar(compilacion, estable, resultados, ejecucion):
+    """El texto del aviso cuando algo ajeno al motor no dejó terminar la comprobación."""
+    return (
+        f"La comprobación diaria del motor no ha podido terminar de probar Programator con llama.cpp "
+        f"{compilacion} (la compilación de la estable {estable}). No se ha visto que "
+        f"{compilacion} falle: lo que ha fallado es ajeno al motor (la red, GitHub, Hugging Face, el "
+        f"disco, la compilación de Programator o partir el modelo con `llama-gguf-split`), y abajo "
+        f"está qué. Sin la comprobación entera no se añade a `{LISTA_DE_COMPATIBLES}`. La próxima "
+        f"ejecución la vuelve a probar, y este aviso se cierra solo cuando termine.\n\n"
+        f"Ejecución: {ejecucion}\n\n{_cuenta_de_los_sistemas(resultados)}"
+    )
+
+
+def cuerpo_del_aviso_de_la_descarga(compilacion, estable, resultados, ejecucion):
+    """El texto del aviso cuando una descarga completa no es la publicada."""
+    return (
+        f"Al probar llama.cpp {compilacion} (la compilación de la estable {estable}), una descarga "
+        f"ha llegado entera pero no es la que publica su origen: no coincide su huella o le sobran "
+        f"bytes. No es una descarga cortada. No se ha usado. Puede que hayan cambiado el fichero "
+        f"publicado o que alguien lo haya alterado: míralo antes de volver a probar. Mientras este "
+        f"aviso siga abierto, la comprobación no vuelve a probar {compilacion}.\n\n"
+        f"Ejecución: {ejecucion}\n\n{_cuenta_de_los_sistemas(resultados)}"
+    )
+
+
+# El título y el texto de cada aviso.
+AVISOS = {
+    ABRIR_EL_AVISO: (TITULO_DEL_AVISO, cuerpo_del_aviso),
+    ABRIR_EL_AVISO_SIN_LA_LISTA: (TITULO_DEL_AVISO_SIN_LA_LISTA, cuerpo_del_aviso_sin_la_lista),
+    ABRIR_EL_AVISO_SIN_COMPROBAR: (TITULO_DEL_AVISO_SIN_COMPROBAR, cuerpo_del_aviso_sin_comprobar),
+    ABRIR_EL_AVISO_DE_LA_DESCARGA: (TITULO_DEL_AVISO_DE_LA_DESCARGA,
+                                    cuerpo_del_aviso_de_la_descarga),
+}
 
 
 def _apartado_de_los_que_faltan(compilacion, resultados):
@@ -634,9 +889,9 @@ def cuerpo_de_la_peticion(compilacion, estable, resultados, ejecucion):
     están si falta alguno."""
     return (
         f"La comprobación diaria del motor ha probado Programator con llama.cpp {compilacion} "
-        f"(la compilación de la estable {estable}) en Linux y en Windows, con CPU, y pasa. Esta "
-        f"petición añade {compilacion} a `{LISTA_DE_COMPATIBLES}`, con sus listas y las huellas "
-        f"de sus paquetes. Hasta que se acepte, ningún Programator la adopta.\n\n"
+        f"(la compilación de la estable {estable}) en Linux y en Windows, con CPU, con el "
+        f"modelo en un fichero y partido en varios, y pasa. Esta petición añade {compilacion} a "
+        f"`{LISTA_DE_COMPATIBLES}`, con sus listas y las huellas de sus paquetes. Hasta que se acepte, ningún Programator la adopta.\n\n"
         f"GitHub no lanza el flujo de verificación con una petición abierta por el GITHUB_TOKEN "
         f"de otro flujo: lánzalo a mano sobre la rama `{RAMA_DE_LA_PETICION.format(compilacion=compilacion)}` "
         f"antes de aceptarla.\n\n"
@@ -654,19 +909,29 @@ def _peticion(direccion, cabeceras=None):
     return urllib.request.Request(direccion, headers={"User-Agent": AGENTE_HTTP, **(cabeceras or {})})
 
 
+def _abrir(peticion):
+    """La respuesta a `peticion`. Una dirección que no existe se dice con su nombre."""
+    try:
+        return urllib.request.urlopen(peticion, timeout=TIEMPO_DE_ESPERA_DE_LA_RED)
+    except urllib.error.HTTPError as fallo:
+        if fallo.code != HTTP_NO_ESTA:
+            raise
+        fallo.close()
+        raise FalloAjeno(texto_direccion_que_no_esta(peticion.full_url)) from fallo
+
+
 def leer_api(ruta):
     """Un JSON de la API de GitHub, con el GITHUB_TOKEN del flujo si lo hay."""
     cabeceras = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": VERSION_DE_LA_API}
     if os.environ.get("GITHUB_TOKEN"):
         cabeceras["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
-    with urllib.request.urlopen(_peticion(f"{API_DE_GITHUB}{ruta}", cabeceras),
-                                timeout=TIEMPO_DE_ESPERA_DE_LA_RED) as respuesta:
+    with _abrir(_peticion(f"{API_DE_GITHUB}{ruta}", cabeceras)) as respuesta:
         return json.load(respuesta)
 
 
 def leer_texto(direccion, bytes_maximos=None):
     """El texto de una dirección pública."""
-    with urllib.request.urlopen(_peticion(direccion), timeout=TIEMPO_DE_ESPERA_DE_LA_RED) as respuesta:
+    with _abrir(_peticion(direccion)) as respuesta:
         datos = respuesta.read(bytes_maximos + 1 if bytes_maximos else -1)
     if bytes_maximos and len(datos) > bytes_maximos:
         raise FalloDelMotorDiario(texto_fichero_demasiado_grande(direccion, bytes_maximos))
@@ -678,8 +943,7 @@ def bajar(paquete, destino):
     destino.parent.mkdir(parents=True, exist_ok=True)
     resumen = hashlib.sha256()
     bytes_bajados = 0
-    with urllib.request.urlopen(_peticion(paquete.direccion),
-                                timeout=TIEMPO_DE_ESPERA_DE_LA_RED) as respuesta, open(destino, "wb") as fichero:
+    with _abrir(_peticion(paquete.direccion)) as respuesta, open(destino, "wb") as fichero:
         while bloque := respuesta.read(BLOQUE_DE_DESCARGA):
             resumen.update(bloque)
             bytes_bajados += len(bloque)
@@ -693,9 +957,23 @@ def bajar(paquete, destino):
 
 
 def descomprimir(archivo, destino):
-    """Descomprime un zip o un tar.gz en `destino`, sin dejar que nada salga de esa carpeta."""
+    """Descomprime un zip o un tar.gz en `destino`, sin dejar que nada salga de esa carpeta.
+
+    `archivo` ya tiene comprobada su huella: si está roto, lo está lo publicado, y falla acusando a
+    la compilación. Un fallo del sistema (`es_del_sistema`), como un disco lleno, sale tal cual."""
     destino.mkdir(parents=True, exist_ok=True)
-    raiz = destino.resolve()
+    try:
+        _extraer(archivo, destino.resolve())
+    except FalloDelMotorDiario:
+        raise
+    except Exception as fallo:
+        if es_del_sistema(fallo):
+            raise
+        raise FalloDelMotorDiario(texto_no_se_descomprime(archivo.name, fallo)) from fallo
+
+
+def _extraer(archivo, raiz):
+    """Saca en la carpeta `raiz` lo que trae `archivo`, según su nombre."""
     if archivo.name.endswith(".zip"):
         with zipfile.ZipFile(archivo) as comprimido:
             for nombre in comprimido.namelist():
@@ -704,11 +982,8 @@ def descomprimir(archivo, destino):
                     raise FalloDelMotorDiario(texto_ruta_que_sale_de_su_carpeta(archivo.name, nombre))
             comprimido.extractall(raiz)
         return
-    try:
-        with tarfile.open(archivo) as comprimido:
-            comprimido.extractall(raiz, filter="data")
-    except tarfile.TarError as fallo:
-        raise FalloDelMotorDiario(texto_no_se_descomprime(archivo.name, fallo)) from fallo
+    with tarfile.open(archivo) as comprimido:
+        comprimido.extractall(raiz, filter="data")
 
 
 def buscar_binario(carpeta, nombre):
@@ -719,8 +994,16 @@ def buscar_binario(carpeta, nombre):
     raise FalloDelMotorDiario(texto_paquete_sin_el_binario(nombre))
 
 
+def binario_del_paquete(carpeta, nombre):
+    """El programa `nombre` del paquete descomprimido en `carpeta`, con permiso para ejecutarlo."""
+    binario = buscar_binario(carpeta / "motor", nombre)
+    binario.chmod(binario.stat().st_mode | 0o755)
+    return binario
+
+
 def ejecutar(orden, tiempo_maximo, entorno=None):
-    """Lanza `orden` sin shell y devuelve su código y su salida (la normal y la de error).
+    """Lanza `orden` sin shell y devuelve su código y su salida (la normal y la de error), sin
+    colores.
 
     Sin `entorno`, la orden recibe el del guion sin las claves (`entorno_sin_claves`): así ni
     `cargo` ni Programator ni el motor que este lanza las ven. Solo `gh` y `git` pasan el suyo.
@@ -734,9 +1017,8 @@ def ejecutar(orden, tiempo_maximo, entorno=None):
             salida, errores = proceso.communicate(timeout=tiempo_maximo)
         except subprocess.TimeoutExpired as fallo:
             matar_con_lo_que_lanzo(proceso)
-            raise FalloDelMotorDiario(texto_orden_sin_terminar(orden[0], tiempo_maximo)) from fallo
-    return proceso.returncode, salida + errores
-
+            raise FalloAjeno(texto_orden_sin_terminar(orden[0], tiempo_maximo)) from fallo
+    return proceso.returncode, sin_colores(salida + errores)
 
 
 def matar_con_lo_que_lanzo(proceso):
@@ -783,9 +1065,9 @@ def git(*argumentos):
 
 
 def abiertos(tipo):
-    """Los avisos (`issue`) o las peticiones (`pr`) abiertos del repositorio, con número y título."""
+    """Los avisos (`issue`) o las peticiones (`pr`) abiertos del repositorio, con número, título y autor."""
     return json.loads(gh(tipo, "list", "--state", "open", "--limit", str(ABIERTOS_QUE_SE_MIRAN),
-                         "--json", "number,title"))
+                         "--json", "number,title,author"))
 
 
 # ------------------------------------------------------------------------------------------------
@@ -808,7 +1090,7 @@ def consultar(argumentos):
         comprobar_descarga(fichero, hashlib.sha256(datos).hexdigest(), len(datos))
         compilacion = compilacion_de_la_estable(texto)
     versiones = versiones_de_la_lista(Path(LISTA_DE_COMPATIBLES).read_text(encoding="utf-8"))
-    titulos = [abierto["title"] for abierto in abiertos("issue")]
+    titulos = [abierto["title"] for abierto in solo_los_del_flujo(abiertos("issue"))]
     comprobar, motivo = hay_que_comprobar(compilacion, versiones, titulos, a_mano)
     print(motivo)
     escribir_salida_del_flujo({"compilacion": compilacion, "estable": estable,
@@ -821,8 +1103,7 @@ def preparar(sistema, compilacion, carpeta):
     motor = paquete_de(publicacion, nombre_del_paquete(PAQUETES_DE_CPU[sistema], compilacion))
     archivo = bajar(motor, carpeta / "descargas" / motor.nombre)
     descomprimir(archivo, carpeta / "motor")
-    binario = buscar_binario(carpeta / "motor", BINARIO_DEL_MOTOR[sistema])
-    binario.chmod(binario.stat().st_mode | 0o755)
+    binario = binario_del_paquete(carpeta, BINARIO_DEL_MOTOR[sistema])
     modelo = Paquete(
         MODELO_FICHERO,
         DESCARGA_DE_HUGGING_FACE.format(repositorio=MODELO_REPOSITORIO, revision=MODELO_REVISION,
@@ -837,6 +1118,21 @@ def compilar():
     codigo, salida = ejecutar(["cargo", "build", "--release", "--locked"], TIEMPO_MAXIMO_DE_LA_COMPILACION)
     if codigo != 0:
         raise FalloDelMotorDiario(salida)
+
+
+def partir(sistema, modelo, carpeta):
+    """Parte `modelo` en varios ficheros con el `llama-gguf-split` del paquete y devuelve la primera
+    parte, que es la que se le da al motor: él busca las demás a su lado."""
+    programa = binario_del_paquete(carpeta, BINARIO_DE_PARTIR[sistema])
+    partes = carpeta / CARPETA_DE_LAS_PARTES
+    shutil.rmtree(partes, ignore_errors=True)
+    partes.mkdir()
+    codigo, salida = ejecutar(
+        [str(programa), "--split", "--split-max-tensors", str(TENSORES_MAXIMOS_POR_PARTE),
+         str(modelo), str(partes / PREFIJO_DE_LAS_PARTES)], TIEMPO_MAXIMO_DE_PARTIR)
+    if codigo != 0:
+        raise FalloDelMotorDiario(texto_no_se_parte(codigo, salida))
+    return partes / primera_parte([parte.name for parte in partes.iterdir()])
 
 
 def nueva_lista(programator, compilacion, publicacion, carpeta):
@@ -869,34 +1165,71 @@ def nueva_lista(programator, compilacion, publicacion, carpeta):
     codigo, salida = ejecutar(["cargo", "test", "--locked", "--lib", "motor::compilacion"],
                               TIEMPO_MAXIMO_DE_LA_COMPILACION)
     if codigo != 0:
-        raise FalloDelMotorDiario(salida)
+        clase = FalloDelMotorDiario if SENAL_DE_PRUEBAS_EN_ROJO in salida else FalloAjeno
+        raise clase(salida)
     return texto, faltan
+
+
+def comprobar_un_modelo(resultado, etapa, encabezado, orden):
+    """Lanza la `orden` de `--comprobar-motor`, deja en `resultado` la etapa, el código y su tabla
+    detrás de lo que hubiera, y devuelve si pasó. Aquí no terminar a tiempo sí es del motor."""
+    resultado["etapa"], resultado["codigo"] = etapa, None
+    try:
+        codigo, salida = ejecutar(orden, TIEMPO_MAXIMO_DE_LA_COMPROBACION)
+    except FalloAjeno as fallo:
+        raise FalloDelMotorDiario(str(fallo)) from fallo
+    resultado["codigo"] = codigo
+    resultado["salida"] = f"{resultado['salida']}\n\n{texto_tabla_de(encabezado, salida)}".strip()
+    return codigo == 0
+
+
+def comprobar_partido(resultado, sistema, modelo, carpeta, orden_con):
+    """Parte el modelo y lo comprueba con su primera parte. `orden_con` da la orden para un modelo.
+    Las partes se borran siempre: ocupan lo que el modelo, y detrás aún se compila."""
+    resultado["etapa"] = ETAPA_PARTIR
+    try:
+        primera = partir(sistema, modelo, carpeta)
+        return comprobar_un_modelo(resultado, ETAPA_COMPROBAR_PARTIDO, MODELO_PARTIDO,
+                                   orden_con(primera))
+    finally:
+        shutil.rmtree(carpeta / CARPETA_DE_LAS_PARTES, ignore_errors=True)
+
+
+def pasar_las_etapas(argumentos, compilacion, resultado):
+    """Las etapas de un sistema, en orden, hasta la primera que no pase. Va anotando en `resultado`
+    por dónde va; un fallo que impide seguir sale como excepción."""
+    sistema, carpeta = argumentos.sistema, Path(argumentos.carpeta)
+    binario, modelo, publicacion = preparar(sistema, compilacion, carpeta)
+    resultado["etapa"] = ETAPA_COMPILAR
+    compilar()
+    programator = Path(PROGRAMATOR_COMPILADO[sistema])
+
+    def orden_con(fichero):
+        return [str(programator), "--comprobar-motor", str(binario), str(fichero)]
+
+    if not comprobar_un_modelo(resultado, ETAPA_COMPROBAR, MODELO_ENTERO, orden_con(modelo)):
+        return
+    if not comprobar_partido(resultado, sistema, modelo, carpeta, orden_con):
+        return
+    if argumentos.entrada:
+        resultado["etapa"] = ETAPA_LISTAS
+        texto, resultado[CLAVE_DE_LOS_QUE_FALTAN] = nueva_lista(
+            programator, compilacion, publicacion, carpeta)
+        Path(argumentos.entrada).write_text(texto, encoding="utf-8", newline="")
+    resultado["etapa"] = ETAPA_HECHO
 
 
 def comprobar(argumentos):
     """El trabajo de un sistema. Deja siempre su resultado; sale con 1 si no llega al final."""
-    sistema = argumentos.sistema
     compilacion = compilacion_de_la_estable(argumentos.compilacion)
-    carpeta = Path(argumentos.carpeta)
-    resultado = {"sistema": sistema, "compilacion": compilacion, "etapa": ETAPA_PREPARAR,
-                 "codigo": None, "salida": ""}
+    resultado = {"sistema": argumentos.sistema, "compilacion": compilacion,
+                 "etapa": ETAPA_PREPARAR, "codigo": None, "salida": "", CLAVE_DEL_FALLO: None}
     try:
-        binario, modelo, publicacion = preparar(sistema, compilacion, carpeta)
-        resultado["etapa"] = ETAPA_COMPILAR
-        compilar()
-        resultado["etapa"] = ETAPA_COMPROBAR
-        programator = Path(PROGRAMATOR_COMPILADO[sistema])
-        codigo, salida = ejecutar([str(programator), "--comprobar-motor", str(binario), str(modelo)],
-                                  TIEMPO_MAXIMO_DE_LA_COMPROBACION)
-        resultado["codigo"], resultado["salida"] = codigo, salida
-        if codigo == 0 and argumentos.entrada:
-            resultado["etapa"] = ETAPA_LISTAS
-            texto, resultado[CLAVE_DE_LOS_QUE_FALTAN] = nueva_lista(
-                programator, compilacion, publicacion, carpeta)
-            Path(argumentos.entrada).write_text(texto, encoding="utf-8", newline="")
-        if codigo == 0:
-            resultado["etapa"] = ETAPA_HECHO
+        pasar_las_etapas(argumentos, compilacion, resultado)
+        if not _paso(resultado):
+            resultado[CLAVE_DEL_FALLO] = FALLO_DEL_MOTOR
     except FALLOS_QUE_SE_CUENTAN as fallo:
+        resultado[CLAVE_DEL_FALLO] = de_que_es_el_fallo(resultado["etapa"], fallo)
         resultado["salida"] = texto_salida_con_el_fallo(resultado["salida"], fallo)
     Path(argumentos.resultado).write_text(json.dumps(resultado, ensure_ascii=False, indent=2),
                                           encoding="utf-8")
@@ -906,7 +1239,8 @@ def comprobar(argumentos):
 
 
 def informar(argumentos):
-    """Abre o pone al día la petición de cambio, si todo pasa, o el aviso, si algo falla."""
+    """Abre o pone al día la petición de cambio, si todo pasa, o el aviso, si algo falla, y cierra
+    los avisos pasajeros de antes que ya no hacen falta."""
     compilacion = compilacion_de_la_estable(argumentos.compilacion)
     carpeta = Path(argumentos.resultados)
     # Si ningún sistema llegó a guardar su resultado, la carpeta ni existe: es un aviso igual.
@@ -921,18 +1255,19 @@ def informar(argumentos):
         cuerpo.write_text(cuerpo_de_la_peticion(compilacion, argumentos.estable, resultados, ejecucion),
                           encoding="utf-8")
         abrir_la_peticion(compilacion, entradas[0], cuerpo)
-        return 0
-    if que == ABRIR_EL_AVISO_SIN_LA_LISTA:
-        texto, titulo = cuerpo_del_aviso_sin_la_lista, TITULO_DEL_AVISO_SIN_LA_LISTA
     else:
-        texto, titulo = cuerpo_del_aviso, TITULO_DEL_AVISO
-    cuerpo.write_text(texto(compilacion, argumentos.estable, resultados, ejecucion), encoding="utf-8")
-    abrir_el_aviso(titulo.format(compilacion=compilacion), cuerpo)
+        titulo, texto = AVISOS[que]
+        cuerpo.write_text(texto(compilacion, argumentos.estable, resultados, ejecucion),
+                          encoding="utf-8")
+        abrir_el_aviso(titulo.format(compilacion=compilacion), cuerpo)
+    for numero, comentario in avisos_que_cerrar(abiertos("issue"), compilacion, que, ejecucion):
+        gh("issue", "close", str(numero), "--comment", comentario)
     return 0
 
 
 def abrir_la_peticion(compilacion, lista_nueva, cuerpo):
-    """Sube la lista nueva a su rama y abre la petición, o pone al día la que ya está abierta."""
+    """Sube la lista nueva a su rama y abre la petición, o pone al día la que el flujo ya tenga
+    abierta."""
     rama = RAMA_DE_LA_PETICION.format(compilacion=compilacion)
     titulo = TITULO_DE_LA_PETICION.format(compilacion=compilacion)
     git("switch", "-C", rama)
@@ -941,7 +1276,7 @@ def abrir_la_peticion(compilacion, lista_nueva, cuerpo):
     git("-c", f"user.name={AUTOR_DEL_COMMIT}", "-c", f"user.email={CORREO_DEL_AUTOR}",
         "commit", "-m", mensaje_del_commit(titulo))
     git("push", "--force", "origin", f"HEAD:refs/heads/{rama}")
-    numero = numero_del_abierto(abiertos("pr"), titulo)
+    numero = numero_del_abierto(solo_los_del_flujo(abiertos("pr")), titulo)
     if numero is None:
         gh("pr", "create", "--head", rama, "--title", titulo, "--body-file", str(cuerpo))
     else:
@@ -949,8 +1284,8 @@ def abrir_la_peticion(compilacion, lista_nueva, cuerpo):
 
 
 def abrir_el_aviso(titulo, cuerpo):
-    """Abre el aviso con ese título, o pone al día el que ya está abierto con el mismo."""
-    numero = numero_del_abierto(abiertos("issue"), titulo)
+    """Abre el aviso con ese título, o pone al día el que el flujo ya tenga abierto con el mismo."""
+    numero = numero_del_abierto(solo_los_del_flujo(abiertos("issue")), titulo)
     if numero is None:
         gh("issue", "create", "--title", titulo, "--body-file", str(cuerpo))
     else:

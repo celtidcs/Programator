@@ -10,8 +10,14 @@ use std::path::Path;
 use super::compatibilidad::{Desconocido, ModeloMasNuevo};
 use super::compilacion::NumeroDeCompilacion;
 use super::comprobacion::{Estado, Punto};
-use super::encaje::{CapasPorLosPesos, Encaje, MedidaDelBanco, CAPAS_SI_NO_SE_SABE};
-use super::hardware::Gpu;
+use super::encaje::{CapasPorLosPesos, Encaje, MedidaDelBanco, RepartoMedido, CAPAS_SI_NO_SE_SABE};
+use super::hardware::{es_de_nvidia, Gpu};
+use super::topes::{ExpertosQueNoCaben, PorQueNoCaben};
+use crate::argumentos::OPCION_MOTOR_ANTERIOR;
+use crate::concordancia::juntar_con_y;
+use crate::config::RepartoDeMemoria;
+use crate::plataforma::NOMBRE_DEL_EJECUTABLE;
+use crate::unidades::BYTES_POR_MIB;
 
 /// El motor mandó una llamada a herramienta sin nombre.
 pub(crate) fn llamada_sin_nombre() -> String {
@@ -57,12 +63,23 @@ pub(crate) fn falta_el_fichero_del_modelo(modelo: &Path) -> String {
     format!("falta el fichero del modelo «{}»", modelo.display())
 }
 
+/// Un fichero del modelo acaba antes de lo que dice su cabecera: el motor no lo cargaría.
+pub(crate) fn modelo_cortado(fichero: &Path, causa: &str) -> String {
+    format!(
+        "el fichero del modelo «{}» no está entero, así que el motor no puede cargarlo: {causa}. \
+         Vuelve a copiarlo o a descargarlo",
+        fichero.display()
+    )
+}
+
 /// Cuántas capas de un modelo quedarían en la tarjeta entera y cuántas hacen falta como mínimo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CapasQueQuedarian {
     pub en_tarjeta: u32,
     pub total: u32,
     pub minimo: u32,
+    /// Las primeras capas cuyos expertos ya se cuentan en la RAM; cero si ninguna.
+    pub expertos_en_la_ram: u32,
 }
 
 /// El modelo no cabe lo bastante en la tarjeta: con `capas`, cuántas quedarían de cuántas; sin
@@ -70,26 +87,50 @@ pub(crate) struct CapasQueQuedarian {
 /// memoria libre y da otra cifra, y las dos salidas que hay en `[motor]`: el tope de RAM, con el
 /// que la regla del mínimo deja de aplicarse (`encaje::cabida_en_el_equipo`), y los expertos en la
 /// CPU, con los que «auto» busca cuántas capas dejan sus expertos fuera para que quepa el resto
-/// (`encaje::en_cpu::resolver`). Va sin punto final: se escribe dentro de otra frase.
+/// (`encaje::en_cpu::resolver`). Si ya hay expertos en la RAM, lo dice y no propone lo segundo. Va
+/// sin punto final: se escribe dentro de otra frase.
 pub(crate) fn modelo_que_no_cabe(nombre: &str, capas: Option<CapasQueQuedarian>) -> String {
+    let expertos_en_la_ram = capas.map_or(0, |capas| capas.expertos_en_la_ram);
     let cuanto = match capas {
         Some(capas) => format!(
-            "contando con la tarjeta entera, no con la memoria libre de ahora, quedarían en ella \
-             {} de sus {} capas, y hacen falta al menos {} para trabajar a buena velocidad",
-            capas.en_tarjeta, capas.total, capas.minimo
+            "contando con la tarjeta entera, no con la memoria libre de ahora, {}quedarían en \
+             ella {} de sus {} capas, y hacen falta al menos {} para trabajar a buena velocidad",
+            aun_con_los_expertos_en_la_ram(expertos_en_la_ram),
+            capas.en_tarjeta,
+            capas.total,
+            capas.minimo
         ),
         None => "contando con la tarjeta entera, no con la memoria libre de ahora, no le cabe ni \
                  una capa"
             .to_string(),
     };
     format!(
-        "el modelo «{nombre}» no cabe en esta tarjeta: {cuanto}. Para usarlo aunque vaya más \
-         lento, pon un tope de RAM con ram_maxima_mib en [motor]: con él se usa si lo que deja en \
-         la memoria del equipo cabe en el tope. Si es un modelo de mezcla de expertos (MoE), \
-         prueba también expertos_en_cpu = \"auto\" en [motor], que deja en la memoria del equipo \
-         los expertos de las primeras capas para que el resto quepa en la tarjeta, si con eso \
-         cabe"
+        "el modelo «{nombre}» no cabe en esta tarjeta: {cuanto}. Si quieres usarlo aunque vaya \
+         más lento, pon un tope de RAM con ram_maxima_mib en [motor]: con él se usa si lo que deja en \
+         la memoria del equipo cabe en el tope{}",
+        salida_de_los_expertos(expertos_en_la_ram)
     )
+}
+
+/// El inciso que dice que ya se cuentan expertos en la RAM, si los hay.
+fn aun_con_los_expertos_en_la_ram(capas: u32) -> String {
+    match capas {
+        0 => String::new(),
+        _ => format!("y con {} en la RAM, ", expertos_de_las_primeras(capas)),
+    }
+}
+
+/// Lo que se puede probar con los expertos si ninguno va ya a la RAM: que los reparta `"auto"`.
+fn salida_de_los_expertos(ya_en_la_ram: u32) -> &'static str {
+    match ya_en_la_ram {
+        0 => {
+            ". Si es un modelo de mezcla de expertos (MoE) y en [motor] hay un número en \
+             expertos_en_cpu, cámbialo por expertos_en_cpu = \"auto\", que deja en la memoria del \
+             equipo los expertos de las primeras capas para que el resto quepa en la tarjeta, si \
+             con eso cabe"
+        }
+        _ => "",
+    }
 }
 
 /// El binario de `llama-server` configurado no existe.
@@ -110,9 +151,97 @@ pub(crate) fn motor_sin_exe(configurado: &Path, usado: &Path) -> String {
     )
 }
 
-/// El sistema no dejó lanzar `llama-server`.
-pub(crate) fn no_se_lanzo(binario: &Path, causa: &std::io::Error) -> String {
-    format!("no se pudo lanzar «{}»: {causa}", binario.display())
+/// El sistema no dejó lanzar `llama-server`; `motivo`, en palabras.
+pub(crate) fn no_se_lanzo(binario: &Path, motivo: &str) -> String {
+    format!(
+        "no se pudo lanzar «{}»: {motivo}. Si el motor está dañado o incompleto, {}",
+        binario.display(),
+        como_reponer_el_motor()
+    )
+}
+
+/// Por qué termina sin empezar un `llama-server` al que el sistema no le puede cargar una biblioteca.
+pub(crate) const SIN_ALGUNA_BIBLIOTECA: &str =
+    "falta alguna de las bibliotecas que van con él, o está dañada";
+
+/// Por qué no empieza un `llama-server` que pide un sistema más nuevo, con lo que dijo el cargador.
+pub(crate) fn le_falta_algo_al_sistema(dicho: &str) -> String {
+    format!("a este sistema le falta algo que el motor necesita: «{dicho}»")
+}
+
+/// `llama-server` no llegó a empezar porque pide un sistema más nuevo: volver a instalarlo no lo
+/// arregla.
+pub(crate) fn motor_para_otro_sistema(binario: &Path, dicho: &str) -> String {
+    format!(
+        "el motor «{}» no llegó a empezar: {}. Necesita un sistema más nuevo, o tú una compilación de \
+         llama.cpp hecha para el tuyo. Si falla desde la última puesta al día del motor, \
+         «{NOMBRE_DEL_EJECUTABLE} {OPCION_MOTOR_ANTERIOR}» vuelve al que había",
+        binario.display(),
+        le_falta_algo_al_sistema(dicho)
+    )
+}
+
+/// `llama-server` se lanzó y terminó sin empezar: le falta una biblioteca o está dañada.
+pub(crate) fn motor_sin_bibliotecas(binario: &Path) -> String {
+    format!(
+        "el motor «{}» no llegó a empezar: {SIN_ALGUNA_BIBLIOTECA}: {}",
+        binario.display(),
+        como_reponer_el_motor()
+    )
+}
+
+/// El motor trae CUDA y dice que no ve ninguna tarjeta, en el equipo de la tarjeta `gpu`. Con una de
+/// NVIDIA, lo que puede pasar, sin afirmar qué; sin ella, solo que no se ha encontrado. Va detrás de
+/// otra frase, sin punto final.
+pub(crate) fn el_motor_no_ve_ninguna_tarjeta(gpu: Option<&Gpu>) -> String {
+    let por_que = match gpu.filter(|gpu| es_de_nvidia(gpu)) {
+        Some(gpu) => format!(
+            "no usará la {}. Puede que su biblioteca de CUDA esté dañada, que falte otra de la que \
+             depende o que falle el controlador de la tarjeta",
+            gpu.nombre
+        ),
+        None => "en este equipo no se ha encontrado ninguna de NVIDIA, que es lo que necesita CUDA"
+            .to_string(),
+    };
+    format!("el motor no ve ninguna tarjeta y trabajará solo con el procesador: {por_que}")
+}
+
+/// `--comprobar-motor` con un motor que trae CUDA y no ve la tarjeta `gpu` del equipo.
+pub fn motor_comprobado_sin_tarjeta(binario: &Path, gpu: Option<&Gpu>) -> String {
+    format!(
+        "«{}» trae CUDA, pero {}. Lo de arriba solo dice que contesta bien, no a qué velocidad",
+        binario.display(),
+        el_motor_no_ve_ninguna_tarjeta(gpu)
+    )
+}
+
+/// `llama-server` murió de golpe antes de contestar qué opciones acepta.
+pub(crate) fn motor_que_muere_al_empezar(binario: &Path) -> String {
+    format!(
+        "el motor «{}» se cayó nada más empezar, sin decir por qué. Si está dañado o incompleto, {}",
+        binario.display(),
+        como_reponer_el_motor()
+    )
+}
+
+/// Las opciones del script de preparación que ponen otra vez el motor sin volver a bajar el modelo,
+/// que pesa mucho más.
+pub(crate) fn opciones_para_rehacer_solo_el_motor() -> &'static str {
+    if cfg!(windows) {
+        "-Rehacer -SinModelo"
+    } else {
+        "--rehacer --sin-modelo"
+    }
+}
+
+/// Las salidas de quien tiene el motor dañado, para seguir una frase. Va sin punto final.
+fn como_reponer_el_motor() -> String {
+    format!(
+        "vuelve a instalarlo con el script de preparación y sus opciones «{}», o descárgalo otra \
+         vez si lo pusiste tú. Si falla desde la última puesta al día del motor, \
+         «{NOMBRE_DEL_EJECUTABLE} {OPCION_MOTOR_ANTERIOR}» vuelve al que había",
+        opciones_para_rehacer_solo_el_motor()
+    )
 }
 
 /// El sistema no dio bytes al azar para inventar la clave del motor.
@@ -175,14 +304,18 @@ pub(crate) fn aviso_de_medida(medida: &MedidaDelBanco, gpu: &Gpu, tope_mib: Opti
     let tope = tope_mib
         .map(|mib| format!(", con el tope de {mib} MiB"))
         .unwrap_or_default();
-    format!(
+    let aviso = format!(
         "se usan {} capas, las que midió el banco con este modelo en {} ({} libres{tope}): \
          ocuparon {} MiB",
         medida.capas,
         gpu.nombre,
         en_gib(gpu.vram_libre),
         medida.vram_ocupada_mib
-    )
+    );
+    match lo_del_reparto(&medida.reparto, tensores_por_sus_patrones) {
+        Some(reparto) => format!("{aviso}, con {reparto}, igual que ahora"),
+        None => aviso,
+    }
 }
 
 /// El aviso, con el tope de `vram_maxima_mib` que se aplicó.
@@ -233,13 +366,209 @@ pub(crate) fn no_cabe_en_la_ram_disponible(necesita_mib: u64, disponible_mib: u6
     )
 }
 
+/// Sin tope de RAM, lo que va a ella con los expertos que escribió el usuario pasa de lo que el
+/// equipo puede dar: se carga, porque es su decisión, y se avisa.
+pub(crate) fn no_cabe_en_la_ram_del_equipo(necesita_mib: u64, maximo_mib: u64) -> String {
+    format!(
+        "Con los expertos que dice expertos_en_cpu, este modelo deja {necesita_mib} MiB en la RAM y \
+         este equipo puede darle {maximo_mib}, la total menos la de reserva_ram_mib: el equipo puede \
+         tirar del disco y volverse muy lento. Con expertos_en_cpu = \"auto\" solo se \
+         mueven si caben en ella."
+    )
+}
+
+/// Por qué `"auto"` no ha movido ningún experto a la RAM, como parte de otra frase.
+pub(crate) fn por_que_no_se_mueven_expertos(por_que: PorQueNoCaben) -> String {
+    let causa = match por_que {
+        PorQueNoCaben::PasanDelTope {
+            necesita_mib,
+            tope_mib,
+        } => format!(
+            "haría falta dejar {necesita_mib} MiB en ella y el tope de ram_maxima_mib es {tope_mib}"
+        ),
+        PorQueNoCaben::PasanDeLaRam {
+            necesita_mib,
+            maximo_mib,
+        } => format!(
+            "haría falta dejar {necesita_mib} MiB en ella y este equipo puede dar {maximo_mib}, la \
+             total menos la de reserva_ram_mib"
+        ),
+        PorQueNoCaben::RamSinMedir { .. } => {
+            "no se ha podido medir la de este equipo; con ram_maxima_mib en [motor] se dice cuánta \
+             se puede usar"
+                .to_string()
+        }
+        PorQueNoCaben::SinCalcular => "no se ha podido calcular cuánta haría falta".to_string(),
+    };
+    format!("no se mueven expertos a la RAM porque {causa}")
+}
+
+/// Que `"auto"`, escrito en la configuración, mueve los expertos aunque no quepan, como parte de
+/// otra frase y sin el artículo.
+fn se_mueven_aunque_no_quepan(por_que: PorQueNoCaben) -> String {
+    let causa = match por_que {
+        PorQueNoCaben::PasanDelTope {
+            necesita_mib,
+            tope_mib,
+        } => {
+            format!("dejan {necesita_mib} MiB en la RAM y el tope de ram_maxima_mib es {tope_mib}")
+        }
+        PorQueNoCaben::PasanDeLaRam {
+            necesita_mib,
+            maximo_mib,
+        } => format!(
+            "dejan {necesita_mib} MiB en la RAM y este equipo puede dar {maximo_mib}, la total \
+             menos la de reserva_ram_mib"
+        ),
+        PorQueNoCaben::RamSinMedir { necesita_mib } => {
+            format!("dejan {necesita_mib} MiB en la RAM y no se ha podido medir la de este equipo")
+        }
+        PorQueNoCaben::SinCalcular => "no se ha podido calcular cuánta RAM hace falta".to_string(),
+    };
+    format!(
+        "expertos se mueven a la RAM de todas formas, porque expertos_en_cpu = \"auto\" \
+         está escrito en la configuración y sin moverlos el modelo no se cargaría: {causa}. El \
+         equipo puede tirar del disco y volverse muy lento"
+    )
+}
+
+/// Al cargar, el aviso de que los expertos van a la RAM aunque no quepan.
+pub(crate) fn aviso_de_mover_sin_caber(por_que: PorQueNoCaben) -> String {
+    format!("Los {}.", se_mueven_aunque_no_quepan(por_que))
+}
+
+/// `texto` con lo que se hace con los expertos que no caben en la RAM, si los hay.
+pub(crate) fn con_los_expertos_que_no_caben(
+    texto: &str,
+    decision: Option<ExpertosQueNoCaben>,
+) -> String {
+    let que_se_hace = match decision {
+        None => return texto.to_string(),
+        Some(ExpertosQueNoCaben::NoSeMueven(por_que)) => por_que_no_se_mueven_expertos(por_que),
+        Some(ExpertosQueNoCaben::SeMueven(por_que)) => {
+            format!("los {}", se_mueven_aunque_no_quepan(por_que))
+        }
+    };
+    format!("{}; {que_se_hace}", texto.trim_end_matches('.'))
+}
+
+/// Los expertos que se quedan en la RAM, contados por sus capas, que son siempre las primeras.
+pub(crate) fn expertos_de_las_primeras(capas: u32) -> String {
+    match capas {
+        1 => "los expertos de la primera capa".to_string(),
+        _ => format!("los expertos de las {capas} primeras capas"),
+    }
+}
+
+/// Las FFN que se quedan en la RAM, contadas como los expertos.
+fn ffn_de_las_primeras(capas: u32) -> String {
+    match capas {
+        1 => "la FFN de la primera capa".to_string(),
+        _ => format!("la FFN de las {capas} primeras capas"),
+    }
+}
+
+/// Los tensores que mandan a la RAM los `patrones` de `tensores_en_cpu`, uno por uno.
+fn tensores_por_sus_patrones(patrones: &[String]) -> String {
+    format!("los tensores {}", patrones.join(", "))
+}
+
+/// Lo que se apartó de la carga normal: lo que quedó en la RAM, con los tensores como los nombre
+/// `los_tensores`, y los tipos de caché propios. `None` si no se apartó nada.
+fn lo_del_reparto(
+    reparto: &RepartoMedido,
+    los_tensores: impl Fn(&[String]) -> String,
+) -> Option<String> {
+    let mut en_la_ram = Vec::new();
+    if reparto.expertos_en_cpu > 0 {
+        en_la_ram.push(expertos_de_las_primeras(reparto.expertos_en_cpu));
+    }
+    if reparto.ffn_en_cpu > 0 {
+        en_la_ram.push(ffn_de_las_primeras(reparto.ffn_en_cpu));
+    }
+    if reparto.cache_en_cpu {
+        en_la_ram.push("la caché".to_string());
+    }
+    if !reparto.tensores_en_cpu.is_empty() {
+        en_la_ram.push(los_tensores(&reparto.tensores_en_cpu));
+    }
+    let mut partes = Vec::new();
+    if !en_la_ram.is_empty() {
+        partes.push(format!("{} en la RAM", juntar_con_y(en_la_ram)));
+    }
+    if let Some(tipo) = &reparto.cache_k {
+        partes.push(format!("la caché de claves en {tipo}"));
+    }
+    if let Some(tipo) = &reparto.cache_v {
+        partes.push(format!("la caché de valores en {tipo}"));
+    }
+    (!partes.is_empty()).then(|| partes.join(", "))
+}
+
+/// El inciso con el reparto de una carga ya medida; nada si no se apartó de la normal.
+pub(crate) fn inciso_del_reparto(reparto: &RepartoMedido) -> String {
+    en_un_inciso(lo_del_reparto(reparto, tensores_por_sus_patrones))
+}
+
+/// El inciso de [`inciso_del_reparto`] para una línea que no puede llevar «|». Los patrones de
+/// `tensores_en_cpu` son expresiones regulares y pueden traerla, así que no se copian.
+pub(crate) fn inciso_del_reparto_sin_barras(reparto: &RepartoMedido) -> String {
+    en_un_inciso(lo_del_reparto(reparto, |_| {
+        "los tensores de tensores_en_cpu".to_string()
+    }))
+}
+
+fn en_un_inciso(reparto: Option<String>) -> String {
+    reparto
+        .map(|reparto| format!(", con {reparto}"))
+        .unwrap_or_default()
+}
+
+/// El reparto de una carga ya medida, para compararlo con el de otra.
+pub(crate) fn reparto_para_comparar(reparto: &RepartoMedido) -> String {
+    lo_del_reparto(reparto, tensores_por_sus_patrones)
+        .unwrap_or_else(|| "nada en la RAM".to_string())
+}
+
+/// Un modelo de mezcla de expertos que cabe con parte de ellos en la RAM: qué va a la tarjeta y
+/// qué a la RAM.
+pub(crate) fn cabe_con_expertos_en_la_ram(
+    en_tarjeta: u32,
+    total: u32,
+    expertos: u32,
+    en_ram_mib: u64,
+) -> String {
+    format!(
+        "cabe con la RAM: {en_tarjeta} de sus {total} capas en la tarjeta y, en la RAM, {} \
+         ({en_ram_mib} MiB en total)",
+        expertos_de_las_primeras(expertos)
+    )
+}
+
 /// Por qué no se sabe si un modelo cabe en el tope de RAM.
 pub(crate) const RAM_SIN_CALCULAR: &str =
     "no se ha podido calcular cuánto del modelo iría a la RAM";
 
-/// La parte del aviso del encaje que dice cuánto va a la RAM.
-pub(crate) fn aviso_con_la_ram(aviso: &str, en_ram_mib: u64) -> String {
-    format!("{aviso}; en la RAM, {en_ram_mib} MiB")
+/// Lo que se añade a una cifra de RAM si `tensores_en_cpu` tiene patrones. Son expresiones
+/// regulares que evalúa llama-server, y Programator no sabe cuánto mandan a la RAM.
+pub(crate) const SIN_CONTAR_LOS_PATRONES: &str =
+    "sin contar lo que manden a ella los patrones de tensores_en_cpu";
+
+/// El aviso del encaje con lo que va a la RAM (`en_ram`, en bytes), si va algo y se sabe cuánto.
+pub(crate) fn con_lo_que_va_a_la_ram(
+    aviso: &str,
+    en_ram: Option<u64>,
+    reparto: &RepartoDeMemoria,
+) -> String {
+    let Some(bytes) = en_ram.filter(|bytes| *bytes > 0) else {
+        return aviso.to_string();
+    };
+    let cifra = format!("{aviso}; en la RAM, {} MiB", bytes / BYTES_POR_MIB);
+    if reparto.tensores_en_cpu.is_empty() {
+        cifra
+    } else {
+        format!("{cifra}, {SIN_CONTAR_LOS_PATRONES}")
+    }
 }
 
 /// El aviso, con un tope de `vram_maxima_mib` que no se pudo aplicar por no medir la tarjeta.
@@ -255,7 +584,8 @@ pub(crate) fn aviso_con_en_cpu(aviso: &str, expertos: Option<u32>, ffn: Option<u
     let mut partes = Vec::new();
     if let Some(n @ 1..) = expertos {
         partes.push(format!(
-            "los expertos de las {n} primeras capas (expertos_en_cpu = \"auto\")"
+            "{} (expertos_en_cpu = \"auto\")",
+            expertos_de_las_primeras(n)
         ));
     }
     if let Some(n @ 1..) = ffn {
@@ -319,10 +649,32 @@ pub(crate) fn aviso_capas_bajadas_por_los_pesos(
 /// con el que el usuario decidiría si tocar `margen_vram_mib`, y sin él el aviso solo diría cuánto
 /// había libre, nunca cuánto se pidió.
 pub(crate) fn redactar_aviso(encaje: &Encaje, coste: Option<u64>, gpu: Option<&Gpu>) -> String {
-    let donde = match gpu {
+    redactar_aviso_en(encaje, coste, &en_la_memoria_libre(gpu))
+}
+
+/// La tarjeta con la memoria libre de ahora, que es con la que se ha calculado.
+fn en_la_memoria_libre(gpu: Option<&Gpu>) -> String {
+    match gpu {
         Some(g) => format!("{} ({} libres)", g.nombre, en_gib(g.vram_libre)),
         None => "sin GPU medible".to_string(),
-    };
+    }
+}
+
+/// La tarjeta con el tope de `vram_maxima_mib`, si se ha calculado con él y no con la memoria
+/// libre. Un tope mayor que la tarjeta no la agranda: cuenta la tarjeta entera.
+pub(crate) fn en_el_tope_de_vram(gpu: &Gpu, tope_mib: u64) -> String {
+    if tope_mib.saturating_mul(BYTES_POR_MIB) > gpu.vram_total {
+        format!("{} ({} en total)", gpu.nombre, en_gib(gpu.vram_total))
+    } else {
+        format!(
+            "{} (con el tope de {tope_mib} MiB de vram_maxima_mib)",
+            gpu.nombre
+        )
+    }
+}
+
+/// [`redactar_aviso`] nombrando la tarjeta y la memoria con que se ha calculado (`donde`).
+pub(crate) fn redactar_aviso_en(encaje: &Encaje, coste: Option<u64>, donde: &str) -> String {
     // Solo los tres desenlaces que sí calcularon algo tienen un coste que contar; `NoCalculable`
     // no pasa por aquí porque su rama de `match` no lo consulta.
     let pide = coste.map(en_gib).unwrap_or_default();
@@ -356,7 +708,7 @@ pub(crate) fn redactar_aviso(encaje: &Encaje, coste: Option<u64>, gpu: Option<&G
         Encaje::SinCalcularLaMemoria {
             arquitectura,
             por_los_pesos,
-        } => memoria_sin_calcular_con_los_pesos(arquitectura, *por_los_pesos, &donde),
+        } => memoria_sin_calcular_con_los_pesos(arquitectura, *por_los_pesos, donde),
         Encaje::NoCalculable { motivo } => format!(
             "no se ha podido calcular el encaje ({motivo}), así que se piden \
              {CAPAS_SI_NO_SE_SABE} capas como hasta ahora"
@@ -417,6 +769,19 @@ pub fn mensaje_motor_terminado(modelo: Option<&Path>) -> String {
     )
 }
 
+/// Por qué falla un encargo cuyo motor se cayó de golpe: puede no haber escrito nada, así que no
+/// basta con remitir a su registro.
+pub(crate) fn mensaje_motor_caido(modelo: Option<&Path>) -> String {
+    let modelo = modelo.map(|m| m.display().to_string()).unwrap_or_default();
+    format!(
+        "el motor local se cayó de golpe con el modelo «{modelo}». Mira su registro en la ventana \
+         de Programator; si no dice por qué, puede que le falte memoria, que el fichero del \
+         modelo esté cortado o que el motor esté dañado o incompleto. Si es el modelo, vuelve a \
+         copiarlo o a descargarlo. Si es el motor, {}",
+        como_reponer_el_motor()
+    )
+}
+
 /// Por qué el motor no carga un modelo más nuevo que él: qué no reconoce, de qué compilación es
 /// el motor si se sabe, y qué compilación comprobada con Programator lo reconoce, si alguna.
 pub fn modelo_mas_nuevo_que_el_motor(
@@ -447,7 +812,7 @@ pub fn modelo_mas_nuevo_que_el_motor(
 
 /// Un aviso de los módulos del motor, que va en minúscula para poder ir dentro de otra frase,
 /// puesto como los demás avisos del arranque: con su icono y empezando en mayúscula.
-pub(crate) fn como_aviso_del_arranque(texto: &str) -> String {
+pub fn como_aviso_del_arranque(texto: &str) -> String {
     let mut letras = texto.chars();
     let primera: String = letras
         .next()
@@ -641,6 +1006,28 @@ mod pruebas {
              (expertos_en_cpu = \"auto\") y la FFN de las 5 primeras capas (ffn_en_cpu = \"auto\")"
         );
         assert!(capas_increibles(5_000_000_000).contains("5000000000 capas"));
+    }
+
+    /// Lo que va a la RAM se dice si va algo, y con patrones en `tensores_en_cpu`, que no se
+    /// cuentan.
+    #[test]
+    fn el_aviso_dice_lo_que_va_a_la_ram_y_lo_que_no_se_cuenta() {
+        let sin_patrones = RepartoDeMemoria::default();
+        let aviso =
+            |en_ram, reparto: &RepartoDeMemoria| con_lo_que_va_a_la_ram("cabe", en_ram, reparto);
+        assert_eq!(aviso(None, &sin_patrones), "cabe");
+        assert_eq!(aviso(Some(0), &sin_patrones), "cabe");
+        let tres = Some(3 * BYTES_POR_MIB);
+        assert_eq!(aviso(tres, &sin_patrones), "cabe; en la RAM, 3 MiB");
+        let con_patrones = RepartoDeMemoria {
+            tensores_en_cpu: vec!["attn_q".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            aviso(tres, &con_patrones),
+            "cabe; en la RAM, 3 MiB, sin contar lo que manden a ella los patrones de \
+             tensores_en_cpu"
+        );
     }
 
     /// El aviso del modelo más nuevo dice qué no reconoce el motor, de qué compilación es y qué

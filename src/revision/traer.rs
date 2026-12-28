@@ -3,20 +3,36 @@
 //!
 //! Solo se baja lo que está en una de las dos listas, con la huella y el tamaño de la lista, no
 //! con lo que diga el servidor en ese momento: así un error al teclear no baja cualquier cosa.
+//! Uno partido en varios ficheros se trae entero, por el nombre de su primera parte. Todo queda en la
+//! carpeta de modelos, sin la subcarpeta que tenga en el repositorio.
 
 use std::path::{Path, PathBuf};
 
-use super::candidatos::FicheroCandidato;
-use super::descarga::{descargar, Aviso, Descarga, Descargado, Fuente};
+use super::descarga::{Aviso, Descargado, Fuente};
 use super::lista::{self, NOMBRE_DE_LA_LISTA};
 use super::motor_del_equipo::{MotorDelEquipo, NoLoCarga};
 use super::permiso::{ante_lo_que_no_carga, es_un_si, AnteLoQueNoCarga, QuienDecide};
-use super::tabla::lista::{self as lista_de_modelos, NOMBRE_DE_LA_LISTA_DE_MODELOS};
+use super::tabla::lista::{
+    self as lista_de_modelos, FicheroGuardado, NOMBRE_DE_LA_LISTA_DE_MODELOS,
+};
 use super::tabla::CARPETA_DE_LA_TABLA;
 use super::{mensajes, mes, BYTES_POR_MIB};
+use crate::cerrojo::{CerrojoDeCarpeta, FalloDelCerrojo};
 use crate::error::{Error, Resultado};
-use crate::ficheros;
+use crate::ficheros::{self, Enlazar, Fichas};
 use crate::motor::gguf;
+
+mod colocacion;
+mod piezas;
+mod preparado;
+#[cfg(test)]
+mod pruebas_de_partidos;
+mod se_queda;
+
+pub(crate) use piezas::{comprobar_el_nombre_en_modelos, ModeloPedido};
+pub(crate) use preparado::{preparar, tomar_el_turno, NoTraido};
+pub(crate) use se_queda::SiLoTienenAbierto;
+pub use se_queda::{PorQueSeQueda, SeQueda};
 
 /// Lo que la orden necesita del mundo.
 pub struct Entorno<'a> {
@@ -27,13 +43,29 @@ pub struct Entorno<'a> {
     /// La fuente de un fichero, dado su repositorio y su nombre.
     pub fuente_de: &'a dyn Fn(&str, &str) -> Box<dyn Fuente>,
     pub espacio_libre: &'a dyn Fn(&Path) -> Resultado<u64>,
+    /// Pone a un fichero otro nombre, sin copiarlo.
+    pub enlazar: Enlazar<'a>,
+    /// Los del modelo de la configuración: no se mueven de donde están.
+    pub ficheros_en_uso: Vec<PathBuf>,
+    /// Lo que dice el disco de un fichero, para saber si es uno de los que se usan.
+    pub ficha: Fichas<'a>,
+    /// Toma el cerrojo de la carpeta de modelos.
+    pub tomar_el_turno: &'a dyn Fn(&Path) -> Result<CerrojoDeCarpeta, FalloDelCerrojo>,
+}
+
+impl Entorno<'_> {
+    /// Lo que se deja libre en el disco además de lo que se vaya a ocupar, en bytes.
+    fn margen_de_disco(&self) -> u64 {
+        self.margen_disco_mib.saturating_mul(BYTES_POR_MIB)
+    }
 }
 
 /// En qué quedó la orden.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Traido {
     Descargado(Descargado),
-    /// Ya estaba en la carpeta de modelos con la huella de la lista.
+    /// Ya estaba entero, con la huella de la lista, en la carpeta de modelos o en la subcarpeta de la
+    /// que no se puede mover. La ruta es la que se le pasa al motor.
     YaEstaba(PathBuf),
 }
 
@@ -76,40 +108,20 @@ pub fn traer(
     permiso: &Permiso,
     avisar: &mut dyn FnMut(Aviso),
 ) -> Resultado<Traido> {
-    let candidato = de_las_listas(&entorno.carpeta_de_revisiones, repositorio, fichero)?;
-    // Las listas son ficheros que se pueden editar: el nombre se vuelve a comprobar aquí, donde se
-    // une a la carpeta de los modelos.
-    crate::plataforma::nombres::comprobar_ruta_relativa(&candidato.fichero).map_err(|motivo| {
-        Error::Revision(mensajes::nombre_de_fichero_no_valido(
-            &candidato.fichero,
-            &motivo,
-        ))
-    })?;
-    let (Some(huella), Some(tamano)) = (&candidato.huella_sha256, candidato.tamano) else {
-        return Err(Error::Revision(mensajes::sin_huella_o_tamano(
-            repositorio,
-            fichero,
-        )));
-    };
-    let pedido = FicheroPedido {
-        repositorio,
-        fichero_en_el_sitio: &candidato.fichero,
-        destino: &entorno.carpeta_de_modelos.join(&candidato.fichero),
-        huella,
-        tamano,
-    };
-    let en_el_destino = que_hay_en(pedido.destino, huella)?;
-    if en_el_destino != EnElDestino::Nada {
-        return traer_segun(&pedido, en_el_destino, entorno, avisar);
+    let elegido = de_las_listas(&entorno.carpeta_de_revisiones, repositorio, fichero)?;
+    let pedido = ModeloPedido::nuevo(repositorio, &elegido)?;
+    let preparado = preparar(&pedido, entorno, SiLoTienenAbierto::SeQueda, avisar)?;
+    if preparado.hay_que_bajar() && permiso.motor.instalada().is_some() {
+        let primera = &pedido.primera().en_el_sitio;
+        let fuente = (entorno.fuente_de)(repositorio, primera);
+        let arquitectura = arquitectura_de_la_tabla(&entorno.carpeta_de_revisiones, repositorio);
+        if let Some(no_carga) =
+            lo_que_no_carga_antes_de_bajar(permiso.motor, arquitectura.as_deref(), fuente.as_ref())
+        {
+            consentir(primera, &no_carga, &permiso.quien)?;
+        }
     }
-    let fuente = (entorno.fuente_de)(repositorio, &candidato.fichero);
-    let arquitectura = arquitectura_de_la_tabla(&entorno.carpeta_de_revisiones, repositorio);
-    if let Some(no_carga) =
-        lo_que_no_carga_antes_de_bajar(permiso.motor, arquitectura.as_deref(), fuente.as_ref())
-    {
-        consentir(&candidato.fichero, &no_carga, &permiso.quien)?;
-    }
-    bajar(&pedido, fuente.as_ref(), entorno, avisar)
+    preparado.completar(entorno, avisar)
 }
 
 /// Lo que el motor instalado no carga del fichero de `fuente`: primero por la arquitectura que da
@@ -159,96 +171,14 @@ fn arquitectura_de_la_tabla(carpeta_de_revisiones: &Path, repositorio: &str) -> 
     leida.modelo(repositorio)?.arquitectura.clone()
 }
 
-/// Un fichero que se trae con la huella y el tamaño que ya se saben.
-pub(crate) struct FicheroPedido<'a> {
-    pub repositorio: &'a str,
-    /// Su nombre en el repositorio.
-    pub fichero_en_el_sitio: &'a str,
-    /// Dónde se deja.
-    pub destino: &'a Path,
-    pub huella: &'a str,
-    pub tamano: u64,
-}
-
-/// Si en el destino ya está el fichero con su huella, no se baja; si hay otro con ese nombre, no
-/// se pisa; si no, se descarga.
-pub(crate) fn traer_fichero(
-    pedido: &FicheroPedido,
-    entorno: &Entorno,
-    avisar: &mut dyn FnMut(Aviso),
-) -> Resultado<Traido> {
-    let en_el_destino = que_hay_en(pedido.destino, pedido.huella)?;
-    traer_segun(pedido, en_el_destino, entorno, avisar)
-}
-
-/// Con lo que ya hay en el destino mirado: si está el mismo, nada; si hay otro, no se pisa; si
-/// no hay nada, se descarga.
-fn traer_segun(
-    pedido: &FicheroPedido,
-    en_el_destino: EnElDestino,
-    entorno: &Entorno,
-    avisar: &mut dyn FnMut(Aviso),
-) -> Resultado<Traido> {
-    let destino = pedido.destino;
-    match en_el_destino {
-        EnElDestino::ElMismo => return Ok(Traido::YaEstaba(destino.to_path_buf())),
-        EnElDestino::Otro => return Err(Error::Revision(mensajes::ya_hay_otro(destino))),
-        EnElDestino::Nada => {}
-    }
-    let fuente = (entorno.fuente_de)(pedido.repositorio, pedido.fichero_en_el_sitio);
-    bajar(pedido, fuente.as_ref(), entorno, avisar)
-}
-
-/// Descarga el fichero de `fuente` al destino, con su huella y su tamaño.
-fn bajar(
-    pedido: &FicheroPedido,
-    fuente: &dyn Fuente,
-    entorno: &Entorno,
-    avisar: &mut dyn FnMut(Aviso),
-) -> Resultado<Traido> {
-    let destino = pedido.destino;
-    let descarga = Descarga {
-        fuente,
-        destino,
-        huella_sha256: pedido.huella,
-        tamano: pedido.tamano,
-        margen_disco: entorno.margen_disco_mib.saturating_mul(BYTES_POR_MIB),
-        avisar_cada: entorno.avisar_cada_mib.saturating_mul(BYTES_POR_MIB),
-        espacio_libre: entorno.espacio_libre,
-    };
-    descargar(&descarga, avisar).map(Traido::Descargado)
-}
-
-/// Lo que hay ya en el destino de una descarga.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnElDestino {
-    Nada,
-    /// Un fichero con la huella pedida.
-    ElMismo,
-    /// Un fichero con otra huella: no se pisa.
-    Otro,
-}
-
-pub(crate) fn que_hay_en(destino: &Path, huella: &str) -> Resultado<EnElDestino> {
-    if !destino.exists() {
-        return Ok(EnElDestino::Nada);
-    }
-    let que_hay = ficheros::huella_sha256(destino)?;
-    Ok(if que_hay.eq_ignore_ascii_case(huella) {
-        EnElDestino::ElMismo
-    } else {
-        EnElDestino::Otro
-    })
-}
-
-/// El fichero pedido, de la lista de la búsqueda más reciente o, si no está, de la tabla de
+/// El modelo pedido, de la lista de la búsqueda más reciente o, si no está, de la tabla de
 /// modelos. Si no está en ninguna, el motivo de la
 /// lista del mes y dónde está la tabla.
 fn de_las_listas(
     carpeta_de_revisiones: &Path,
     repositorio: &str,
     fichero: &str,
-) -> Resultado<FicheroCandidato> {
+) -> Resultado<FicheroGuardado> {
     let fallo = match de_la_lista(carpeta_de_revisiones, repositorio, fichero) {
         Ok(candidato) => return Ok(candidato),
         Err(fallo) => fallo,
@@ -272,29 +202,17 @@ fn causa_de(fallo: &Error) -> String {
     }
 }
 
-/// El fichero de la tabla, si está entero, con huella y con tamaño. Sin tabla, `None`.
+/// El modelo de la tabla, si está completo, con huella y con tamaño. Sin tabla, `None`.
 fn de_la_tabla(
     tabla: &Path,
     repositorio: &str,
     fichero: &str,
-) -> Resultado<Option<FicheroCandidato>> {
+) -> Resultado<Option<FicheroGuardado>> {
     if !tabla.is_file() {
         return Ok(None);
     }
     let leida = lista_de_modelos::leer(&ficheros::leer(tabla)?)?;
-    let modelo = leida.modelo(repositorio);
-    Ok(leida
-        .descargable(repositorio, fichero)
-        .map(|guardado| FicheroCandidato {
-            repositorio: repositorio.to_string(),
-            fichero: guardado.nombre.clone(),
-            cuantizacion: guardado.cuantizacion.clone(),
-            tamano: guardado.tamano,
-            huella_sha256: guardado.huella_sha256.clone(),
-            licencia: modelo.and_then(|m| m.licencia.clone()),
-            ultima_modificacion: modelo.and_then(|m| m.ultima_modificacion.clone()),
-            descargas: modelo.and_then(|m| m.descargas),
-        }))
+    Ok(leida.descargable(repositorio, fichero).cloned())
 }
 
 /// El candidato con ese repositorio y ese fichero en la lista de la revisión más reciente.
@@ -302,7 +220,7 @@ fn de_la_lista(
     carpeta_de_revisiones: &Path,
     repositorio: &str,
     fichero: &str,
-) -> Resultado<FicheroCandidato> {
+) -> Resultado<FicheroGuardado> {
     let ruta = mes::el_mas_reciente(carpeta_de_revisiones, NOMBRE_DE_LA_LISTA)?
         .ok_or_else(|| Error::Revision(mensajes::sin_revision(carpeta_de_revisiones)))?;
     let leida = lista::leer(&ficheros::leer(&ruta)?)?;
@@ -311,6 +229,7 @@ fn de_la_lista(
         .into_iter()
         .map(|entrada| entrada.fichero)
         .find(|c| c.repositorio == repositorio && c.fichero == fichero)
+        .map(FicheroGuardado::from)
         .ok_or_else(|| Error::Revision(mensajes::no_esta_en_la_lista(repositorio, fichero, &ruta)))
 }
 
@@ -318,8 +237,11 @@ fn de_la_lista(
 mod pruebas {
     use std::cell::Cell;
 
+    use super::colocacion::{que_hay_en, EnElDestino};
     use super::*;
     use crate::motor::gguf::pruebas_apoyo::{cabecera_valida, ValorPrueba};
+    use crate::revision::candidatos::FicheroCandidato;
+    use crate::revision::descarga::enlazar;
     use crate::revision::lista::{EntradaDeLaLista, ListaDeCandidatos};
     use crate::revision::motor_del_equipo::pruebas_apoyo::motor_b1;
     use crate::revision::pruebas_comunes::{
@@ -482,6 +404,7 @@ mod pruebas {
             licencia: None,
             ultima_modificacion: None,
             descargas: None,
+            partes: None,
         };
         let lista = ListaDeCandidatos {
             fecha: format!("{mes}-01"),
@@ -510,6 +433,10 @@ mod pruebas {
             avisar_cada_mib: 512,
             fuente_de: &fuente_de,
             espacio_libre: &sobra_espacio,
+            enlazar: &enlazar,
+            ficheros_en_uso: Vec::new(),
+            ficha: &ficheros::ficha,
+            tomar_el_turno: &tomar_el_turno,
         };
         let sin_motor = MotorDelEquipo::del_binario(None);
         let permiso = Permiso {
@@ -561,6 +488,10 @@ mod pruebas {
             avisar_cada_mib: 512,
             fuente_de: &fuente_de,
             espacio_libre: &sobra_espacio,
+            enlazar: &enlazar,
+            ficheros_en_uso: Vec::new(),
+            ficha: &ficheros::ficha,
+            tomar_el_turno: &tomar_el_turno,
         };
         let motor = motor_b1();
         let permiso = Permiso {
@@ -635,7 +566,7 @@ mod pruebas {
     /// Escribe una tabla de modelos con `fichero` en `a/b`, entero o partido.
     fn escribir_tabla(raiz: &Path, fichero: &str, partes: Option<usize>) {
         use crate::revision::tabla::lista::pruebas::{fichero as guardado, modelo};
-        use crate::revision::tabla::lista::ListaDeModelos;
+        use crate::revision::tabla::lista::{ListaDeModelos, PartesGuardadas};
         let carpeta = raiz.join("revisiones").join(CARPETA_DE_LA_TABLA);
         ficheros::crear_carpeta(&carpeta).unwrap();
         let mut entrada = guardado(
@@ -643,7 +574,7 @@ mod pruebas {
             Some(&huella(CONTENIDO)),
             Some(CONTENIDO.len() as u64),
         );
-        entrada.partes = partes;
+        entrada.partes = partes.map(PartesGuardadas::SinDetalle);
         let tabla = ListaDeModelos {
             hecha_el: "2026-11-28T20:00:00".into(),
             sin_pedir: Vec::new(),
@@ -729,15 +660,15 @@ mod pruebas {
     fn que_hay_en_compara_la_huella_sin_distinguir_mayusculas() {
         let raiz = tempfile::tempdir().unwrap();
         let destino = raiz.path().join("m.gguf");
-        assert_eq!(que_hay_en(&destino, "ab").unwrap(), EnElDestino::Nada);
+        assert_eq!(que_hay_en(&destino, "ab").unwrap().0, EnElDestino::Nada);
         std::fs::write(&destino, b"un modelo").unwrap();
         let en_mayusculas = huella(b"un modelo").to_uppercase();
         assert_eq!(
-            que_hay_en(&destino, &en_mayusculas).unwrap(),
+            que_hay_en(&destino, &en_mayusculas).unwrap().0,
             EnElDestino::ElMismo
         );
         assert_eq!(
-            que_hay_en(&destino, &huella(b"otra cosa")).unwrap(),
+            que_hay_en(&destino, &huella(b"otra cosa")).unwrap().0,
             EnElDestino::Otro
         );
     }

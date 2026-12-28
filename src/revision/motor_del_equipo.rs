@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use crate::config::Config;
 use crate::motor::compatibilidad::{frente_a, la_que_lo_reconoce, ModeloMasNuevo};
 use crate::motor::compilacion::{lista_incluida, ListaDeCompatibles, NumeroDeCompilacion};
-use crate::motor::fichero_de_modelo::nombre_sin_extension;
 use crate::motor::gguf::{self, MetadatosModelo};
 use crate::motor::mensajes::modelo_mas_nuevo_que_el_motor;
+use crate::motor::partes::nombre_del_modelo;
 use crate::motor::version_del_motor::compilacion_instalada;
 
 /// Lo que se sabe del motor ante la arquitectura de un modelo.
@@ -165,8 +165,9 @@ impl MotorDelEquipo {
     }
 
     /// Si el motor instalado carga el modelo que se llama `nombre` (sin extensión), de la carpeta
-    /// de modelos `carpeta`, cuyos ficheros son `en_modelos`. Sin fichero no hay nada que mirar.
-    pub fn carga_el_modelo(
+    /// de modelos `carpeta`, cuyos ficheros son `en_modelos`. Sin fichero no hay nada que mirar. No sabe
+    /// cuál es el configurado: se pregunta por [`super::donde_se_cargan::DondeSeCargan::lo_carga`].
+    pub(super) fn carga_el_modelo(
         &self,
         carpeta: &Path,
         en_modelos: &[(String, u64)],
@@ -174,7 +175,7 @@ impl MotorDelEquipo {
     ) -> bool {
         en_modelos
             .iter()
-            .find(|(fichero, _)| nombre_sin_extension(fichero) == Some(nombre))
+            .find(|(fichero, _)| nombre_del_modelo(fichero) == Some(nombre))
             .is_none_or(|(fichero, _)| self.carga_el_fichero(&carpeta.join(fichero)))
     }
 }
@@ -320,10 +321,23 @@ mod pruebas {
         let (_d, nuevo) = modelo("qwen4exp", "qwen4");
         let carpeta = nuevo.parent().unwrap();
         let fichero = nuevo.file_name().unwrap().to_string_lossy().into_owned();
-        let nombre = nombre_sin_extension(&fichero).unwrap().to_string();
+        let nombre = nombre_del_modelo(&fichero).unwrap().to_string();
         let en_modelos = vec![(fichero, 1)];
         assert!(!motor.carga_el_modelo(carpeta, &en_modelos, &nombre));
         assert!(motor.carga_el_modelo(carpeta, &en_modelos, "otro"));
         assert!(motor.carga_el_modelo(carpeta, &[], &nombre));
+    }
+
+    /// Solo la primera parte trae la arquitectura: es la cabecera que se mira.
+    #[test]
+    fn de_un_partido_se_mira_la_cabecera_de_la_primera_parte() {
+        let motor = motor_b1();
+        let (dir, entero) = modelo("qwen4exp", "qwen4");
+        let carpeta = dir.path().join("partido");
+        std::fs::create_dir(&carpeta).unwrap();
+        std::fs::copy(&entero, carpeta.join("p-00001-of-00002.gguf")).unwrap();
+        std::fs::write(carpeta.join("p-00002-of-00002.gguf"), b"sin arquitectura").unwrap();
+        let en_modelos = crate::motor::carpeta_de_modelos::modelos_con_tamano(&carpeta).unwrap();
+        assert!(!motor.carga_el_modelo(&carpeta, &en_modelos, "p"));
     }
 }

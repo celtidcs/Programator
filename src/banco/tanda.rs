@@ -21,6 +21,7 @@
 
 mod arnes_del_banco;
 mod carga_del_banco;
+mod carpeta_nueva;
 mod datos_de_la_tanda;
 #[cfg(test)]
 mod dobles_de_prueba;
@@ -28,6 +29,8 @@ mod entrega;
 mod fase_de_comprobar;
 mod fase_de_pasar;
 mod lugar_de_comprobacion;
+mod motor_de_la_tanda;
+mod pasadas_pedidas;
 mod puntuar;
 mod recorrido;
 mod rubricas;
@@ -55,6 +58,7 @@ use fase_de_comprobar::comprobar_y_puntuar;
 pub use fase_de_comprobar::ocultar_lo_que_resuelve;
 use fase_de_pasar::{pasar_con_el_motor, BancoCargado};
 use lugar_de_comprobacion::probar_el_lugar;
+pub(in crate::banco) use pasadas_pedidas::poner_las_del_banco;
 
 /// La configuración del banco, dentro de su carpeta.
 pub const NOMBRE_BANCO_TOML: &str = "banco.toml";
@@ -106,6 +110,8 @@ pub fn cerrar_tanda(
     carpeta: &Path,
     terminal: &dyn Terminal,
 ) -> Resultado<ResultadosDeTanda> {
+    let mut datos = datos;
+    poner_las_del_banco(&mut datos, carpeta);
     comprobar_y_puntuar(cerrojo, pasados, datos, lugar, carpeta, terminal)
         .and_then(|resultados| {
             guardar(&resultados, carpeta)?;
@@ -119,6 +125,7 @@ fn contar_el_fin(resultados: &ResultadosDeTanda, carpeta: &Path, terminal: &dyn 
         &carpeta.join(NOMBRE_RESULTADOS),
         &carpeta.join(NOMBRE_INFORME),
         resultados.pendientes(),
+        resultados.incompleta(),
     ));
 }
 

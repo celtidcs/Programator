@@ -7,7 +7,7 @@ Este documento cuenta qué hace ese script, paso por paso, y sobre todo qué hac
 
 Lo primero, para quitarle hierro al asunto
 
-Programator no está atado ni a ese motor ni a ese modelo. Las dos piezas se eligen en el fichero de configuración, en las claves binario y modelo de la sección [motor]. Cualquier compilación de llama.cpp que traiga llama-server y cualquier fichero en formato GGUF sirven.
+Programator no está atado ni a ese motor ni a ese modelo. Las dos piezas se eligen en el fichero de configuración, en las claves binario y modelo de la sección [motor]. Cualquier compilación de llama.cpp que traiga llama-server y cualquier modelo en formato GGUF sirven, también los que se publican partidos en varios ficheros.
 
 Eso significa que si una descarga falla, no te has quedado sin nada: te falta una pieza que puedes conseguir de otra forma y poner en su sitio. El peor caso no es «no funciona», es «hay que terminarlo a mano», y a mano son tres ficheros en dos carpetas.
 
@@ -138,6 +138,8 @@ Déjalo en modelos/ con el nombre que quieras y apunta a él desde programator.t
 
     [motor]
     modelo = "modelos/el-que-hayas-elegido.gguf"
+
+Si el modelo está partido en varios ficheros, con nombres acabados en -00001-of-00003.gguf y así, descárgalos todos, déjalos juntos en modelos/ con el nombre que traen y pon en esa línea el de la primera parte. Si cambias los nombres o falta uno, el modelo no se carga.
 
 Y ya está. Lo único que pierdes es que las cifras medidas que cuentan los README dejan de aplicarte, porque están medidas con otro modelo.
 

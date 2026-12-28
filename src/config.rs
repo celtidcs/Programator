@@ -3,6 +3,7 @@
 //! depende de desde dónde la lanzas no es portable.
 
 use crate::error::{Error, Resultado};
+use crate::motor::carpeta_de_modelos::{self, RutaDelModelo};
 use claves_retiradas::interpretar_sin_claves_retiradas;
 use mensajes::{
     aviso_de_envoltorio_vacio, aviso_de_previas_que_pueden_ejecutar, aviso_de_techo,
@@ -28,7 +29,7 @@ pub use atencion_rapida::AtencionRapida;
 pub use clave_del_motor::ClaveConfigurada;
 pub use motor_al_dia::ModoDelMotor;
 pub use preparacion::Preparacion;
-pub use reparto::{CapasEnCpu, ModoDeCarga, RepartoDeMemoria};
+pub use reparto::{CapasEnCpu, ModoDeCarga, RepartoDeMemoria, EXPERTOS_EN_CPU_DE_FABRICA};
 pub use soltar_modelo::SoltarModelo;
 
 /// Cuántas capas del modelo se piden a la GPU.
@@ -453,14 +454,6 @@ pub(crate) const fn espera_de_carga_por_defecto() -> u64 {
 }
 
 impl MotorConfig {
-    /// El nombre del modelo configurado: el de su fichero sin carpeta ni extensión, que es como
-    /// lo nombran la tanda y el registro.
-    pub fn nombre_del_modelo(&self) -> Option<String> {
-        self.modelo
-            .as_deref()
-            .and_then(|ruta| crate::motor::fichero_de_modelo::nombre_de_modelo(Path::new(ruta)))
-    }
-
     /// El tipo de la caché de claves: `cache_k` si se escribió, y si no, `cache_kv`, que es la
     /// clave de la 1.1.0 y sigue dando los dos.
     pub fn cache_k(&self) -> &str {
@@ -1077,6 +1070,36 @@ impl Config {
             .map(|binario| crate::motor::binario::ruta_del_motor(&self.resolver(binario)))
     }
 
+    /// El fichero con que se carga `[motor] modelo`, que puede nombrar un fichero, un modelo o
+    /// cualquiera de sus partes. Mira la carpeta en cada llamada: los ficheros se pueden dejar con el
+    /// programa en marcha. `None` sin esa clave.
+    pub fn ruta_del_modelo(&self) -> Option<RutaDelModelo> {
+        let escrito = self.motor.modelo.as_deref()?;
+        Some(self.localizar_el_modelo(escrito, &self.resolver(escrito)))
+    }
+
+    /// El fichero con que se carga el modelo que alguien pidió como `escrito`, que resuelto es
+    /// `ruta`. Lo que se escribió sin carpeta se busca también en la de los modelos.
+    pub fn localizar_el_modelo(&self, escrito: &str, ruta: &Path) -> RutaDelModelo {
+        let sin_carpeta = !escrito.contains(['/', '\\']);
+        let la_de_los_modelos =
+            sin_carpeta.then(|| self.resolver(&self.revision.carpeta_de_modelos));
+        carpeta_de_modelos::localizar(ruta, la_de_los_modelos.as_deref())
+    }
+
+    /// El nombre del modelo configurado, que es como lo nombran la tanda y el registro.
+    pub fn nombre_del_modelo(&self) -> Option<String> {
+        crate::motor::fichero_de_modelo::nombre_de_modelo(&self.ruta_del_modelo()?.ruta)
+    }
+
+    /// Si falta el fichero del modelo configurado, o alguna de sus partes. Sin modelo configurado no
+    /// falta ninguno.
+    pub fn falta_el_modelo(&self) -> bool {
+        self.ruta_del_modelo().is_some_and(|modelo| {
+            !modelo.ruta.is_file() || carpeta_de_modelos::que_le_falta(&modelo.ruta).is_some()
+        })
+    }
+
     /// Resuelve una ruta relativa contra el directorio del fichero de configuración.
     pub fn resolver(&self, relativa: &str) -> PathBuf {
         let p = Path::new(relativa);
@@ -1390,12 +1413,66 @@ modelo = "modelos/devstral.gguf"
         );
         let config = Config::cargar(&ruta).unwrap();
         assert_eq!(
-            config.motor.nombre_del_modelo().as_deref(),
+            config.nombre_del_modelo().as_deref(),
             Some("devstral-Q4_K_M")
         );
-        let mut sin_modelo = config.motor.clone();
-        sin_modelo.modelo = None;
+        let mut sin_modelo = config.clone();
+        sin_modelo.motor.modelo = None;
         assert_eq!(sin_modelo.nombre_del_modelo(), None);
+    }
+
+    /// El nombre y cualquiera de las partes llevan al mismo fichero y al mismo nombre. Sin carpeta,
+    /// también se busca en la de los modelos.
+    #[test]
+    fn el_modelo_se_puede_escribir_por_su_nombre_o_por_cualquiera_de_sus_partes() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let modelos = carpeta.path().join("modelos");
+        std::fs::create_dir(&modelos).unwrap();
+        for parte in ["q-00001-of-00002.gguf", "q-00002-of-00002.gguf"] {
+            std::fs::write(modelos.join(parte), "").unwrap();
+        }
+        for escrito in [
+            "q",
+            "q-00002-of-00002.gguf",
+            "modelos/q",
+            "modelos/q-00001-of-00002.gguf",
+            "modelos/q-00002-of-00002.gguf",
+        ] {
+            let ruta = escribir(
+                carpeta.path(),
+                &format!("[motor]\nmodelo = \"{escrito}\"\n"),
+            );
+            let config = Config::cargar(&ruta).unwrap();
+            assert_eq!(
+                config.ruta_del_modelo().unwrap().ruta,
+                modelos.join("q-00001-of-00002.gguf"),
+                "{escrito}"
+            );
+            assert_eq!(
+                config.nombre_del_modelo().as_deref(),
+                Some("q"),
+                "{escrito}"
+            );
+        }
+    }
+
+    /// En el ejemplo, `expertos_en_cpu` va comentada: quien lo copia se queda con el valor de
+    /// fábrica, sin escribirlo. El valor que enseña es ese.
+    #[test]
+    fn el_ejemplo_ensena_los_expertos_de_fabrica_sin_escribirlos() {
+        let texto = include_str!("../programator.ejemplo.toml");
+        let ejemplo: Config = toml::from_str(texto).unwrap();
+        assert_eq!(ejemplo.motor.reparto.expertos_en_cpu, None);
+        let ensenado = texto
+            .lines()
+            .find_map(|linea| linea.strip_prefix("# expertos_en_cpu = "))
+            .unwrap();
+        let escrito: Config =
+            toml::from_str(&format!("[motor]\nexpertos_en_cpu = {ensenado}\n")).unwrap();
+        assert_eq!(
+            escrito.motor.reparto.expertos(),
+            ejemplo.motor.reparto.expertos()
+        );
     }
 
     /// Lo que `programator.ejemplo.toml` dice que vale cada clave sin tocar es lo que vale de
@@ -2221,6 +2298,29 @@ flash_attn = "off"
         let config = Config::cargar(&ruta).unwrap();
 
         assert_eq!(config.motor.atencion_rapida, AtencionRapida::Desactivada);
+    }
+
+    /// Lo que se escribe sin carpeta se busca también en la de los modelos; con carpeta, solo ahí: en
+    /// otro sitio sería otro modelo.
+    #[test]
+    fn un_modelo_escrito_con_carpeta_no_se_busca_en_la_de_los_modelos() {
+        let raiz = tempfile::tempdir().unwrap();
+        let modelos = raiz.path().join("modelos");
+        std::fs::create_dir_all(&modelos).unwrap();
+        std::fs::write(modelos.join("p.gguf"), "").unwrap();
+        let ruta_del_toml = raiz.path().join("programator.toml");
+        for (escrito, esperado) in [
+            ("p", modelos.join("p.gguf")),
+            ("otra/p.gguf", raiz.path().join("otra/p.gguf")),
+        ] {
+            let texto = format!("[motor]\nmodelo = \"{escrito}\"\n");
+            let config = Config::interpretar(&texto, &ruta_del_toml).unwrap();
+            assert_eq!(
+                config.ruta_del_modelo().unwrap().ruta,
+                esperado,
+                "{escrito}"
+            );
+        }
     }
 
     #[test]

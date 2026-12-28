@@ -23,6 +23,14 @@ pub fn entradas(carpeta: &Path) -> Resultado<Vec<PathBuf>> {
     Ok(rutas)
 }
 
+/// El nombre de un fichero sin su carpeta, para decírselo a una persona.
+pub fn nombre_de(ruta: &Path) -> String {
+    ruta.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Copia el contenido de `origen` dentro de `destino`, conservando las subcarpetas.
 pub fn copiar_arbol(origen: &Path, destino: &Path) -> Resultado<()> {
     crear_carpeta(destino)?;
@@ -152,6 +160,12 @@ pub fn huella_sha256_de_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// La huella de unas líneas: SHA-256 de las líneas unidas con un salto de línea, sin salto al
+/// final, en hexadecimal y minúsculas.
+pub fn huella_de_las_lineas(lineas: &[&str]) -> String {
+    huella_sha256_de_bytes(lineas.join("\n").as_bytes())
+}
+
 /// La huella SHA-256 de un texto, en hexadecimal.
 #[cfg(test)]
 pub fn huella_sha256_del_texto(texto: &str) -> String {
@@ -223,6 +237,23 @@ pub fn borrar_si_existe(carpeta: &Path) -> Resultado<()> {
 mod borrado_hondo;
 #[cfg(windows)]
 mod borrado_windows;
+mod espacio;
+mod identidad;
+mod mayusculas;
+mod sello;
+mod sin_pisar;
+mod vigilancia;
+
+pub use espacio::ocupado_por;
+pub use identidad::{
+    ficha, se_pierde_al_borrar, se_rompe_al_borrar, son_dos_ficheros, Ficha, Fichas, Identidad,
+};
+#[cfg(test)]
+pub use mayusculas::de_prueba;
+pub use mayusculas::{el_que_se_abre_con, sin_distinguir_mayusculas, solo_cambian_en_mayusculas};
+pub use sello::Sello;
+pub use sin_pisar::{mover_sin_pisar, Enlazar};
+pub use vigilancia::{comprobar_que_se_deja_quitar, lo_tiene_ocupado_otro, mandar_al_disco};
 
 /// Escribe `contenido` en `ruta` como un fichero nuevo, quitando antes lo que hubiera ahí, sea un
 /// fichero, un enlace (también un enlace de carpeta o una unión de Windows) o una carpeta: no sigue

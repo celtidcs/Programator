@@ -18,19 +18,22 @@ use std::path::{Path, PathBuf};
 
 use crate::calendario::FechaHora;
 
-use self::filas::{agrupar, donde_cabe, en_que_destaca, DondeCabe};
+use self::filas::{
+    agrupar, donde_cabe_con_expertos, en_que_destaca, es_de_expertos, DondeCabe, RamDelEquipo,
+};
 use self::filtros::{clase_de_licencia, nota_de_tarea, ClaseDeLicencia, NotaDeTarea};
 use self::lista::{
-    FicheroGuardado, ListaDeModelos, ModeloGuardado, FORMATO_DE_LA_HECHURA,
+    EnFicheros, FicheroGuardado, ListaDeModelos, ModeloGuardado, FORMATO_DE_LA_HECHURA,
     NOMBRE_DE_LA_LISTA_DE_MODELOS,
 };
 use self::medido::{lo_medido, FicheroDeLaFila, Medido};
 use super::buscar::CARPETA_DE_RESPUESTAS;
 use super::catalogo::CatalogoDeModelos;
 use super::config::ConfigRevision;
+use super::donde_se_cargan::DondeSeCargan;
 use super::mes;
 use super::motor_del_equipo::{MotorDelEquipo, Reconocimiento};
-use super::propuesta::{el_que_quedaria_por_defecto, Entrada};
+use super::propuesta::{el_que_quedaria_por_defecto, tiene_fichero, Entrada};
 use crate::error::{Error, Resultado};
 use crate::ficheros;
 use crate::registro::modelo::Registro;
@@ -48,10 +51,12 @@ pub struct Entorno<'a> {
     pub equipo: Equipo,
     /// Los GGUF de la carpeta de modelos, con su tamaño en bytes.
     pub en_modelos: Vec<(String, u64)>,
-    /// La carpeta de modelos, para leer la cabecera de lo que el banco midió.
-    pub carpeta_de_modelos: PathBuf,
+    /// Con qué fichero se carga cada uno, para leer la cabecera de lo que el banco midió.
+    pub se_cargan: DondeSeCargan,
     /// El nombre, sin extensión, del modelo de la configuración.
     pub modelo_en_uso: Option<String>,
+    /// Si falta su fichero también fuera de la carpeta de modelos.
+    pub falta_el_modelo_en_uso: bool,
     pub ahora: FechaHora,
     /// El motor instalado: la tabla dice qué arquitecturas reconoce y no elige lo que no carga.
     pub motor: &'a MotorDelEquipo,
@@ -66,6 +71,9 @@ pub struct Equipo {
     pub en_la_tarjeta_mib: Option<u64>,
     /// El tope de RAM que vale en este equipo, en MiB. Sin él, no hay tope.
     pub tope_de_ram_mib: Option<u64>,
+    /// Sin tope, lo que puede ir a la RAM de un modelo de mezcla de expertos
+    /// (`RamParaElModelo::para_los_expertos`), en MiB.
+    pub para_los_expertos_mib: Option<u64>,
 }
 
 /// De dónde salió la tabla que se enseña.
@@ -84,7 +92,8 @@ pub enum DeDonde {
 pub struct FilaDeLaTabla<'a> {
     pub modelo: &'a ModeloGuardado,
     pub fichero: &'a FicheroGuardado,
-    /// `None` sin tarjeta medida, sin tamaño, o si el fichero está partido.
+    /// `None` sin tarjeta medida, sin tamaño, o si está partido y no se sabe que estén todas sus
+    /// partes.
     pub donde: Option<DondeCabe>,
     pub destaca_en: Vec<String>,
     pub licencia: ClaseDeLicencia,
@@ -186,11 +195,19 @@ fn leer_la_guardada(carpeta: &Path) -> Option<ListaDeModelos> {
 }
 
 /// Si la tabla guardada tiene menos de `refrescar_tabla_cada_dias`. Con 0, ninguna lo es; una con
-/// la hora en el futuro, o que no se entiende, tampoco.
+/// la hora en el futuro, o que no se entiende, tampoco; ni la de una versión anterior que no dice
+/// cuáles son las partes de los partidos.
 pub fn es_reciente(lista: &ListaDeModelos, ahora: FechaHora, config: &ConfigRevision) -> bool {
     let Ok(hecha) = crate::calendario::leer(&lista.hecha_el, FORMATO_DE_LA_HECHURA) else {
         return false;
     };
+    if lista
+        .modelos
+        .iter()
+        .any(ModeloGuardado::sin_el_detalle_de_las_partes)
+    {
+        return false;
+    }
     let edad = ahora.duration_since(hecha);
     edad >= crate::calendario::Lapso::ZERO
         && edad < crate::calendario::dias(i64::from(config.refrescar_tabla_cada_dias))
@@ -223,19 +240,30 @@ pub fn componer_filas<'a>(
     entorno: &Entorno,
 ) -> Vec<(String, Vec<FilaDeLaTabla<'a>>)> {
     let tarjeta = entorno.equipo.tarjeta.as_deref();
+    let en_modelos = &entorno.se_cargan.con_su_tamano(entorno.en_modelos.clone());
     let lo_carga = |nombre: &str| {
         entorno
-            .motor
-            .carga_el_modelo(&entorno.carpeta_de_modelos, &entorno.en_modelos, nombre)
+            .se_cargan
+            .lo_carga(entorno.motor, en_modelos, nombre)
     };
-    let elegido = tarjeta.and_then(|tarjeta| {
+    // Desde otra carpeta no se compara, y el cierre no lo cambia.
+    let en_otra_carpeta = entorno
+        .modelo_en_uso
+        .clone()
+        .filter(|uso| !entorno.falta_el_modelo_en_uso && !tiene_fichero(uso, en_modelos));
+    let el_de_la_revision = tarjeta.and_then(|tarjeta| {
         el_que_quedaria_por_defecto(&Entrada {
             registro: entorno.registro,
             tarjeta,
-            en_modelos: &entorno.en_modelos,
+            en_modelos,
             modelo_en_uso: entorno.modelo_en_uso.as_deref(),
             lo_carga: &lo_carga,
         })
+    });
+    let elegido = en_otra_carpeta.or(el_de_la_revision).and_then(|nombre| {
+        // El nombre no basta para saber qué fila es: puede haber otro modelo que se llame igual.
+        let pesa = entorno.se_cargan.lo_que_pesa(&nombre, en_modelos);
+        entorno.registro.la_del_fichero(&nombre, tarjeta, pesa)
     });
     let mut filas = Vec::new();
     for modelo in &lista.modelos {
@@ -252,12 +280,13 @@ pub fn componer_filas<'a>(
             );
             let es_el_elegido = medido
                 .as_ref()
-                .is_some_and(|m| elegido.as_deref() == Some(m.nombre.as_str()))
+                .zip(elegido)
+                .is_some_and(|(medido, elegido)| medido.es_de(elegido))
                 && lo_carga_su_arquitectura(motor);
             filas.push(FilaDeLaTabla {
                 modelo,
                 fichero,
-                donde: donde(fichero, &entorno.equipo),
+                donde: donde(modelo, fichero, &entorno.equipo),
                 destaca_en: en_que_destaca(&modelo.etiquetas, &config.destaca_en),
                 licencia: clase_de_licencia(modelo.licencia.as_deref(), config),
                 nota: nota_de_tarea(modelo.tarea.as_deref()),
@@ -285,8 +314,10 @@ pub fn cuantos_caben_enteros(lista: &ListaDeModelos, equipo: &Equipo) -> usize {
     lista
         .modelos
         .iter()
-        .flat_map(|modelo| &modelo.ficheros)
-        .filter(|fichero| donde(fichero, equipo) == Some(DondeCabe::EnteroEnLaTarjeta))
+        .flat_map(|modelo| modelo.ficheros.iter().map(move |fichero| (modelo, fichero)))
+        .filter(|(modelo, fichero)| {
+            donde(modelo, fichero, equipo) == Some(DondeCabe::EnteroEnLaTarjeta)
+        })
         .count()
 }
 
@@ -295,14 +326,23 @@ pub fn la_guardada(carpeta_de_revisiones: &Path) -> Option<ListaDeModelos> {
     leer_la_guardada(&carpeta_de_revisiones.join(CARPETA_DE_LA_TABLA))
 }
 
-fn donde(fichero: &FicheroGuardado, equipo: &Equipo) -> Option<DondeCabe> {
-    if fichero.partes.is_some() {
-        return None;
+fn donde(modelo: &ModeloGuardado, fichero: &FicheroGuardado, equipo: &Equipo) -> Option<DondeCabe> {
+    match fichero.en_ficheros() {
+        EnFicheros::Uno | EnFicheros::Partido(_) => {}
+        EnFicheros::Incompleto(_) | EnFicheros::SinDetalle(_) => return None,
     }
-    Some(donde_cabe(
+    Some(donde_cabe_con_expertos(
         fichero.tamano?,
         equipo.en_la_tarjeta_mib?,
-        equipo.tope_de_ram_mib,
+        es_de_expertos(
+            &modelo.etiquetas,
+            modelo.arquitectura.as_deref(),
+            &[&modelo.repositorio, &modelo.modelo_base],
+        ),
+        RamDelEquipo {
+            tope: equipo.tope_de_ram_mib,
+            para_los_expertos: equipo.para_los_expertos_mib,
+        },
     ))
 }
 
@@ -340,10 +380,12 @@ fn resumir(grupos: &[(String, Vec<FilaDeLaTabla>)]) -> Resumen {
 
 #[cfg(test)]
 mod pruebas {
+    use super::lista::PartesGuardadas;
     use super::*;
     use crate::motor::compatibilidad::instalado::pruebas_apoyo::modelo as gguf_de_juguete;
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
     use crate::registro::modelo::NotasDeFamilia;
+    use crate::revision::catalogo::FicheroDelRepositorio;
     use crate::revision::catalogo::{leer_lista, url_de_lista, Pagina};
     use crate::revision::motor_del_equipo::pruebas_apoyo::{motor_b1, numero};
     use crate::revision::pruebas_comunes::{CatalogoFalso, GIB, TARJETA};
@@ -391,10 +433,12 @@ mod pruebas {
                 tarjeta: Some(TARJETA.into()),
                 en_la_tarjeta_mib: Some(16 * 1024),
                 tope_de_ram_mib: Some(8 * 1024),
+                para_los_expertos_mib: None,
             },
             en_modelos: Vec::new(),
-            carpeta_de_modelos: carpeta.join("modelos"),
+            se_cargan: DondeSeCargan::de_la_carpeta(carpeta.join("modelos")),
             modelo_en_uso: None,
+            falta_el_modelo_en_uso: false,
             ahora,
             // Sin motor que preguntar; una prueba que lo necesite pone el suyo. Se suelta para
             // toda la prueba: es pequeño y la prueba termina enseguida.
@@ -608,12 +652,20 @@ mod pruebas {
             resumen.elegido,
             Some(("a/Modelo-GGUF".into(), "Modelo-Q4_K_M.gguf".into()))
         );
+
+        // Con el modelo por defecto en otra carpeta, el cierre no lo cambia; si falta, sí.
+        entorno.modelo_en_uso = Some("en-otra-carpeta".into());
+        for falta in [false, true] {
+            entorno.falta_el_modelo_en_uso = falta;
+            let grupos = componer_filas(&lista, &ConfigRevision::default(), &entorno);
+            assert_eq!(resumir(&grupos).elegido.is_some(), falta);
+        }
     }
 
     #[test]
-    fn t13_el_recordatorio_cuenta_los_que_caben_enteros_y_no_los_partidos() {
+    fn t13_el_recordatorio_cuenta_los_que_caben_enteros_y_no_los_que_no_se_sabe() {
         let mut partido = fichero("p-00001-of-00002.gguf", None, Some(GIB));
-        partido.partes = Some(2);
+        partido.partes = Some(PartesGuardadas::SinDetalle(2));
         let lista = ListaDeModelos {
             hecha_el: String::new(),
             sin_pedir: Vec::new(),
@@ -630,9 +682,97 @@ mod pruebas {
             tarjeta: Some(TARJETA.into()),
             en_la_tarjeta_mib: Some(16 * 1024),
             tope_de_ram_mib: None,
+            para_los_expertos_mib: None,
         };
         assert_eq!(cuantos_caben_enteros(&lista, &equipo), 1);
         assert_eq!(cuantos_caben_enteros(&lista, &Equipo::default()), 0);
+    }
+
+    /// Lo que cuenta es el peso de todas las partes; de uno incompleto no se sabe.
+    #[test]
+    fn un_partido_cabe_segun_lo_que_pesan_todas_sus_partes() {
+        let parte = |numero: u8| FicheroDelRepositorio {
+            nombre: format!("p-0000{numero}-of-00002.gguf"),
+            tamano: Some(9 * GIB),
+            huella_sha256: Some("ab".into()),
+        };
+        let de = |partes| FicheroGuardado::partido(partes, "Q4_K_M").unwrap();
+        let cabe = |en_la_tarjeta_gib: u64, fichero: &FicheroGuardado| {
+            let equipo = Equipo {
+                en_la_tarjeta_mib: Some(en_la_tarjeta_gib * 1024),
+                ..Equipo::default()
+            };
+            donde(&modelo("a/b", Vec::new()), fichero, &equipo)
+        };
+        let completo = de(vec![parte(1), parte(2)]);
+        assert_eq!(cabe(18, &completo), Some(DondeCabe::EnteroEnLaTarjeta));
+        assert_eq!(
+            cabe(17, &completo),
+            Some(DondeCabe::EnParteSinTope { en_ram_mib: 1024 })
+        );
+        assert_eq!(cabe(18, &de(vec![parte(1)])), None);
+    }
+
+    /// Lo que guardó una versión anterior se vuelve a pedir aunque sea de ayer; sin red, se queda.
+    #[test]
+    fn una_tabla_de_una_version_anterior_con_partidos_se_vuelve_a_pedir() {
+        let carpeta = tempfile::tempdir().unwrap();
+        guardada(carpeta.path(), "2026-11-27T20:00:00");
+        let ruta = carpeta
+            .path()
+            .join(CARPETA_DE_LA_TABLA)
+            .join(NOMBRE_DE_LA_LISTA_DE_MODELOS);
+        let mut lista = lista::leer(&ficheros::leer(&ruta).unwrap()).unwrap();
+        lista.modelos[0].ficheros[0].partes = Some(PartesGuardadas::SinDetalle(2));
+        ficheros::escribir(&ruta, &lista::escribir(&lista).unwrap()).unwrap();
+        let registro = Registro::default();
+        let de_donde = |catalogo: &CatalogoFalso| {
+            let entorno = entorno(catalogo, carpeta.path(), &registro, las_28_20());
+            pedir(&config(), &entorno).unwrap().de_donde
+        };
+        assert!(matches!(
+            de_donde(&CatalogoFalso::default()),
+            DeDonde::AnteriorPorFallo(_)
+        ));
+        assert_eq!(de_donde(&con_mistralai()), DeDonde::Nueva);
+        assert_eq!(de_donde(&con_mistralai()), DeDonde::Guardada);
+    }
+
+    /// De un modelo de expertos, por su etiqueta, lo que sobra de la tarjeta cuenta con la RAM del
+    /// equipo; el mismo fichero de uno denso, no.
+    #[test]
+    fn la_fila_de_un_modelo_de_expertos_cuenta_con_la_ram_del_equipo() {
+        let denso = modelo("a/b", vec![fichero("b.gguf", Some("ab"), Some(20 * GIB))]);
+        let mut de_expertos = denso.clone();
+        de_expertos.etiquetas = vec!["moe".into()];
+        let equipo = |para_los_expertos_mib| Equipo {
+            tarjeta: Some(TARJETA.into()),
+            en_la_tarjeta_mib: Some(16 * 1024),
+            tope_de_ram_mib: None,
+            para_los_expertos_mib,
+        };
+        let en = |modelo: &ModeloGuardado, ram| donde(modelo, &modelo.ficheros[0], &equipo(ram));
+        let en_ram_mib = 4 * 1024;
+        assert_eq!(
+            en(&de_expertos, Some(8 * 1024)),
+            Some(DondeCabe::ConRam { en_ram_mib })
+        );
+        assert_eq!(
+            en(&de_expertos, Some(1024)),
+            Some(DondeCabe::EnParteSinTope { en_ram_mib })
+        );
+        assert_eq!(
+            en(&denso, Some(8 * 1024)),
+            Some(DondeCabe::EnParteSinTope { en_ram_mib })
+        );
+        // Como lo dan bartowski y ggml-org, sin ninguna etiqueta: lo dice el nombre del modelo base.
+        let mut qwen4 = denso.clone();
+        qwen4.arquitectura = Some("qwen4exp".into());
+        qwen4.modelo_base = "Qwen/Qwen4-35B-A3B".into();
+        assert_eq!(
+            en(&qwen4, Some(8 * 1024)),
+            Some(DondeCabe::ConRam { en_ram_mib })
+        );
     }
 
     #[test]
@@ -766,5 +906,79 @@ mod pruebas {
         let con_motor = componer_filas(&lista, &ConfigRevision::default(), &entorno);
         assert_eq!(con_motor[0].1[0].motor, Some(Reconocimiento::ElInstalado));
         assert!(!con_motor[0].1[0].elegido, "su pre-tokenizador no lo carga");
+
+        // El configurado, en otra carpeta, sí lo carga: con ese nombre se usa el suyo.
+        let (_d, suyo) = gguf_de_juguete("llama", "llama3");
+        let en_otra = carpeta.path().join("Viejo-Q4_K_M.gguf");
+        std::fs::copy(&suyo, &en_otra).unwrap();
+        entorno.se_cargan = entorno.se_cargan.con_el_configurado(en_otra);
+        let con_el_suyo = componer_filas(&lista, &ConfigRevision::default(), &entorno);
+        assert!(con_el_suyo[0].1[0].elegido);
+    }
+
+    /// De dos medidas con el mismo nombre cuenta la del fichero que se carga, aunque sea de otra carpeta
+    /// y la otra sea posterior.
+    #[test]
+    fn el_elegido_es_el_de_la_medida_del_fichero_que_se_carga() {
+        let fila = |modelo: &str| {
+            de_arquitectura(&format!("a/{modelo}"), "llama", &format!("{modelo}.gguf"))
+        };
+        // Otro modelo con el mismo nombre de fichero: el que hay en la carpeta de modelos.
+        let mut homonimo = de_arquitectura("x/m", "llama", "m.gguf");
+        homonimo.ficheros[0].huella_sha256 = Some("la-otra".into());
+        let lista = ListaDeModelos {
+            hecha_el: String::new(),
+            sin_pedir: Vec::new(),
+            modelos: vec![fila("otro"), homonimo, fila("m")],
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let suyo = carpeta.path().join("m.gguf");
+        std::fs::write(&suyo, "uno más grande").unwrap();
+        let medida = |nombre: &str, nota: f64, dia: u8, tamano: u64, huella: &str| {
+            let mut e = medido_aqui(nombre, huella).modelo.remove(0);
+            e.medido_el = format!("2026-12-0{dia} 10:00");
+            e.familias.criterio = Some(nota);
+            e.familias.oficio = None;
+            e.familias.uso = None;
+            e.clase.clear();
+            e.origen = Some(crate::registro::modelo::Origen {
+                repositorio: format!("a/{nombre}"),
+                fichero: format!("{nombre}.gguf"),
+                tamano: Some(tamano),
+                partes: None,
+            });
+            e
+        };
+        let registro = Registro {
+            modelo: vec![
+                medida("m", 5.0, 1, 15, "h-m.gguf"),
+                medida("m", 1.0, 2, 3, "la-otra"),
+                medida("otro", 3.0, 1, 4, "h-otro.gguf"),
+            ],
+        };
+        let catalogo = CatalogoFalso::default();
+        let mut entorno = entorno(&catalogo, carpeta.path(), &registro, las_28_20());
+        entorno.en_modelos = vec![("m.gguf".into(), 3), ("otro.gguf".into(), 4)];
+        let elegidos = |entorno: &Entorno| -> Vec<String> {
+            componer_filas(&lista, &ConfigRevision::default(), entorno)
+                .iter()
+                .flat_map(|(_, filas)| filas)
+                .filter(|fila| fila.elegido)
+                .map(|fila| fila.modelo.repositorio.clone())
+                .collect()
+        };
+        assert_eq!(elegidos(&entorno), ["a/otro"]);
+        entorno.se_cargan = entorno.se_cargan.con_el_configurado(suyo);
+        assert_eq!(elegidos(&entorno), ["a/m"]);
+        // Sin ninguno con su nombre en la carpeta tampoco se confunde con el que hubo.
+        entorno.en_modelos.remove(0);
+        entorno.modelo_en_uso = Some("m".into());
+        assert_eq!(elegidos(&entorno), ["a/m"]);
+        // Del que se carga no hay medida: la del otro no lo hace el elegido.
+        let solo_el_otro = Registro {
+            modelo: vec![registro.modelo[1].clone()],
+        };
+        entorno.registro = &solo_el_otro;
+        assert!(elegidos(&entorno).is_empty());
     }
 }

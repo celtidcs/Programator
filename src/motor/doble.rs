@@ -20,6 +20,8 @@ pub struct MotorDoble {
     /// El rechazo HTTP que dice haber recibido cada respuesta fallida del guion.
     rechazo: Option<Rechazo>,
     ultimo_rechazo: Option<Rechazo>,
+    /// Si dice que sigue escuchando aunque no esté disponible.
+    escuchando: bool,
 }
 
 impl MotorDoble {
@@ -35,6 +37,7 @@ impl MotorDoble {
             cuenta_falla: false,
             rechazo: None,
             ultimo_rechazo: None,
+            escuchando: false,
         }
     }
 
@@ -51,6 +54,7 @@ impl MotorDoble {
             cuenta_falla: false,
             rechazo: None,
             ultimo_rechazo: None,
+            escuchando: false,
         }
     }
 
@@ -63,6 +67,12 @@ impl MotorDoble {
     /// Fija el estado de salud constante por defecto.
     pub fn con_salud_fija(mut self, estado: EstadoServidor) -> Self {
         self.salud_por_defecto = estado;
+        self
+    }
+
+    /// Hace que siga escuchando en su puerto aunque su salud diga que no está disponible.
+    pub fn sin_cerrarse(mut self) -> Self {
+        self.escuchando = true;
         self
     }
 
@@ -118,7 +128,15 @@ impl Motor for MotorDoble {
         self.salud.pop_front().unwrap_or(self.salud_por_defecto)
     }
 
-    fn contar_tokens(&mut self, _conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
+    fn sigue_escuchando(&mut self) -> bool {
+        self.escuchando
+    }
+
+    fn contar_tokens(
+        &mut self,
+        _conversacion: &[Mensaje],
+        _: &crate::motor::Vigilancia,
+    ) -> Resultado<Option<u32>> {
         if self.cuenta_falla {
             return Err(Error::MotorSinRespuesta(
                 "el motor doble no sabe contar".to_string(),

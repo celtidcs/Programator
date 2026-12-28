@@ -9,8 +9,9 @@ use programator::motor::aviso_al_autor::del_equipo;
 use programator::motor::clave::ClaveDelMotor;
 use programator::motor::comprobacion::{self, sondas::SondasDelMotor};
 use programator::motor::puesta_al_dia::{self, adopcion};
+use programator::motor::tarjeta_del_motor::no_ve_la_del_equipo;
 use programator::motor::{hardware, mensajes, proceso};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Comprueba el motor y sale con el código de la comprobación.
 pub(super) fn comprobar(binario: &Path, modelo: &Path) -> ! {
@@ -23,8 +24,26 @@ pub(super) fn comprobar(binario: &Path, modelo: &Path) -> ! {
     }
 }
 
+/// Una ruta de la línea de órdenes, desde la carpeta en que se escribió la orden. La comprobación
+/// pregunta al motor desde la carpeta del motor, y ahí una relativa ya no apunta a su sitio.
+fn desde_la_carpeta_actual(ruta: &Path) -> Resultado<PathBuf> {
+    std::path::absolute(ruta).map_err(|causa| Error::Lectura {
+        ruta: ruta.to_path_buf(),
+        causa,
+    })
+}
+
 fn comprobar_el_motor(binario: &Path, modelo: &Path) -> Resultado<i32> {
-    let mut config = configuracion(modelo)?;
+    let binario = &desde_la_carpeta_actual(binario)?;
+    let mut config = configuracion_sin_modelo()?;
+    // Como en «[motor] modelo»: vale el nombre del modelo o cualquiera de sus partes.
+    let localizado =
+        config.localizar_el_modelo(&modelo.to_string_lossy(), &desde_la_carpeta_actual(modelo)?);
+    if let Some(aviso) = &localizado.aviso {
+        eprintln!("{}", mensajes::como_aviso_del_arranque(aviso));
+    }
+    let modelo = &localizado.ruta;
+    config = config.con_modelo(Some(&modelo.to_string_lossy()));
     config.motor.paralelo = comprobacion::CONVERSACIONES_DE_LA_COMPROBACION;
     let gpu = hardware::describir_gpu();
     if let Some(motivo) =
@@ -34,14 +53,25 @@ fn comprobar_el_motor(binario: &Path, modelo: &Path) -> Resultado<i32> {
     }
     let clave = ClaveDelMotor::nueva(&config.motor.clave)?;
     proceso::registrar_cierre_ordenado()?;
-    let comprobado = {
+    let (comprobado, no_empieza) = {
         // Las sondas se sueltan antes de salir, y con ellas el motor que lanzaron:
         // `process::exit` no suelta nada.
         let mut sondas = SondasDelMotor::nuevas(&config.motor, binario, modelo, clave);
-        comprobacion::comprobar(&mut sondas, config.motor.contexto, config.motor.paralelo)
+        let comprobado =
+            comprobacion::comprobar(&mut sondas, config.motor.contexto, config.motor.paralelo);
+        (comprobado, sondas.por_que_no_empieza().cloned())
     };
     print!("{}", comprobado.tabla());
-    if let Some((_, causa)) = comprobado.fallo() {
+    if let Some(no_empieza) = &no_empieza {
+        eprintln!("{}", mensajes::como_aviso_del_arranque(&no_empieza.motivo));
+    }
+    if no_empieza.is_none() && no_ve_la_del_equipo(gpu.as_ref(), binario) {
+        let aviso = mensajes::motor_comprobado_sin_tarjeta(binario, gpu.as_ref());
+        eprintln!("{}", mensajes::como_aviso_del_arranque(&aviso));
+    }
+    // Un motor dañado en este equipo no es algo que contarle al autor.
+    let es_de_este_equipo = no_empieza.is_some_and(|no_empieza| no_empieza.es_de_sus_ficheros);
+    if let Some((_, causa)) = comprobado.fallo().filter(|_| !es_de_este_equipo) {
         let enlace = del_equipo::enlace_del_equipo(
             &config.actualizaciones.repositorio,
             Some(binario),
@@ -78,14 +108,8 @@ pub(super) fn volver_al_anterior() -> ! {
     }
 }
 
-/// La configuración del ciclo si hay `programator.toml` junto al ejecutable, y la de fábrica si
-/// no, siempre con `modelo`: en un equipo sin configurar, como el de la comprobación diaria,
-/// también se comprueba.
-fn configuracion(modelo: &Path) -> Resultado<Config> {
-    Ok(configuracion_sin_modelo()?.con_modelo(Some(&modelo.to_string_lossy())))
-}
-
-/// La configuración junto al ejecutable, o la de fábrica si no hay.
+/// La configuración del ciclo si hay `programator.toml` junto al ejecutable, y la de fábrica si no:
+/// en un equipo sin configurar, como el de la comprobación diaria, también se comprueba el motor.
 fn configuracion_sin_modelo() -> Resultado<Config> {
     let ruta = ruta_de_la_configuracion();
     if ruta.exists() {

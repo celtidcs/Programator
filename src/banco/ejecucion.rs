@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::ficha::{Encargo, CARPETA_PARTIDA, NOMBRE_ENUNCIADO};
+use super::mensajes;
 use crate::arnes::ciclo::Limites;
 use crate::arnes::espacio::ruta_de_las_normas;
 use crate::arnes::herramientas::carpeta_de_candidatos;
@@ -27,9 +28,28 @@ use crate::motor::{Consumo, Mensaje, Motor, Respuesta, Vigilancia};
 use crate::protocolo::canal::ruta_real_del_buzon;
 use crate::protocolo::carpetas::carpeta_del_canal;
 
+/// Lo que se añade al nombre de la carpeta de un encargo cuando se repite.
+const SUFIJO_DE_LA_REPETICION: &str = "-repetido";
+
+/// Cuántas veces se le pasa un encargo a un modelo que tumba el motor: la primera y una
+/// repetición, porque una caída suelta puede ser casualidad.
+const INTENTOS_CON_CAIDA: usize = 2;
+
 /// La carpeta de un encargo en una semilla, dentro de la carpeta de la tanda.
 pub fn carpeta_del_encargo(tanda: &Path, id: &str, semilla: i64) -> PathBuf {
     tanda.join(format!("{id}-semilla-{semilla}"))
+}
+
+/// La carpeta en que quedó una pasada: la del encargo o, si el motor se cayó con él, la de su
+/// repetición. Va aparte porque lo que dejó a medias el primer intento no cuenta.
+pub fn carpeta_de_la_pasada(tanda: &Path, id: &str, semilla: i64, caidas: usize) -> PathBuf {
+    let primera = carpeta_del_encargo(tanda, id, semilla);
+    if caidas == 0 {
+        return primera;
+    }
+    let mut repetida = primera.into_os_string();
+    repetida.push(SUFIJO_DE_LA_REPETICION);
+    PathBuf::from(repetida)
 }
 
 /// El encargo tal como se escribe en el buzón del agente que dirige.
@@ -76,10 +96,43 @@ impl ConsumoAcumulado {
     }
 }
 
-/// Envuelve el motor que da la sesión y anota el consumo de cada respuesta.
+/// Por qué el motor dejó un encargo sin hacer.
+#[derive(Debug)]
+enum FalloDelMotor {
+    /// El proceso terminó: ya nadie escucha en su puerto.
+    Caida(String),
+    /// En su puerto contesta otro, o no acepta la clave: lo tiene que corregir una persona.
+    Configuracion(String),
+}
+
+/// Envuelve el motor que da la sesión y anota el consumo de cada respuesta y si se cayó.
 struct MotorMedido {
     interno: Box<dyn Motor>,
     acumulado: Rc<RefCell<ConsumoAcumulado>>,
+    /// Por qué no se pudo hacer el encargo, si el motor falló haciéndolo. Lo borra cada petición
+    /// nueva: si el motor vuelve, no hay nada que contar.
+    sin_motor: Rc<RefCell<Option<FalloDelMotor>>>,
+    /// El último fallo del motor, que explica la caída si después ya no contesta.
+    ultimo_fallo: String,
+}
+
+impl MotorMedido {
+    fn pedir(&mut self, conversacion: &[Mensaje], vigilancia: &Vigilancia) -> Resultado<Respuesta> {
+        let respuesta = self.interno.responder_vigilando(conversacion, vigilancia);
+        self.acumulado
+            .borrow_mut()
+            .anotar(self.interno.ultimo_consumo());
+        if let Err(fallo) = &respuesta {
+            self.ultimo_fallo = fallo.to_string();
+        }
+        respuesta
+    }
+
+    /// Un motor en pie que no contesta, como puede pasar en un equipo muy cargado, no se ha caído.
+    fn sigue_en_pie_sin_contestar(&mut self) -> bool {
+        self.interno.comprobar_salud() == EstadoServidor::NoDisponible
+            && self.interno.sigue_escuchando()
+    }
 }
 
 impl Motor for MotorMedido {
@@ -92,15 +145,53 @@ impl Motor for MotorMedido {
         conversacion: &[Mensaje],
         vigilancia: &Vigilancia,
     ) -> Resultado<Respuesta> {
-        let respuesta = self.interno.responder_vigilando(conversacion, vigilancia);
-        self.acumulado
-            .borrow_mut()
-            .anotar(self.interno.ultimo_consumo());
-        respuesta
+        *self.sin_motor.borrow_mut() = None;
+        loop {
+            let respuesta = self.pedir(conversacion, vigilancia);
+            // El encargo sigue hasta su plazo, sin gastar los reintentos del ciclo.
+            if !matches!(respuesta, Err(Error::MotorSinRespuesta(_)))
+                || !self.sigue_en_pie_sin_contestar()
+            {
+                return respuesta;
+            }
+            if let Some(motivo) = (vigilancia.cortar)() {
+                return Err(motivo.into());
+            }
+            std::thread::sleep(vigilancia.mirar_cada);
+        }
     }
 
+    /// El ciclo la pregunta tras un fallo, y con un motor que no está disponible corta el encargo.
+    /// Uno en pie que no contesta se da por no listo todavía, para que se le vuelva a pedir.
     fn comprobar_salud(&mut self) -> EstadoServidor {
-        self.interno.comprobar_salud()
+        let salud = self.interno.comprobar_salud();
+        let fallo = &self.ultimo_fallo;
+        let (salud, motivo) = match salud {
+            EstadoServidor::Listo | EstadoServidor::Cargando => (salud, None),
+            EstadoServidor::NoDisponible if self.interno.sigue_escuchando() => {
+                (EstadoServidor::Cargando, None)
+            }
+            EstadoServidor::NoDisponible => (
+                salud,
+                Some(FalloDelMotor::Caida(mensajes::motivo_motor_caido(fallo))),
+            ),
+            EstadoServidor::RechazaLaClave | EstadoServidor::DeOtroUsuario => (
+                salud,
+                Some(FalloDelMotor::Configuracion(
+                    mensajes::motivo_motor_que_no_es_el_suyo(fallo, salud),
+                )),
+            ),
+        };
+        *self.sin_motor.borrow_mut() = motivo;
+        salud
+    }
+
+    fn sigue_escuchando(&mut self) -> bool {
+        self.interno.sigue_escuchando()
+    }
+
+    fn ocupado(&mut self) -> bool {
+        self.interno.ocupado()
     }
 
     fn ultimo_consumo(&self) -> Option<Consumo> {
@@ -111,8 +202,12 @@ impl Motor for MotorMedido {
         self.interno.ultimo_rechazo()
     }
 
-    fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
-        self.interno.contar_tokens(conversacion)
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[Mensaje],
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Option<u32>> {
+        self.interno.contar_tokens(conversacion, vigilancia)
     }
 }
 
@@ -128,9 +223,19 @@ pub struct Recogida {
     pub consumo: ConsumoAcumulado,
     /// Tiempo de pared desde que se escribió el encargo hasta que se atendió.
     pub duracion: Duration,
+    /// El motivo de cada vez que el motor se cayó con este encargo. Con una, lo demás es de la
+    /// repetición, que salió; con dos, el encargo no se pudo hacer.
+    pub caidas: Vec<String>,
 }
 
 impl Recogida {
+    /// El motivo de la última caída, si el motor se cayó también al repetir el encargo.
+    pub fn tumba_el_motor(&self) -> Option<&str> {
+        (self.caidas.len() >= INTENTOS_CON_CAIDA)
+            .then(|| self.caidas.last().map(String::as_str))
+            .flatten()
+    }
+
     /// La entrega con ese nombre de fichero, si la hay.
     pub fn entrega(&self, nombre: &str) -> Option<&Path> {
         self.entregas
@@ -179,14 +284,28 @@ pub fn pasar_encargo(
     reloj: &mut dyn Reloj,
 ) -> Resultado<Recogida> {
     let acumulado = Rc::new(RefCell::new(ConsumoAcumulado::default()));
-    let mut asegurar_medido = || -> Resultado<EstadoMotor> {
-        Ok(match asegurar_motor()? {
-            EstadoMotor::Disponible(interno) => EstadoMotor::Disponible(Box::new(MotorMedido {
+    let sin_motor = Rc::new(RefCell::new(None));
+    let mut asegurar_medido = || match asegurar_motor() {
+        Ok(EstadoMotor::Disponible(interno)) => {
+            Ok(EstadoMotor::Disponible(Box::new(MotorMedido {
                 interno,
                 acumulado: Rc::clone(&acumulado),
-            })),
-            EstadoMotor::Esperando => EstadoMotor::Esperando,
-        })
+                sin_motor: Rc::clone(&sin_motor),
+                ultimo_fallo: String::new(),
+            })))
+        }
+        Ok(EstadoMotor::Esperando) => Ok(EstadoMotor::Esperando),
+        // La sesión deja el encargo pendiente y sigue: sin anotarlo aquí, parecería atendido.
+        Err(fallo) => {
+            sin_motor.borrow_mut().get_or_insert_with(|| {
+                let motivo = mensajes::motivo_motor_sin_preparar(&fallo);
+                match fallo {
+                    Error::ConfiguracionDelMotor(_) => FalloDelMotor::Configuracion(motivo),
+                    _ => FalloDelMotor::Caida(motivo),
+                }
+            });
+            Err(fallo)
+        }
     };
 
     // El buzón de quien encarga existe ya, solo con su encabezado, y Programator toma su foto
@@ -209,9 +328,9 @@ pub fn pasar_encargo(
 
     let inicio = reloj.transcurrido();
     // El tiempo máximo corta también el ciclo, no solo la cuenta del final: si no, una pasada
-    // podría seguir llamando al motor mucho después del tope. El plazo va con el reloj inyectado,
-    // que en uso real es el de verdad, el que gasta el motor; sin hora representable no hay plazo
-    // y solo se cuenta al final.
+    // podría seguir llamando al motor mucho después del tope, y una sola respuesta larga, pasarlo
+    // ella sola. El plazo va con el reloj inyectado, que en uso real es el de verdad, el que gasta
+    // el motor; sin hora representable no hay plazo y solo se cuenta al final.
     let limites = Limites {
         plazo: reloj.plazo_dentro_de(preparacion.tiempo_maximo),
         ..ajustes.limites.clone()
@@ -223,7 +342,9 @@ pub fn pasar_encargo(
     let a_tiempo = loop {
         match ejecutar_pasada(carpeta, preparacion.agente, ajustes, &mut asegurar_medido)? {
             DesenlacePasada::Atendidos(_) => {
-                break reloj.transcurrido().saturating_sub(inicio) <= preparacion.tiempo_maximo;
+                // Menor, sin el igual: el plazo vence justo al llegar al tope, y lo que cortó no
+                // puede contar como a tiempo.
+                break reloj.transcurrido().saturating_sub(inicio) < preparacion.tiempo_maximo;
             }
             DesenlacePasada::MotorCargando => {
                 if reloj.transcurrido().saturating_sub(inicio) > preparacion.tiempo_maximo {
@@ -237,7 +358,17 @@ pub fn pasar_encargo(
     let duracion = reloj.transcurrido().saturating_sub(inicio);
 
     let consumo = *acumulado.borrow();
-    Recogida::de_la_carpeta(carpeta, preparacion.agente, a_tiempo, consumo, duracion)
+    let caidas = match sin_motor.borrow_mut().take() {
+        Some(FalloDelMotor::Configuracion(motivo)) => {
+            return Err(Error::ConfiguracionDelMotor(motivo))
+        }
+        Some(FalloDelMotor::Caida(motivo)) => vec![motivo],
+        None => Vec::new(),
+    };
+    Ok(Recogida {
+        caidas,
+        ..Recogida::de_la_carpeta(carpeta, preparacion.agente, a_tiempo, consumo, duracion)?
+    })
 }
 
 impl Recogida {
@@ -260,6 +391,7 @@ impl Recogida {
             entregas: ficheros_de(&carpeta.join(carpeta_de_candidatos(agente)))?,
             consumo,
             duracion,
+            caidas: Vec::new(),
         })
     }
 }
@@ -305,7 +437,7 @@ mod pruebas {
     use crate::arnes::ciclo::Limites;
     use crate::banco::ficha::FichaEncargo;
     use crate::config::Verificacion;
-    use crate::motor::{MotorDoble, SolicitudHerramienta};
+    use crate::motor::{MotivoParaCortar, MotorDoble, SolicitudHerramienta};
 
     use crate::reloj::RelojDeMentira;
 
@@ -327,8 +459,12 @@ mod pruebas {
             self.interno.responder(conversacion)
         }
 
-        fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
-            self.interno.contar_tokens(conversacion)
+        fn contar_tokens(
+            &mut self,
+            conversacion: &[Mensaje],
+            vigilancia: &Vigilancia,
+        ) -> Resultado<Option<u32>> {
+            self.interno.contar_tokens(conversacion, vigilancia)
         }
     }
 
@@ -379,11 +515,26 @@ mod pruebas {
         asegurar: &mut dyn FnMut() -> Resultado<EstadoMotor>,
         reloj: &mut dyn Reloj,
     ) -> Resultado<Recogida> {
+        pasar_con_limites(
+            carpeta_temporal,
+            encargo,
+            &Limites::default(),
+            asegurar,
+            reloj,
+        )
+    }
+
+    fn pasar_con_limites(
+        carpeta_temporal: &Path,
+        encargo: &Encargo,
+        limites: &Limites,
+        asegurar: &mut dyn FnMut() -> Resultado<EstadoMotor>,
+        reloj: &mut dyn Reloj,
+    ) -> Resultado<Recogida> {
         let carpeta = carpeta_del_encargo(&carpeta_temporal.join("tanda"), &encargo.ficha.id, 42);
         preparar_carpeta(&carpeta, encargo, &preparacion())?;
-        let limites = Limites::default();
         let verificacion = Verificacion::default();
-        let ajustes = Ajustes::con_limites(&limites, &verificacion, &crate::terminal::TerminalReal);
+        let ajustes = Ajustes::con_limites(limites, &verificacion, &crate::terminal::TerminalReal);
         pasar_encargo(&carpeta, encargo, &preparacion(), &ajustes, asegurar, reloj)
     }
 
@@ -560,6 +711,216 @@ mod pruebas {
         assert!(!recogida.a_tiempo);
     }
 
+    /// Un motor que nunca termina de escribir: el reloj de mentira avanza un segundo cada vez que
+    /// mira si tiene que cortar.
+    struct MotorQueNoTermina {
+        reloj: RelojDeMentira,
+    }
+
+    impl Motor for MotorQueNoTermina {
+        fn responder(&mut self, _: &[Mensaje]) -> Resultado<Respuesta> {
+            unreachable!("el banco tiene que llamar a responder_vigilando")
+        }
+
+        fn responder_vigilando(
+            &mut self,
+            _: &[Mensaje],
+            vigilancia: &Vigilancia,
+        ) -> Resultado<Respuesta> {
+            let tope = preparacion().tiempo_maximo.as_secs();
+            for _ in 0..=tope {
+                match (vigilancia.cortar)() {
+                    Some(MotivoParaCortar::FueraDePlazo) => return Err(Error::MotorFueraDePlazo),
+                    Some(otro) => panic!("nadie canceló: {otro:?}"),
+                    None => self.reloj.adelantar(Duration::from_secs(1)),
+                }
+            }
+            panic!("nada cortó la respuesta al llegar al tope");
+        }
+
+        fn contar_tokens(&mut self, _: &[Mensaje], _: &Vigilancia) -> Resultado<Option<u32>> {
+            Ok(None)
+        }
+    }
+
+    /// Una sola respuesta que pasa del tiempo máximo se corta al llegar a él, no al terminar, y
+    /// cuenta como no entregada.
+    #[test]
+    fn el_tiempo_maximo_corta_la_respuesta_en_marcha_y_no_cuenta_como_a_tiempo() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let encargo = encargo_en(carpeta.path(), "E03", &[]);
+        let reloj = reloj();
+        let mut motor = Some(MotorQueNoTermina {
+            reloj: reloj.clone(),
+        });
+        let mut asegurar = || match motor.take() {
+            Some(m) => Ok(EstadoMotor::Disponible(Box::new(m) as Box<dyn Motor>)),
+            None => Err(Error::Banco("dos veces".into())),
+        };
+
+        let recogida = pasar(carpeta.path(), &encargo, &mut asegurar, &mut reloj.clone()).unwrap();
+
+        assert_eq!(recogida.duracion, preparacion().tiempo_maximo);
+        assert!(!recogida.a_tiempo);
+        assert!(recogida.entregas.is_empty());
+        assert!(
+            recogida.respuesta.contains("se acabó el tiempo máximo"),
+            "{}",
+            recogida.respuesta
+        );
+    }
+
+    /// Un motor que se cae a mitad deja dicho por qué no se hizo el encargo; uno que falla y sigue
+    /// en pie, no: ahí el fallo es de la respuesta y el encargo cuenta. Si en su puerto contesta
+    /// otro, o rechaza la clave, es un fallo de configuración y no una caída.
+    #[test]
+    fn el_motor_que_se_cae_a_mitad_deja_el_motivo_y_el_que_solo_falla_no() {
+        for (salud, caida, configuracion) in [
+            (EstadoServidor::NoDisponible, Some("se cayó"), None),
+            (
+                EstadoServidor::DeOtroUsuario,
+                None,
+                Some("no es de tu usuario"),
+            ),
+            (
+                EstadoServidor::RechazaLaClave,
+                None,
+                Some("no acepta la clave"),
+            ),
+            (EstadoServidor::Listo, None, None),
+            (EstadoServidor::Cargando, None, None),
+        ] {
+            let carpeta = tempfile::tempdir().unwrap();
+            let encargo = encargo_en(carpeta.path(), "E01", &[]);
+            // Sin guion, la primera respuesta ya falla.
+            let motor = MotorDoble::con_guion(vec![]).con_salud_fija(salud);
+
+            let pasado = pasar(
+                carpeta.path(),
+                &encargo,
+                &mut motor_una_vez(motor),
+                &mut reloj(),
+            );
+
+            let (dicho, motivo) = match pasado {
+                Ok(recogida) => (recogida.caidas.first().cloned(), caida),
+                Err(Error::ConfiguracionDelMotor(dicho)) => (Some(dicho), configuracion),
+                Err(otro) => panic!("{salud:?}: {otro:?}"),
+            };
+            assert_eq!(dicho.is_some(), motivo.is_some(), "{salud:?}");
+            if let (Some(dicho), Some(motivo)) = (dicho, motivo) {
+                assert!(dicho.contains("guion del motor doble"), "{dicho}");
+                assert!(dicho.contains(motivo), "{dicho}");
+            }
+        }
+    }
+
+    /// Un motor en pie que no contesta cuando se le pregunta cómo está: cada vez pasa un segundo.
+    struct MotorParado {
+        interno: MotorDoble,
+        reloj: RelojDeMentira,
+    }
+
+    impl Motor for MotorParado {
+        fn responder(&mut self, conversacion: &[Mensaje]) -> Resultado<Respuesta> {
+            self.interno.responder(conversacion)
+        }
+        fn comprobar_salud(&mut self) -> EstadoServidor {
+            self.reloj.esperar(Duration::from_secs(1));
+            EstadoServidor::NoDisponible
+        }
+        fn sigue_escuchando(&mut self) -> bool {
+            true
+        }
+        fn contar_tokens(&mut self, _: &[Mensaje], _: &Vigilancia) -> Resultado<Option<u32>> {
+            Ok(None)
+        }
+    }
+
+    /// Un motor en pie que no contesta no está caído: el encargo sigue hasta su plazo. Si acaba
+    /// contestando, cuenta, aunque falle más veces de las que reintenta el ciclo; si no, queda fuera
+    /// de plazo.
+    #[test]
+    fn un_motor_en_pie_que_no_contesta_no_se_da_por_caido_y_el_encargo_sigue_hasta_su_plazo() {
+        let fallos = Limites::default().max_reintentos_motor + 5;
+        for vuelve in [true, false] {
+            let carpeta = tempfile::tempdir().unwrap();
+            let encargo = encargo_en(carpeta.path(), "E01", &[]);
+            let reloj = reloj();
+            let mut guion: Vec<Resultado<Respuesta>> = (0..fallos)
+                .map(|_| Err(Error::MotorSinRespuesta("se agotó la espera".into())))
+                .collect();
+            if vuelve {
+                guion.push(Ok(Respuesta::Texto("Hecho.".into())));
+            }
+            // Agotado el guion, sigue fallando.
+            let mut motor = Some(MotorParado {
+                interno: MotorDoble::con_fallos(guion),
+                reloj: reloj.clone(),
+            });
+            let mut asegurar = || match motor.take() {
+                Some(m) => Ok(EstadoMotor::Disponible(Box::new(m) as Box<dyn Motor>)),
+                None => Err(Error::Banco("dos veces".into())),
+            };
+            let limites = Limites {
+                mirar_cancelacion_cada: Duration::ZERO,
+                ..Limites::default()
+            };
+
+            let recogida = pasar_con_limites(
+                carpeta.path(),
+                &encargo,
+                &limites,
+                &mut asegurar,
+                &mut reloj.clone(),
+            )
+            .unwrap();
+
+            assert!(recogida.caidas.is_empty(), "{:?}", recogida.caidas);
+            assert_eq!(recogida.a_tiempo, vuelve);
+            assert_eq!(recogida.respuesta.contains("Hecho."), vuelve);
+            if !vuelve {
+                assert_eq!(recogida.duracion, preparacion().tiempo_maximo);
+            }
+        }
+    }
+
+    /// Tampoco si deja de contestar justo cuando el ciclo le pregunta cómo está.
+    #[test]
+    fn un_motor_que_deja_de_contestar_al_preguntarle_no_se_da_por_caido() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let encargo = encargo_en(carpeta.path(), "E01", &[]);
+        let motor = MotorDoble::con_fallos(vec![
+            Err(Error::MotorSinRespuesta("se cortó".into())),
+            Ok(Respuesta::Texto("Hecho.".into())),
+        ])
+        .con_salud(vec![EstadoServidor::Listo, EstadoServidor::NoDisponible])
+        .sin_cerrarse();
+
+        let recogida = pasar(
+            carpeta.path(),
+            &encargo,
+            &mut motor_una_vez(motor),
+            &mut reloj(),
+        )
+        .unwrap();
+
+        assert!(recogida.caidas.is_empty(), "{:?}", recogida.caidas);
+        assert!(recogida.respuesta.contains("Hecho."), "{recogida:?}");
+    }
+
+    /// Sin motor no hay encargo: la sesión lo deja pendiente, y el banco no puede darlo por hecho.
+    #[test]
+    fn un_encargo_sin_motor_deja_el_motivo() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let encargo = encargo_en(carpeta.path(), "E01", &[]);
+        let mut asegurar = || Err(Error::MotorSinRespuesta("se cerró".into()));
+
+        let recogida = pasar(carpeta.path(), &encargo, &mut asegurar, &mut reloj()).unwrap();
+
+        assert!(recogida.caidas[0].contains("se cerró"), "{recogida:?}");
+    }
+
     #[test]
     fn el_consumo_se_suma_a_lo_largo_de_varias_respuestas() {
         let carpeta = tempfile::tempdir().unwrap();
@@ -721,9 +1082,14 @@ mod pruebas {
         let mut medido = MotorMedido {
             interno: Box::new(MotorDoble::con_guion(vec![]).con_cuenta(TOKENS_CONTADOS)),
             acumulado: Rc::new(RefCell::new(ConsumoAcumulado::default())),
+            sin_motor: Rc::default(),
+            ultimo_fallo: String::new(),
         };
 
-        assert_eq!(medido.contar_tokens(&[]).unwrap(), Some(TOKENS_CONTADOS));
+        assert_eq!(
+            medido.contar_tokens(&[], &Vigilancia::ninguna()).unwrap(),
+            Some(TOKENS_CONTADOS)
+        );
     }
 
     /// Una pasada del banco con un motor que sabe contar anota la ocupación contada por el

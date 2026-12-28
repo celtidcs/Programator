@@ -1,8 +1,10 @@
-//! El plazo de un encargo: la hora a partir de la cual el ciclo no vuelve a llamar al motor.
+//! El plazo de un encargo: la hora a partir de la cual el ciclo no vuelve a llamar al motor,
+//! y en que se corta la respuesta que esté escribiendo.
 //!
 //! **Por qué existe.** Si el tiempo máximo por encargo solo se mirara al terminar la pasada, el
 //! ciclo seguiría llamando al motor mientras le quedaran herramientas y una pasada podría pasar
-//! de largo el tope. En uso normal no hay plazo y nada cambia.
+//! de largo el tope. Y si solo se mirara entre una llamada y la siguiente, una respuesta larga lo
+//! pasaría ella sola. En uso normal no hay plazo y nada cambia.
 //!
 //! Se pregunta a una función, y no a `Instant::now()` directamente, para que las pruebas usen un
 //! reloj de mentira.

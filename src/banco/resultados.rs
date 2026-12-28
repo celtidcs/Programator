@@ -16,13 +16,16 @@ mod filas;
 mod margen;
 mod persistencia;
 mod redaccion;
+mod sin_ejecutar;
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use super::ficha::{ClaseDeUso, Familia};
 use super::puntuacion::Nota;
 use super::rubrica::NotaDeRubrica;
 use crate::error::{Error, Resultado};
+use crate::motor::encaje::RepartoMedido;
 
 pub use estadisticas::{calcular_clases, nota_de_familia, resumir_encargos, FAMILIAS};
 pub(crate) use estadisticas::{velocidad_de_generacion, velocidad_de_lectura};
@@ -49,6 +52,9 @@ pub struct ResultadosDeTanda {
 pub struct DatosDeTanda {
     pub modelo: String,
     pub huella_sha256: String,
+    /// Los bytes del modelo, con todas sus partes. Las tandas anteriores a la 1.8.0 no lo guardan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tamano: Option<u64>,
     pub compilacion_motor: String,
     pub version_programator: String,
     pub fecha: String,
@@ -56,11 +62,23 @@ pub struct DatosDeTanda {
     pub temperatura: f64,
     pub margen_lineas: usize,
     pub tiempo_maximo_encargo_segundos: u64,
+    /// Cuántas pasadas se pidieron: los encargos por las semillas. Con menos hechas, la tanda está
+    /// incompleta. Las tandas anteriores a la 1.8.0 no lo guardan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasadas_pedidas: Option<usize>,
+    /// Las que pide ahora el banco de una tanda que no guardó `pasadas_pedidas`. No se escribe: se
+    /// cuentan cada vez que se lee la tanda, porque el banco puede cambiar.
+    #[serde(skip)]
+    pub pasadas_segun_el_banco: Option<usize>,
     /// Dónde se ejecutaron las pruebas ocultas: `local`, este equipo. Las tandas anteriores al
     /// 13/11/2026 pueden nombrar la máquina aparte que se usaba entonces. Sin ella, no se
     /// ejecutó código.
     pub maquina_de_comprobacion: Option<String>,
     pub capas_en_gpu: Option<u32>,
+    /// Lo que se quedó en la CPU al cargar. Las tandas anteriores a la 1.8.0 no lo guardan y valen
+    /// como nada en ella.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reparto: Option<RepartoMedido>,
     pub vram_ocupada_mib: Option<u64>,
     /// Lo que el encaje calculaba que ocuparía esa carga, en MiB: con `vram_ocupada_mib`, da el
     /// margen que hace falta en esta máquina. Las tandas anteriores a la 1.2.0 no lo guardan.
@@ -169,10 +187,27 @@ pub struct ResultadoDeSemilla {
     /// de antes del 13/11/2026 (en estas, también en los que no entregaron).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub puntuada_con: Option<PuntuadaCon>,
+    /// Las veces que el motor se cayó con él. Con una, la nota es de la repetición; con dos, un 0.
+    #[serde(default, skip_serializing_if = "es_cero")]
+    pub caidas: usize,
+}
+
+fn es_cero(cifra: &usize) -> bool {
+    *cifra == 0
+}
+
+/// Una tanda con menos pasadas hechas de las que se pidieron, porque se cortó. Sus medias salen de menos encargos que las de las demás, así que no se comparan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TandaIncompleta {
+    pub hechas: usize,
+    pub pedidas: usize,
+    /// Las pedidas son las del banco de ahora, porque la tanda no las guardó: puede que no se
+    /// cortara y que el banco haya crecido.
+    pub segun_el_banco: bool,
 }
 
 /// Con qué se puntuó la semilla de un encargo de código.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PuntuadaCon {
     /// Ejecutando sus pruebas ocultas: una nota objetiva.
@@ -229,6 +264,44 @@ pub struct ResumenDeClase {
 }
 
 impl ResultadosDeTanda {
+    /// Lo que le falta a la tanda, si le falta algo. `None` también si no se sabe cuántas pasadas
+    /// se pidieron ([`Self::se_sabe_lo_pedido`]).
+    pub fn incompleta(&self) -> Option<TandaIncompleta> {
+        let guardadas = self.tanda.pasadas_pedidas;
+        if guardadas.is_none() && self.termino_todas_sus_semillas() {
+            return None;
+        }
+        let pedidas = guardadas.or(self.tanda.pasadas_segun_el_banco)?;
+        let hechas = self.encargos.iter().map(|e| e.semillas.len()).sum();
+        (hechas < pedidas).then_some(TandaIncompleta {
+            hechas,
+            pedidas,
+            segun_el_banco: guardadas.is_none(),
+        })
+    }
+
+    /// Si se sabe cuántas pasadas se pidieron: porque la tanda lo guardó, porque terminó todas sus
+    /// semillas o por su banco.
+    pub fn se_sabe_lo_pedido(&self) -> bool {
+        self.tanda.pasadas_pedidas.is_some()
+            || self.tanda.pasadas_segun_el_banco.is_some()
+            || self.termino_todas_sus_semillas()
+    }
+
+    /// Si se ve en la propia tanda que está entera, sin mirar su banco, que puede haber crecido. Una
+    /// tanda pasa todos los encargos con una semilla y después con la siguiente
+    /// (`tanda::recorrido`), y guarda las semillas que se le pidieron: si se cortó, la última tiene
+    /// menos encargos o falta. Con una sola semilla no se puede ver.
+    fn termino_todas_sus_semillas(&self) -> bool {
+        let pedidas: BTreeSet<i64> = self.tanda.semillas.iter().copied().collect();
+        pedidas.len() > 1
+            && !self.encargos.is_empty()
+            && self.encargos.iter().all(|encargo| {
+                let hechas: BTreeSet<i64> = encargo.semillas.iter().map(|s| s.semilla).collect();
+                hechas == pedidas
+            })
+    }
+
     /// Cuántas semillas quedan por puntuar.
     pub fn pendientes(&self) -> usize {
         self.encargos
@@ -264,8 +337,12 @@ pub(crate) mod pruebas {
             temperatura: 0.2,
             margen_lineas: 2,
             tiempo_maximo_encargo_segundos: 900,
+            tamano: None,
+            pasadas_pedidas: None,
+            pasadas_segun_el_banco: None,
             maquina_de_comprobacion: None,
             capas_en_gpu: Some(41),
+            reparto: None,
             vram_ocupada_mib: Some(13_100),
             vram_calculada_mib: None,
             vram_libre_antes_mib: None,

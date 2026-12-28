@@ -93,8 +93,12 @@ pub(super) fn datos() -> DatosDeTanda {
         temperatura: 0.2,
         margen_lineas: 2,
         tiempo_maximo_encargo_segundos: 900,
+        tamano: None,
+        pasadas_pedidas: None,
+        pasadas_segun_el_banco: None,
         maquina_de_comprobacion: None,
         capas_en_gpu: None,
+        reparto: None,
         vram_ocupada_mib: None,
         vram_calculada_mib: None,
         vram_libre_antes_mib: None,
@@ -111,6 +115,9 @@ pub(super) fn datos() -> DatosDeTanda {
 pub(super) fn carpeta_tanda(carpeta: &Path) -> PathBuf {
     carpeta.join(CARPETA_DE_RESULTADOS).join("tanda")
 }
+
+/// Lo que se espera al motor en las pruebas.
+pub(super) const ESPERA_DEL_MOTOR: Duration = Duration::from_secs(600);
 
 pub(super) fn preparacion() -> Preparacion<'static> {
     Preparacion {
@@ -145,6 +152,7 @@ pub(super) fn pasar<'a>(
             encargos,
             semillas: &[42],
             carpeta_de_trabajo: &trabajo,
+            espera_del_motor: ESPERA_DEL_MOTOR,
         },
         &preparacion(),
         &ajustes,

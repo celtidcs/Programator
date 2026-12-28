@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::motor::tarjeta_del_motor::{lo_que_ve_al_arrancar, LoQueVe};
+use crate::motor::version_del_motor::RespuestaDelMotor;
+
 /// Qué hay instalado del motor en el disco. No dice si está corriendo —eso es `EstadoServidor`—
 /// ni si hay uno disponible para esta pasada —eso es `arnes::sesion::EstadoMotor`—: dice qué
 /// ficheros hay.
@@ -9,14 +12,42 @@ use std::path::{Path, PathBuf};
 pub enum MotorInstalado {
     /// El ejecutable está y hay una biblioteca de CUDA junto a él.
     ListoConCuda,
+    /// Hay una biblioteca de CUDA, pero el motor dice que no ve ninguna tarjeta y lo haría todo con el
+    /// procesador. Lo dice [`revisar_con_su_respuesta`].
+    ConCudaSinVerTarjeta,
     /// El ejecutable está, pero no se ve ninguna biblioteca de CUDA: descargar capas a la GPU no
     /// tendrá efecto, y el síntoma sería «va lentísimo» sin ninguna causa visible.
     SoloCpu,
     /// No está el ejecutable.
     Falta { ruta: PathBuf },
+    /// El ejecutable está, pero el sistema no lo puede lanzar o no le puede cargar una biblioteca;
+    /// `motivo`, en palabras. Lo dice [`revisar_con_su_respuesta`].
+    NoSePuedeLanzar { ruta: PathBuf, motivo: String },
     /// La configuración no declara ningún motor. No lo devuelve `revisar_motor`, que solo mira el
     /// disco: lo fija quien lee la configuración y ve que no hay nada que mirar.
     NoDeclarado,
+}
+
+/// Como [`revisar_motor`], con lo que contestó a `--version`, que es como se sabe si se puede lanzar. Si
+/// dijo su versión y trae CUDA, le pregunta además si ve alguna tarjeta.
+pub fn revisar_con_su_respuesta(binario: &Path, respuesta: &RespuestaDelMotor) -> MotorInstalado {
+    let instalado = revisar_motor(binario);
+    let no_se_puede_lanzar = |motivo: &str| MotorInstalado::NoSePuedeLanzar {
+        ruta: binario.to_path_buf(),
+        motivo: motivo.to_string(),
+    };
+    match respuesta {
+        _ if matches!(instalado, MotorInstalado::Falta { .. }) => instalado,
+        RespuestaDelMotor::NoSeLanza(motivo) => no_se_puede_lanzar(motivo),
+        RespuestaDelMotor::Version(_) if instalado == MotorInstalado::ListoConCuda => {
+            match lo_que_ve_al_arrancar(binario) {
+                LoQueVe::Ninguna => MotorInstalado::ConCudaSinVerTarjeta,
+                LoQueVe::NoSeLanza(motivo) => no_se_puede_lanzar(&motivo),
+                LoQueVe::NadaQueDecir => instalado,
+            }
+        }
+        _ => instalado,
+    }
 }
 
 /// ¿Es `nombre`, el nombre de un fichero de la carpeta del motor, una biblioteca de CUDA de
@@ -63,6 +94,43 @@ pub fn revisar_motor(binario: &Path) -> MotorInstalado {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::motor::tarjeta_del_motor::pruebas_apoyo::{
+        lanzado_con, motor_con_cuda, CON_TARJETA, SIN_TARJETA,
+    };
+
+    /// Con CUDA se pregunta por las tarjetas, una vez; sin CUDA, no.
+    #[test]
+    fn un_motor_con_cuda_que_no_ve_ninguna_tarjeta_se_distingue() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let ciego = motor_con_cuda(carpeta.path(), "ciego", SIN_TARJETA);
+        let dicha = RespuestaDelMotor::Version("version: 1 (x)".into());
+        assert_eq!(
+            revisar_con_su_respuesta(&ciego, &dicha),
+            MotorInstalado::ConCudaSinVerTarjeta
+        );
+        assert_eq!(lanzado_con(&ciego), ["--list-devices"]);
+        assert_eq!(
+            revisar_con_su_respuesta(&ciego, &RespuestaDelMotor::NoLaDice),
+            MotorInstalado::ListoConCuda,
+            "a uno que no contesta no se le pregunta nada más"
+        );
+
+        for (nombre, lista) in [("sano", CON_TARJETA), ("raro", ["otra", "cosa"])] {
+            let motor = motor_con_cuda(carpeta.path(), nombre, lista);
+            assert_eq!(
+                revisar_con_su_respuesta(&motor, &dicha),
+                MotorInstalado::ListoConCuda,
+                "{nombre}"
+            );
+        }
+
+        std::fs::remove_file(ciego.with_file_name("ggml-cuda.dll")).unwrap();
+        assert_eq!(
+            revisar_con_su_respuesta(&ciego, &dicha),
+            MotorInstalado::SoloCpu
+        );
+        assert_eq!(lanzado_con(&ciego).len(), 1);
+    }
 
     #[test]
     fn sin_ejecutable_el_motor_falta() {

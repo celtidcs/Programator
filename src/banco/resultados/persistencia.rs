@@ -9,6 +9,7 @@ use super::estadisticas::calcular_clases;
 use super::redaccion::componer_informe;
 use super::{componer_toml, leer_toml, ResultadosDeTanda};
 use crate::banco::rubrica::leer_fichero;
+use crate::banco::tanda::poner_las_del_banco;
 use crate::error::Resultado;
 use crate::ficheros::{escribir, leer};
 
@@ -44,6 +45,7 @@ pub fn rehacer_informe(ruta_resultados: &Path) -> Resultado<usize> {
 pub fn leer_con_las_rubricas(ruta_resultados: &Path) -> Resultado<ResultadosDeTanda> {
     let carpeta = carpeta_de_la_tanda(ruta_resultados);
     let mut resultados = leer_toml(&leer(ruta_resultados)?)?;
+    poner_las_del_banco(&mut resultados.tanda, carpeta);
     for semilla in resultados
         .encargos
         .iter_mut()

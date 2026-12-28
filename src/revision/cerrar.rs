@@ -9,12 +9,15 @@
 use std::path::{Path, PathBuf};
 
 use super::ausentes::Ausentes;
+use super::lo_medido::{FicherosDeLosModelos, LoMedido};
 use super::probados::{Estado, Probados};
-use super::propuesta::{sustituto, EnUsoSinVictorias, ParaRetirar, Propuesta};
+use super::propuesta::{EnUsoSinVictorias, ParaRetirar, Propuesta};
+use super::que_medir::PorMedir;
+use super::suplente::{suplente_de, Respaldo};
 use crate::error::Resultado;
 
 /// Lo que `cerrar` necesita del mundo.
-pub trait Mesa {
+pub trait Mesa: FicherosDeLosModelos {
     /// La fase 2 del banco sobre una tanda guardada.
     fn comprobar_tanda(&mut self, tanda: &Path) -> Resultado<()>;
     /// Las rúbricas de la tanda que siguen sin nota.
@@ -26,8 +29,11 @@ pub trait Mesa {
     fn proponer(&mut self, modelo_en_uso: Option<&str>) -> Resultado<Propuesta>;
     /// Cambia `[motor] modelo` de `programator.toml` al modelo de ese nombre.
     fn cambiar_el_modelo_por_defecto(&mut self, nombre: &str) -> Resultado<()>;
-    /// Retira el modelo de ese nombre. Devuelve los bytes que liberó.
-    fn retirar(&mut self, nombre: &str, modelo_en_uso: Option<&str>) -> Resultado<u64>;
+    /// Si de verdad falta el fichero del modelo de `programator.toml`: puede estar en otra carpeta,
+    /// que no es la de los modelos.
+    fn falta_el_modelo_por_defecto(&self) -> bool;
+    /// Retira el modelo, si su fichero sigue siendo el que se midió. Devuelve los bytes que liberó.
+    fn retirar(&mut self, cual: &ParaRetirar, modelo_en_uso: Option<&str>) -> Resultado<u64>;
     fn guardar_lo_probado(&mut self, probados: &Probados) -> Resultado<()>;
     /// Los modelos del registro medidos en `tarjeta` que faltan en la carpeta de modelos.
     fn ausentes(&mut self, tarjeta: &str, modelo_en_uso: Option<&str>) -> Resultado<Ausentes>;
@@ -62,6 +68,10 @@ pub struct Regla {
     /// Las tandas que no se anotaron en el registro, con el motivo.
     pub sin_anotar: Vec<(PathBuf, String)>,
     pub se_quedan: Vec<String>,
+    /// Los que no se han podido comparar en todo: ni se retiran ni se cambian por otro.
+    pub sin_decidir: Vec<String>,
+    /// Los que hay que medir para poder decidir sobre ellos.
+    pub por_medir: Vec<PorMedir>,
     /// El modelo por defecto que se cambió, y por cuál.
     pub cambio_de_modelo: Option<(String, String)>,
     /// El modelo por defecto no gana nada, pero no hay quien lo sustituya.
@@ -70,8 +80,17 @@ pub struct Regla {
     pub retirados: Vec<(String, u64)>,
     /// Los que tocaba retirar y no se pudo, con el motivo.
     pub sin_retirar: Vec<(String, String)>,
+    /// Aquellos por cuyas notas no se ha cambiado ni retirado nada, porque su fichero no es el que se
+    /// midió o no se ha podido comprobar, con el motivo.
+    pub no_son_los_medidos: Vec<(String, String)>,
     /// El modelo por defecto falta en la carpeta de modelos y no se pudo reponer.
     pub en_uso_ausente: Option<EnUsoAusente>,
+    /// El modelo por defecto está, pero en otra carpeta: no se compara ni se cambia.
+    pub en_uso_en_otra_carpeta: Option<String>,
+    /// El sustituto del que falta es provisional: nadie gana nada. No se retira ninguno.
+    pub sustituto_provisional: bool,
+    /// El único que podría sustituirlo no tiene ninguna nota que cuente: no se pone por defecto.
+    pub suplente_sin_notas: Option<String>,
     /// Los ausentes que no ganan nada, que se han marcado retirados en el registro.
     pub fuera_del_registro: Vec<String>,
     /// Los ausentes útiles, que la siguiente `revisión: buscar` intentará reponer.
@@ -82,7 +101,7 @@ pub struct Regla {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnUsoAusente {
     pub nombre: String,
-    /// El presente que más gana. `None`: no hay quien lo sustituya y no se ha cambiado.
+    /// Su suplente ([`super::suplente`]). `None`: no hay quien lo sustituya y no se ha cambiado.
     pub sustituto: Option<String>,
 }
 
@@ -162,8 +181,9 @@ fn aplicar_la_regla(
     }
     let mut en_uso = modelo_en_uso.map(str::to_string);
     let mut propuesta = mesa.proponer(en_uso.as_deref())?;
+    let mut lo_medido = LoMedido::default();
     // Con el modelo en uso de antes: si falta, es útil y sigue en el registro aunque se cambie.
-    let ausentes = mesa.ausentes(&propuesta.tarjeta, en_uso.as_deref())?;
+    let mut ausentes = mesa.ausentes(&propuesta.tarjeta, en_uso.as_deref())?;
     let en_uso_que_falta = ausentes
         .utiles
         .iter()
@@ -174,26 +194,56 @@ fn aplicar_la_regla(
             Some(EnUsoSinVictorias {
                 nombre,
                 sustituto: Some(sustituto),
+                le_ganan,
             }),
             _,
         ) => {
-            // Con el sustituto en uso, el viejo ya cuenta como cualquier otro: si no gana nada,
-            // sale en las retiradas de la propuesta nueva, con su motivo.
-            propuesta = cambiar_a(&sustituto, mesa)?;
-            en_uso = Some(sustituto.clone());
-            regla.cambio_de_modelo = Some((nombre, sustituto));
+            let por_sus_notas = [&nombre, &sustituto].into_iter().chain(&le_ganan);
+            let procedencia = &propuesta.procedencia;
+            if lo_medido.siguen(por_sus_notas.map(String::as_str), procedencia, mesa) {
+                // Con el sustituto en uso, el viejo ya cuenta como cualquier otro: si no gana nada,
+                // sale en las retiradas de la propuesta nueva, con su motivo.
+                propuesta = cambiar_a(&sustituto, mesa)?;
+                en_uso = Some(sustituto.clone());
+                regla.cambio_de_modelo = Some((nombre, sustituto));
+            }
         }
         (
             Some(EnUsoSinVictorias {
                 nombre,
                 sustituto: None,
+                ..
             }),
             _,
         ) => regla.en_uso_sin_sustituto = Some(nombre),
-        // Falta y no se pudo reponer: lo sustituye el presente que más gana. El viejo sigue en el
+        // Está, aunque no en la carpeta de modelos: solo se cambia comparándolo.
+        (None, Some(nombre)) if !mesa.falta_el_modelo_por_defecto() => {
+            ausentes.utiles.retain(|util| !util.en_uso);
+            regla.en_uso_en_otra_carpeta = Some(nombre);
+        }
+        // Falta y no se pudo reponer: lo sustituye su suplente. El viejo sigue en el
         // registro, para reponerlo en la revisión siguiente.
         (None, Some(nombre)) => {
-            let sustituto = sustituto(&propuesta.se_quedan);
+            let sustituto = match suplente_de(&propuesta) {
+                Some(suplente) if suplente.respaldo == Respaldo::SinNotas => {
+                    regla.suplente_sin_notas = Some(suplente.nombre);
+                    None
+                }
+                Some(suplente)
+                    if !lo_medido.siguen(
+                        [suplente.nombre.as_str()],
+                        &propuesta.procedencia,
+                        mesa,
+                    ) =>
+                {
+                    None
+                }
+                Some(suplente) => {
+                    regla.sustituto_provisional = suplente.respaldo == Respaldo::SinComparar;
+                    Some(suplente.nombre)
+                }
+                None => None,
+            };
             if let Some(sustituto) = &sustituto {
                 propuesta = cambiar_a(sustituto, mesa)?;
                 en_uso = Some(sustituto.clone());
@@ -202,19 +252,39 @@ fn aplicar_la_regla(
         }
         (None, None) => {}
     }
+    // Con uno provisional se compara ya con sus notas, que nadie había elegido: retirar por ellas
+    // espera a la revisión siguiente.
+    if regla.sustituto_provisional {
+        propuesta.para_retirar.clear();
+        ausentes.no_utiles.clear();
+        ausentes.utiles.retain(|util| !util.en_uso);
+    }
+    let mut se_retira_por_lo_medido = |retirar: &ParaRetirar, mesa: &mut dyn Mesa| {
+        let en_uso = en_uso.as_deref();
+        lo_medido.dejan_retirar(retirar, en_uso, &propuesta.procedencia, mesa)
+    };
     for retirar in &propuesta.para_retirar {
-        match mesa.retirar(&retirar.nombre, en_uso.as_deref()) {
+        if !se_retira_por_lo_medido(retirar, mesa) {
+            continue;
+        }
+        match mesa.retirar(retirar, en_uso.as_deref()) {
             Ok(liberados) => regla.retirados.push((retirar.nombre.clone(), liberados)),
             Err(fallo) => regla
                 .sin_retirar
                 .push((retirar.nombre.clone(), fallo.to_string())),
         }
     }
+    ausentes
+        .no_utiles
+        .retain(|ausente| se_retira_por_lo_medido(ausente, mesa));
+    regla.no_son_los_medidos = lo_medido.los_que_no();
     regla.se_quedan = propuesta
         .se_quedan
         .iter()
         .map(|q| q.nombre.clone())
         .collect();
+    regla.sin_decidir = propuesta.sin_decidir;
+    regla.por_medir = propuesta.por_medir;
     if !ausentes.no_utiles.is_empty() {
         regla.fuera_del_registro =
             mesa.sacar_del_registro(&propuesta.tarjeta, &ausentes.no_utiles)?;
@@ -236,7 +306,8 @@ mod pruebas {
     use crate::error::Error;
     use crate::revision::ausentes::Util;
     use crate::revision::probados::Probado;
-    use crate::revision::propuesta::{Categoria, SeQueda, Vencedor};
+    use crate::revision::propuesta::{Categoria, Procedencia, SeQueda, Vencedor};
+    use crate::revision::suplente::Suplente;
     use std::collections::{BTreeMap, VecDeque};
 
     #[derive(Default)]
@@ -246,8 +317,26 @@ mod pruebas {
         sin_puntuar: BTreeMap<PathBuf, Vec<PathBuf>>,
         propuestas: VecDeque<Propuesta>,
         no_se_retira: Vec<String>,
+        en_otra_carpeta: bool,
+        /// Los que ya no son los que se midieron.
+        cambiados: Vec<String>,
+        /// Los que no se dejan leer.
+        ilegibles: Vec<String>,
         /// Lo que contesta `ausentes`. Por defecto, ninguno: así quedan las pruebas de antes.
         ausentes: Ausentes,
+    }
+
+    impl FicherosDeLosModelos for MesaFalsa {
+        fn con_que_se_carga(&self, nombre: &str) -> Resultado<PathBuf> {
+            Ok(nombre.into())
+        }
+        fn es_el_medido(&mut self, _ruta: &Path, cual: &Procedencia) -> Resultado<bool> {
+            self.llamadas.push(format!("huella {}", cual.nombre));
+            if self.ilegibles.contains(&cual.nombre) {
+                return Err(Error::Revision("no se deja leer".into()));
+            }
+            Ok(!self.cambiados.contains(&cual.nombre))
+        }
     }
 
     impl Mesa for MesaFalsa {
@@ -275,7 +364,11 @@ mod pruebas {
             self.llamadas.push(format!("por defecto {nombre}"));
             Ok(())
         }
-        fn retirar(&mut self, nombre: &str, modelo_en_uso: Option<&str>) -> Resultado<u64> {
+        fn falta_el_modelo_por_defecto(&self) -> bool {
+            !self.en_otra_carpeta
+        }
+        fn retirar(&mut self, cual: &ParaRetirar, modelo_en_uso: Option<&str>) -> Resultado<u64> {
+            let nombre = &cual.nombre;
             self.llamadas.push(format!(
                 "retirar {nombre} con {}",
                 modelo_en_uso.unwrap_or("nada")
@@ -447,6 +540,74 @@ mod pruebas {
         );
     }
 
+    /// Si nadie gana nada, el suplente es provisional y no se retira ni se saca a nadie por él. Si el
+    /// fichero está en otra carpeta no hace falta suplente.
+    #[test]
+    fn con_un_suplente_provisional_no_se_retira_a_nadie() {
+        let con = |en_otra_carpeta| {
+            let mut mesa = MesaFalsa {
+                propuestas: VecDeque::from([
+                    Propuesta {
+                        provisional: Some(Suplente {
+                            nombre: "b".into(),
+                            respaldo: Respaldo::SinComparar,
+                        }),
+                        ..propuesta()
+                    },
+                    Propuesta {
+                        se_quedan: vec![se_queda("b", true)],
+                        para_retirar: vec![para_retirar("c")],
+                        ..propuesta()
+                    },
+                ]),
+                ausentes: Ausentes {
+                    utiles: vec![util("devstral", true)],
+                    no_utiles: vec![para_retirar("viejo")],
+                    ..Ausentes::default()
+                },
+                en_otra_carpeta,
+                ..MesaFalsa::default()
+            };
+            let cerrado = cerrar(&mut Probados::default(), Some("devstral"), &mut mesa);
+            (la_regla(cerrado.unwrap()), mesa.llamadas)
+        };
+        let (regla, llamadas) = con(false);
+        assert_eq!(
+            llamadas,
+            ["proponer con devstral", "por defecto b", "proponer con b"]
+        );
+        assert!(regla.sustituto_provisional);
+        assert_eq!(regla.se_quedan, ["b"]);
+
+        let (regla, llamadas) = con(true);
+        assert!(!llamadas.contains(&"por defecto b".to_string()));
+        assert!(!regla.sustituto_provisional);
+    }
+
+    /// El que está en otra carpeta no se ha comparado: no se cambia aunque otro gane algo, no se dice
+    /// que falte, y los demás se retiran como siempre.
+    #[test]
+    fn el_modelo_por_defecto_de_otra_carpeta_no_se_cambia_ni_se_da_por_ausente() {
+        let mut mesa = MesaFalsa {
+            propuestas: VecDeque::from([Propuesta {
+                se_quedan: vec![se_queda("b", false)],
+                para_retirar: vec![para_retirar("c")],
+                ..propuesta()
+            }]),
+            ausentes: Ausentes {
+                utiles: vec![util("a", true), util("otro", false)],
+                ..Ausentes::default()
+            },
+            en_otra_carpeta: true,
+            ..MesaFalsa::default()
+        };
+        let regla = la_regla(cerrar(&mut Probados::default(), Some("a"), &mut mesa).unwrap());
+        assert_eq!(mesa.llamadas, ["proponer con a", "retirar c con a"]);
+        assert_eq!(regla.en_uso_en_otra_carpeta.as_deref(), Some("a"));
+        assert_eq!(regla.en_uso_ausente, None);
+        assert_eq!(regla.faltan_utiles, ["otro"]);
+    }
+
     #[test]
     fn sin_ausentes_la_regla_no_cambia() {
         let mut mesa = MesaFalsa {
@@ -482,6 +643,11 @@ mod pruebas {
             sin_fichero: Vec::new(),
             en_uso_sin_victorias: None,
             excluidas: Vec::new(),
+            fuera: Vec::new(),
+            sin_decidir: Vec::new(),
+            dudas: Vec::new(),
+            por_medir: Vec::new(),
+            provisional: None,
             sin_comparar: Vec::new(),
             sin_datos_para_decidir: false,
         }
@@ -502,12 +668,14 @@ mod pruebas {
     fn para_retirar(nombre: &str) -> ParaRetirar {
         ParaRetirar {
             nombre: nombre.into(),
+            huella_sha256: format!("huella de {nombre}"),
             mejor_nota: 2.0,
             en: Categoria::Familia(Familia::Oficio),
             le_gana: Vencedor {
                 nombre: "nuevo".into(),
                 nota: 4.0,
             },
+            le_ganan: vec!["nuevo".into()],
         }
     }
 
@@ -588,6 +756,7 @@ mod pruebas {
                     en_uso_sin_victorias: Some(EnUsoSinVictorias {
                         nombre: "devstral".into(),
                         sustituto: Some("nuevo".into()),
+                        le_ganan: vec!["nuevo".into()],
                     }),
                     ..propuesta()
                 },
@@ -621,6 +790,172 @@ mod pruebas {
         assert_eq!(regla.se_quedan, ["nuevo"]);
     }
 
+    fn medidos(nombres: &[&str]) -> Vec<Procedencia> {
+        let de = |nombre: &&str| Procedencia {
+            nombre: nombre.to_string(),
+            tanda: format!("tanda de {nombre}"),
+            medido_el: "2026-12-01 10:00".into(),
+            huella_sha256: format!("huella de {nombre}"),
+            tamano: None,
+        };
+        nombres.iter().map(de).collect()
+    }
+
+    /// El viejo pierde con «nuevo» y con «otro»; «flojo», solo con «nuevo», y «peor», solo con «otro».
+    /// «perdido» falta en la carpeta y pierde con «nuevo».
+    fn con_cambiados(cambiados: &[&str]) -> (Vec<String>, Regla) {
+        let peor = ParaRetirar {
+            le_ganan: vec!["otro".into()],
+            ..para_retirar("peor")
+        };
+        let antes = Propuesta {
+            procedencia: medidos(&["viejo", "nuevo", "otro", "flojo", "peor"]),
+            en_uso_sin_victorias: Some(EnUsoSinVictorias {
+                nombre: "viejo".into(),
+                sustituto: Some("nuevo".into()),
+                le_ganan: vec!["nuevo".into(), "otro".into()],
+            }),
+            para_retirar: vec![para_retirar("flojo"), peor],
+            ..propuesta()
+        };
+        let mut despues = antes.clone();
+        despues.en_uso_sin_victorias = None;
+        despues.para_retirar.push(ParaRetirar {
+            le_ganan: vec!["nuevo".into(), "otro".into()],
+            ..para_retirar("viejo")
+        });
+        let mut mesa = MesaFalsa {
+            propuestas: VecDeque::from([antes, despues]),
+            cambiados: cambiados.iter().map(|c| c.to_string()).collect(),
+            ausentes: Ausentes {
+                no_utiles: vec![para_retirar("perdido")],
+                ..Ausentes::default()
+            },
+            ..MesaFalsa::default()
+        };
+        let regla = la_regla(cerrar(&mut Probados::default(), Some("viejo"), &mut mesa).unwrap());
+        (mesa.llamadas, regla)
+    }
+
+    /// Las notas de un fichero que ya no es el que se midió no cambian ni retiran nada, y las de los
+    /// demás siguen valiendo. Cada fichero se lee una vez, y siempre antes de tocar nada.
+    #[test]
+    fn por_las_notas_de_un_fichero_que_ha_cambiado_no_se_toca_nada() {
+        for (cambiado, por_defecto, retirados, fuera) in [
+            (None, Some("nuevo"), vec!["flojo", "peor", "viejo"], true),
+            (Some("viejo"), None, vec![], false),
+            (Some("nuevo"), None, vec!["peor"], false),
+            (Some("otro"), None, vec!["flojo"], true),
+        ] {
+            let (llamadas, regla) = con_cambiados(cambiado.as_slice());
+            let cambio = regla.cambio_de_modelo.map(|(_, nuevo)| nuevo);
+            assert_eq!(cambio.as_deref(), por_defecto, "{cambiado:?}");
+            let los_retirados: Vec<&str> = regla
+                .retirados
+                .iter()
+                .map(|(nombre, _)| nombre.as_str())
+                .collect();
+            assert_eq!(los_retirados, retirados, "{cambiado:?}");
+            assert_eq!(!regla.fuera_del_registro.is_empty(), fuera, "{cambiado:?}");
+            let dichos = regla
+                .no_son_los_medidos
+                .iter()
+                .map(|(nombre, _)| nombre.as_str());
+            assert_eq!(dichos.collect::<Vec<_>>(), Vec::from_iter(cambiado));
+            let leidos = llamadas.iter().filter(|l| l.starts_with("huella"));
+            assert_eq!(
+                leidos.collect::<Vec<_>>(),
+                ["huella viejo", "huella nuevo", "huella otro"],
+                "{cambiado:?}"
+            );
+            assert!(
+                llamadas[1..4].iter().all(|l| l.starts_with("huella")),
+                "{llamadas:?}"
+            );
+        }
+    }
+
+    /// Uno que no se puede leer no se da por bueno: ni se cambia ni se retira nada, y se dice por qué.
+    /// El sustituto puede ganar solo donde al viejo se le anuló la nota, y no estar entre los que le
+    /// ganan: se mira igual.
+    #[test]
+    fn el_sustituto_se_comprueba_siempre_y_el_que_no_se_lee_no_vale() {
+        for (cambiado, ilegible, cambia) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let antes = Propuesta {
+                procedencia: medidos(&["viejo", "nuevo", "otro"]),
+                en_uso_sin_victorias: Some(EnUsoSinVictorias {
+                    nombre: "viejo".into(),
+                    sustituto: Some("nuevo".into()),
+                    le_ganan: vec!["otro".into()],
+                }),
+                para_retirar: vec![para_retirar("flojo")],
+                ..propuesta()
+            };
+            let mut despues = antes.clone();
+            despues.en_uso_sin_victorias = None;
+            let el_nuevo = |esta: bool| Vec::from_iter(esta.then(|| "nuevo".to_string()));
+            let mut mesa = MesaFalsa {
+                propuestas: VecDeque::from([antes, despues]),
+                cambiados: el_nuevo(cambiado),
+                ilegibles: el_nuevo(ilegible),
+                ..MesaFalsa::default()
+            };
+            let cerrado = cerrar(&mut Probados::default(), Some("viejo"), &mut mesa).unwrap();
+            let regla = la_regla(cerrado);
+            assert_eq!(regla.cambio_de_modelo.is_some(), cambia, "{regla:?}");
+            assert_eq!(regla.retirados.len(), usize::from(cambia), "{regla:?}");
+            assert_eq!(regla.no_son_los_medidos.len(), usize::from(!cambia));
+            if ilegible {
+                let (nombre, motivo) = &regla.no_son_los_medidos[0];
+                assert_eq!(nombre, "nuevo");
+                assert!(motivo.contains("no se deja leer"), "{motivo}");
+            }
+        }
+    }
+
+    /// Leer los modelos tarda: sin nada que cambiar ni retirar, no se lee ninguno.
+    #[test]
+    fn sin_nada_que_cambiar_ni_retirar_no_se_lee_ningun_modelo() {
+        let mut mesa = MesaFalsa {
+            propuestas: VecDeque::from([Propuesta {
+                procedencia: medidos(&["a", "b"]),
+                ..propuesta()
+            }]),
+            ..MesaFalsa::default()
+        };
+        cerrar(&mut Probados::default(), Some("a"), &mut mesa).unwrap();
+        assert_eq!(mesa.llamadas, ["proponer con a"]);
+    }
+
+    /// El suplente del que falta tampoco se pone por las notas de otro fichero.
+    #[test]
+    fn el_suplente_que_ha_cambiado_no_se_pone_por_defecto() {
+        for cambiado in [false, true] {
+            let mut mesa = MesaFalsa {
+                propuestas: VecDeque::from([Propuesta {
+                    procedencia: medidos(&["nuevo"]),
+                    se_quedan: vec![se_queda("nuevo", false)],
+                    ..propuesta()
+                }]),
+                ausentes: Ausentes {
+                    utiles: vec![util("viejo", true)],
+                    ..Ausentes::default()
+                },
+                cambiados: Vec::from_iter(cambiado.then(|| "nuevo".to_string())),
+                ..MesaFalsa::default()
+            };
+            let cerrado = cerrar(&mut Probados::default(), Some("viejo"), &mut mesa).unwrap();
+            let regla = la_regla(cerrado);
+            let sustituto = regla.en_uso_ausente.unwrap().sustituto;
+            assert_eq!(sustituto.is_none(), cambiado);
+            assert_eq!(regla.no_son_los_medidos.len(), usize::from(cambiado));
+        }
+    }
+
     #[test]
     fn sin_sustituto_el_modelo_por_defecto_se_queda_y_se_dice() {
         let mut mesa = MesaFalsa {
@@ -629,6 +964,7 @@ mod pruebas {
                 en_uso_sin_victorias: Some(EnUsoSinVictorias {
                     nombre: "devstral".into(),
                     sustituto: None,
+                    le_ganan: Vec::new(),
                 }),
                 ..propuesta()
             }]),

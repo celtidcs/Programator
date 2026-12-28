@@ -15,22 +15,27 @@ mod salida;
 mod salud;
 
 pub use cierre::{anotar_el_cierre_en, registrar_cierre_ordenado};
-pub use instalacion::{revisar_motor, MotorInstalado};
-pub use salud::{hay_servidor, hay_servidor_url, EstadoServidor, CABECERA_DE_LA_CLAVE};
+pub use instalacion::{revisar_con_su_respuesta, revisar_motor, MotorInstalado};
+pub use salud::{
+    alguien_escucha, hay_servidor, hay_servidor_url, sin_sitio_libre, EstadoServidor,
+    CABECERA_DE_LA_CLAVE,
+};
 
 use crate::arbol_de_procesos::{self, AlSoltar};
 use crate::config::MotorConfig;
 use crate::error::{Error, Resultado};
 use crate::motor::clave::{ClaveDelMotor, VARIABLE_DE_LA_CLAVE};
-use crate::motor::encaje::CapasPedidas;
+use crate::motor::encaje::{CapasPedidas, RepartoMedido};
 use crate::motor::mensajes;
+use crate::plataforma::ejecutable_danado::{self, motivo_de_no_lanzarse};
+use crate::plataforma::ejecutable_de_linux;
+use crate::registro_tecnico::eventos::Identificador;
 use crate::registro_tecnico::{EventoTecnico, RegistroIntercambiable, RegistroTecnico};
 use cierre::{matar_y_esperar, registrar_para_cierre_ordenado, tomar_hijo, Compartido};
 pub use linea_de_arranque::linea_de_arranque;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Cuántas veces mira el hilo de la salida si el motor terminó, una vez cerrada su salida de
@@ -49,7 +54,8 @@ const ESPERA_ENTRE_MIRADAS: Duration = Duration::from_millis(50);
 struct Terminacion {
     registro: RegistroIntercambiable,
     lanzado: Instant,
-    anotada: Arc<AtomicBool>,
+    /// Con qué terminó; vacío mientras nadie lo ha visto terminado.
+    estado: Arc<OnceLock<ExitStatus>>,
 }
 
 impl Terminacion {
@@ -57,13 +63,13 @@ impl Terminacion {
         Self {
             registro,
             lanzado: Instant::now(),
-            anotada: Arc::new(AtomicBool::new(false)),
+            estado: Arc::default(),
         }
     }
 
     /// Anota cómo terminó el motor, si nadie lo anotó antes.
     fn anotar(&self, estado: ExitStatus) {
-        if self.anotada.swap(true, Ordering::SeqCst) {
+        if self.estado.set(estado).is_err() {
             return;
         }
         self.registro.anotar(EventoTecnico::MotorTerminado {
@@ -86,12 +92,20 @@ pub struct Reparto {
 }
 
 /// El evento del registro técnico de un motor recién lanzado con `modelo` y `reparto`: del modelo,
-/// solo el nombre de su fichero.
-fn evento_del_arranque(modelo: &Path, reparto: &Reparto) -> EventoTecnico {
+/// solo el nombre de su fichero. Del reparto, lo mismo que dice el historial de encaje.
+fn evento_del_arranque(config: &MotorConfig, modelo: &Path, reparto: &Reparto) -> EventoTecnico {
+    let medido = RepartoMedido::de(config, reparto.en_cpu);
+    let tipo = |cache: Option<String>| cache.as_deref().map(Identificador::de);
     EventoTecnico::MotorArrancado {
-        modelo: crate::registro_tecnico::eventos::Identificador::de(&modelo.to_string_lossy()),
+        modelo: Identificador::de(&modelo.to_string_lossy()),
         capas_en_tarjeta: reparto.capas_gpu.numero(),
         capas_del_modelo: reparto.capas_del_modelo,
+        expertos_en_ram: medido.expertos_en_cpu,
+        ffn_en_ram: medido.ffn_en_cpu,
+        cache_en_ram: medido.cache_en_cpu,
+        patrones_en_ram: medido.tensores_en_cpu.len(),
+        cache_k: tipo(medido.cache_k),
+        cache_v: tipo(medido.cache_v),
     }
 }
 
@@ -231,11 +245,13 @@ impl ServidorLocal {
         let argumentos = linea_de_arranque(config, binario, modelo, capas_gpu, en_cpu);
         let mut orden = orden_del_motor(binario, &argumentos, clave);
         arbol_de_procesos::preparar(&mut orden);
-        let hijo = orden
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::ConfiguracionDelMotor(mensajes::no_se_lanzo(binario, &e)))?;
+        orden.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let hijo = ejecutable_de_linux::comprobar(binario)
+            .and_then(|()| orden.spawn())
+            .map_err(|e| {
+                let motivo = motivo_de_no_lanzarse(&e);
+                Error::MotorQueNoEmpieza(mensajes::no_se_lanzo(binario, &motivo))
+            })?;
         let arbol = match arbol_de_procesos::tras_lanzar(&hijo, AlSoltar::Matarlo) {
             Ok(arbol) => arbol,
             Err(e) => {
@@ -244,9 +260,16 @@ impl ServidorLocal {
             }
         };
 
-        registro.anotar(evento_del_arranque(modelo, &reparto));
-        let mut servidor =
-            Self::envolver_escuchando(hijo, modelo, capas_gpu, vram_libre_antes, registro, eco);
+        registro.anotar(evento_del_arranque(config, modelo, &reparto));
+        let mut servidor = Self::envolver_escuchando(
+            hijo,
+            binario,
+            modelo,
+            capas_gpu,
+            vram_libre_antes,
+            registro,
+            eco,
+        );
         servidor.en_cpu = en_cpu;
         servidor._arbol = Some(arbol);
         registrar_para_cierre_ordenado(&servidor.hijo);
@@ -257,6 +280,7 @@ impl ServidorLocal {
     /// y al registro, y que, si el motor termina por su cuenta, anotan su código de salida.
     fn envolver_escuchando(
         mut hijo: Child,
+        binario: &Path,
         modelo: &Path,
         capas_gpu: CapasPedidas,
         vram_libre_antes: Option<u64>,
@@ -271,12 +295,14 @@ impl ServidorLocal {
             let registro = servidor.terminacion.registro.clone();
             let eco = eco.clone();
             let mas_nuevo = Arc::clone(&servidor.mas_nuevo);
+            let programa = binario.to_path_buf();
             std::thread::spawn(move || {
                 salida::escuchar(
                     std::io::BufReader::new(salida),
                     &mut |linea| eco.pasar(linea, || std::io::stdout().lock()),
                     &registro,
                     &mas_nuevo,
+                    &programa,
                 );
             });
         }
@@ -284,16 +310,16 @@ impl ServidorLocal {
             let hijo = Arc::clone(&servidor.hijo);
             let terminacion = servidor.terminacion.clone();
             let mas_nuevo = Arc::clone(&servidor.mas_nuevo);
+            let programa = binario.to_path_buf();
             std::thread::spawn(move || {
                 salida::escuchar(
                     std::io::BufReader::new(errores),
                     &mut |linea| eco.pasar(linea, || std::io::stderr().lock()),
                     &terminacion.registro,
                     &mas_nuevo,
+                    &programa,
                 );
-                if let Some(estado) = estado_si_termino(&hijo) {
-                    terminacion.anotar(estado);
-                }
+                anotar_si_termino(&hijo, &terminacion);
             });
         }
         servidor
@@ -357,6 +383,15 @@ impl ServidorLocal {
         }
     }
 
+    /// Solo para las pruebas: hace como si se hubiera leído `texto` de la salida del motor, o de lo que
+    /// escribe el cargador del sistema al lanzarlo.
+    #[cfg(test)]
+    pub(crate) fn oir(&self, texto: &str) {
+        for linea in texto.lines() {
+            salida::anotar_lo_que_dice(&self.mas_nuevo, linea, Path::new("llama-server"));
+        }
+    }
+
     /// Lo que dijo el motor que explica por qué se cerró.
     fn lo_que_dijo(&self) -> salida::LoQueDijo {
         self.mas_nuevo
@@ -375,6 +410,29 @@ impl ServidorLocal {
     /// ejemplo.
     pub fn causa_de_la_lista(&self) -> Option<crate::motor::comprobacion::CausaDelFallo> {
         self.lo_que_dijo().causa
+    }
+
+    /// Lo que dijo el cargador del sistema si terminó sin llegar a empezar porque pide uno más nuevo.
+    /// Un motor que se cayó de golpe, o que dijo otra causa, sí empezó: esa línea sería de una biblioteca
+    /// de la que puede prescindir.
+    pub fn pide_un_sistema_mas_nuevo(&self) -> Option<String> {
+        let dicho = self.lo_que_dijo();
+        dicho
+            .falta_en_el_sistema
+            .filter(|_| dicho.causa.is_none() && !self.murio_de_golpe())
+    }
+
+    /// Si terminó sin llegar a empezar porque falta o está dañada alguna de sus bibliotecas.
+    pub fn le_faltan_bibliotecas(&self) -> bool {
+        let codigo = self.terminacion.estado.get().and_then(ExitStatus::code);
+        ejecutable_danado::le_faltan_bibliotecas(codigo)
+    }
+
+    /// Si terminó de golpe, por un fallo que el sistema cortó, y no saliendo él. Mientras no se sepa
+    /// cómo terminó, no.
+    pub fn murio_de_golpe(&self) -> bool {
+        let estado = self.terminacion.estado.get();
+        estado.is_some_and(|estado| ejecutable_danado::murio_de_golpe(estado.code()))
     }
 
     /// Anota en el registro técnico cuánto pasó desde que se lanzó hasta que Programator lo vio
@@ -460,11 +518,12 @@ impl Drop for ServidorLocal {
     }
 }
 
-/// Cómo terminó un motor que terminó por su cuenta. `None` si ya no está en el hueco (lo soltó
-/// Programator, que lo anota él si había terminado solo) o si sigue vivo tras mirar
-/// [`VECES_QUE_SE_MIRA_SI_TERMINO`] veces. Al verlo terminado mata lo que quedara de su árbol, lo
-/// recoge y lo saca del hueco, como [`ServidorLocal::sigue_vivo`].
-fn estado_si_termino(hijo: &Compartido) -> Option<ExitStatus> {
+/// Anota en `terminacion` cómo terminó un motor que terminó por su cuenta. No anota nada si ya no
+/// está en el hueco (lo soltó Programator, que lo anota él si había terminado solo) o si sigue vivo
+/// tras mirar [`VECES_QUE_SE_MIRA_SI_TERMINO`] veces. Al verlo terminado mata lo que quedara de su
+/// árbol, lo recoge y lo saca del hueco, y lo anota antes de soltar el hueco, como
+/// [`ServidorLocal::sigue_vivo`]: quien lo encuentre vacío ya puede preguntar cómo terminó.
+fn anotar_si_termino(hijo: &Compartido, terminacion: &Terminacion) {
     for _ in 0..VECES_QUE_SE_MIRA_SI_TERMINO {
         {
             let mut guardia = match hijo.lock() {
@@ -472,17 +531,17 @@ fn estado_si_termino(hijo: &Compartido) -> Option<ExitStatus> {
                 Err(envenenado) => envenenado.into_inner(),
             };
             match guardia.as_mut().map(arbol_de_procesos::recoger_si_termino) {
-                None | Some(Err(_)) => return None,
+                None | Some(Err(_)) => return,
                 Some(Ok(Some(estado))) => {
                     guardia.take();
-                    return Some(estado);
+                    terminacion.anotar(estado);
+                    return;
                 }
                 Some(Ok(None)) => {}
             }
         }
         std::thread::sleep(ESPERA_ENTRE_MIRADAS);
     }
-    None
 }
 
 /// La orden que lanza el motor, sin lanzarla. `Command::new` ya pone el binario como primer
@@ -589,12 +648,20 @@ mod pruebas {
     /// El arranque anota las capas del modelo cuando se
     /// conocen, y del modelo solo el nombre del fichero.
     #[test]
-    fn el_arranque_anota_las_capas_del_modelo() {
+    fn el_arranque_anota_las_capas_del_modelo_y_lo_que_va_a_la_ram() {
+        let mut config = config_de_prueba();
+        config.reparto.cache_en_cpu = true;
+        config.reparto.tensores_en_cpu = vec!["blk.1.*exps".into(), "CENTINELA|x".into()];
+        config.reparto.cache_v = Some("q4_0".into());
         let evento = evento_del_arranque(
+            &config,
             std::path::Path::new("CENTINELA-RUTA/modelos/devstral-Q4_K_M.gguf"),
             &Reparto {
                 capas_gpu: CapasPedidas::Fijas(31),
-                en_cpu: crate::motor::encaje::EnCpu::default(),
+                en_cpu: crate::motor::encaje::EnCpu {
+                    expertos: 5,
+                    ffn: 2,
+                },
                 vram_libre_antes: None,
                 capas_del_modelo: Some(40),
             },
@@ -602,7 +669,8 @@ mod pruebas {
         let texto = crate::registro_tecnico::mensajes::texto_del_evento(&evento);
         assert_eq!(
             texto,
-            "motor arrancado: modelo=devstral-Q4_K_M.gguf capas_en_tarjeta=31 capas_del_modelo=40"
+            "motor arrancado: modelo=devstral-Q4_K_M.gguf capas_en_tarjeta=31 capas_del_modelo=40 \
+             expertos_en_ram=5 ffn_en_ram=2 cache_en_ram=sí patrones_en_ram=2 cache_k=- cache_v=q4_0"
         );
     }
 
@@ -636,6 +704,38 @@ mod pruebas {
             fallo.to_string().starts_with("configuración inválida: "),
             "{fallo}"
         );
+    }
+
+    /// Un motor dañado no es un fallo de la configuración: el texto dice qué le pasa y cómo
+    /// reponerlo, sin mandar a revisar «programator.toml». En Linux se ve en su cabecera, antes de
+    /// lanzarlo.
+    #[test]
+    fn un_motor_danado_no_se_cuenta_como_fallo_de_la_configuracion() {
+        let carpeta = tempfile::tempdir().unwrap();
+        for binario in
+            crate::plataforma::ejecutable_danado::pruebas_apoyo::ejecutables_danados(carpeta.path())
+        {
+            let fallo = ServidorLocal::arrancar(
+                &config_de_prueba(),
+                &binario,
+                &carpeta.path().join("m.gguf"),
+                Reparto {
+                    capas_gpu: CapasPedidas::Fijas(0),
+                    en_cpu: crate::motor::encaje::EnCpu::default(),
+                    vram_libre_antes: None,
+                    capas_del_modelo: None,
+                },
+                &ClaveDelMotor::de_texto("k"),
+                Arc::new(crate::registro_tecnico::RegistroNulo),
+            )
+            .err()
+            .unwrap();
+
+            assert!(matches!(fallo, Error::MotorQueNoEmpieza(_)), "{fallo:?}");
+            let texto = fallo.to_string();
+            assert!(texto.starts_with("no se pudo lanzar"), "{texto}");
+            assert!(texto.contains("dañado o incompleto"), "{texto}");
+        }
     }
 
     #[test]
@@ -701,6 +801,7 @@ mod pruebas {
         let registro = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
         let _servidor = ServidorLocal::envolver_escuchando(
             hijo,
+            Path::new("llama-server"),
             Path::new("m.gguf"),
             CapasPedidas::Fijas(1),
             None,
@@ -741,6 +842,7 @@ mod pruebas {
         let registro = Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
         let _servidor = ServidorLocal::envolver_escuchando(
             hijo,
+            Path::new("llama-server"),
             Path::new("m.gguf"),
             CapasPedidas::Fijas(1),
             None,

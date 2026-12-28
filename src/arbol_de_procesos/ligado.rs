@@ -39,7 +39,11 @@ use std::process::Command;
 /// programa tal cual, como en las pruebas de la biblioteca. Los argumentos del programa se añaden
 /// después, como a cualquier `Command`. La ruta del programa va tal cual, sin pasar a texto: en
 /// Linux puede no ser UTF-8.
+///
+/// Antes quita los cuadros de error de Windows, que dejarían colgado el lanzamiento
+/// (`plataforma::cuadros_de_error`).
 pub fn orden_ligada(programa: &OsStr) -> Command {
+    crate::plataforma::cuadros_de_error::quitar();
     #[cfg(target_os = "linux")]
     if let Some(propio) = super::vigia::ejecutable_propio() {
         let mut orden = Command::new(propio);

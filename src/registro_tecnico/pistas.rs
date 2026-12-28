@@ -63,8 +63,16 @@ pub fn pista_de(error: &Error) -> Pista {
         Error::ConfiguracionDelMotor(_) => (
             Componente::Configuracion,
             "ConfiguracionDelMotor",
-            "el binario de llama-server o el modelo configurados no están o no arrancan",
+            "el binario de llama-server o el modelo configurados no están o no arrancan, o el \
+             puerto lo tiene otro",
             "la sección [motor] y `src/motor/proceso.rs`",
+        ),
+        Error::MotorQueNoEmpieza(_) => (
+            Componente::Motor,
+            "MotorQueNoEmpieza",
+            "llama-server no llegó a empezar: fichero dañado o de otro equipo, o le falta una \
+             biblioteca",
+            "el código del sistema de este bloque; `src/plataforma/ejecutable_danado.rs`",
         ),
         Error::FueraDeAmbito(_) => (
             Componente::Herramienta,
@@ -99,6 +107,12 @@ pub fn pista_de(error: &Error) -> Pista {
             "MotorCancelado",
             "quien encargó canceló el encargo mientras el motor respondía",
             "no es un defecto; si no se pidió cancelar, `src/arnes/cancelacion.rs`",
+        ),
+        Error::MotorFueraDePlazo => (
+            Componente::Motor,
+            "MotorFueraDePlazo",
+            "se acabó el tiempo máximo del encargo mientras el motor respondía",
+            "no es un defecto; el tope es «tiempo_maximo_encargo_segundos» de `banco.toml`",
         ),
         Error::PodaInvalida(_) => (
             Componente::Canal,
@@ -244,6 +258,7 @@ pub(crate) mod pruebas {
             Error::GgufInvalido {
                 ruta: ruta(),
                 causa: texto(),
+                cortado: false,
             },
             Error::Banco(texto()),
             Error::Registro(texto()),
@@ -256,6 +271,8 @@ pub(crate) mod pruebas {
             Error::PuestaAlDiaDelMotor(texto()),
             // Al final, para no mover el índice de las que la prueba toma por su posición.
             Error::MotorAMedias(texto()),
+            Error::MotorQueNoEmpieza(texto()),
+            Error::MotorFueraDePlazo,
             Error::NombreNoValido {
                 ruta: ruta(),
                 motivo: texto(),

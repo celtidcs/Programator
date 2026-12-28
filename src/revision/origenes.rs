@@ -6,15 +6,18 @@
 
 use std::path::{Path, PathBuf};
 
-use super::catalogo::DetalleDeRepositorio;
+use super::catalogo::{DetalleDeRepositorio, FicheroDelRepositorio};
+use super::juegos_del_repositorio::partidos_completos;
 use super::lista::{self, NOMBRE_DE_LA_LISTA};
 use super::mes;
+use super::tabla::lista::sumar_los_tamanos;
 use crate::error::Resultado;
 use crate::ficheros;
+use crate::motor::partes::huella_del_conjunto;
 use crate::registro::anotar_tanda::{anotar_tanda, Desenlace};
-use crate::registro::modelo::{self, Origen, Registro};
+use crate::registro::modelo::{self, Origen, ParteDelOrigen, Registro};
 
-/// Un fichero de Hugging Face del que se sabe la huella.
+/// Un modelo de Hugging Face del que se sabe la huella: un fichero, o uno partido en varios.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FicheroConocido {
     pub repositorio: String,
@@ -23,6 +26,8 @@ pub struct FicheroConocido {
     /// En bytes, si se sabe.
     pub tamano: Option<u64>,
     pub huella: String,
+    /// Los ficheros de uno partido en varios; `fichero` es el primero.
+    pub partes: Option<Vec<ParteDelOrigen>>,
 }
 
 /// Lo que se sacó de las listas de búsquedas anteriores.
@@ -40,18 +45,56 @@ pub struct ListaIlegible {
 }
 
 /// Todos los ficheros con huella de los repositorios consultados, también los que la búsqueda
-/// descarta.
+/// descarta, y los modelos partidos que están completos.
 pub fn de_la_busqueda(detalles: &[DetalleDeRepositorio]) -> Vec<FicheroConocido> {
     detalles
         .iter()
         .flat_map(|detalle| {
-            detalle.ficheros.iter().filter_map(|fichero| {
+            let sueltos = detalle.ficheros.iter().filter_map(|fichero| {
                 Some(FicheroConocido {
                     repositorio: detalle.id.clone(),
                     fichero: fichero.nombre.clone(),
                     tamano: fichero.tamano,
                     huella: fichero.huella_sha256.clone()?,
+                    partes: None,
                 })
+            });
+            sueltos.chain(partidos_de(detalle))
+        })
+        .collect()
+}
+
+/// Los modelos partidos en varios ficheros de un repositorio, si están todas sus partes y de todas se
+/// saben el tamaño y la huella.
+fn partidos_de(detalle: &DetalleDeRepositorio) -> Vec<FicheroConocido> {
+    partidos_completos(&detalle.ficheros)
+        .into_iter()
+        .filter_map(|ficheros| {
+            let primera = ficheros.first()?.nombre.clone();
+            let partes = partes_del_origen(ficheros)?;
+            let huellas: Vec<&str> = partes.iter().map(|p| p.huella_sha256.as_str()).collect();
+            Some(FicheroConocido {
+                repositorio: detalle.id.clone(),
+                fichero: primera,
+                tamano: sumar_los_tamanos(partes.iter().map(|parte| Some(parte.tamano))),
+                huella: huella_del_conjunto(&huellas),
+                partes: Some(partes),
+            })
+        })
+        .collect()
+}
+
+/// Las partes como las guarda el registro, si de todas se saben el tamaño y la huella.
+fn partes_del_origen<'a>(
+    partes: impl IntoIterator<Item = &'a FicheroDelRepositorio>,
+) -> Option<Vec<ParteDelOrigen>> {
+    partes
+        .into_iter()
+        .map(|parte| {
+            Some(ParteDelOrigen {
+                nombre: parte.nombre.clone(),
+                tamano: parte.tamano?,
+                huella_sha256: parte.huella_sha256.clone()?,
             })
         })
         .collect()
@@ -75,6 +118,7 @@ pub fn de_las_listas(carpeta_de_revisiones: &Path) -> Resultado<DeLasListas> {
                             fichero: fichero.fichero.clone(),
                             tamano: fichero.tamano,
                             huella: fichero.huella_sha256.clone()?,
+                            partes: fichero.partes.as_ref().and_then(partes_del_origen),
                         })
                     }),
             ),
@@ -102,6 +146,7 @@ pub fn completar_origenes(registro: &mut Registro, conocidos: &[FicheroConocido]
             repositorio: conocido.repositorio.clone(),
             fichero: conocido.fichero.clone(),
             tamano: conocido.tamano,
+            partes: conocido.partes.clone(),
         });
         completadas += 1;
     }
@@ -171,6 +216,7 @@ mod pruebas {
             fichero: "Modelo-Q4_K_M.gguf".into(),
             tamano: Some(5_000),
             huella: huella.into(),
+            partes: None,
         }
     }
 
@@ -191,6 +237,7 @@ mod pruebas {
                 licencia: None,
                 ultima_modificacion: None,
                 descargas: None,
+                partes: None,
             },
             SITIO,
         )
@@ -232,6 +279,7 @@ mod pruebas {
                 repositorio: "alguien/M-GGUF".into(),
                 fichero: "Modelo-Q4_K_M.gguf".into(),
                 tamano: Some(5_000),
+                partes: None,
             })
         );
     }
@@ -243,6 +291,7 @@ mod pruebas {
             repositorio: "primero/M-GGUF".into(),
             fichero: "M.gguf".into(),
             tamano: None,
+            partes: None,
         };
         ya.origen = Some(origen.clone());
         let mut registro = Registro { modelo: vec![ya] };
@@ -304,6 +353,77 @@ mod pruebas {
         );
     }
 
+    /// La huella de un partido no es la de ninguno de sus ficheros: se reconoce por la del conjunto,
+    /// y el origen guarda todas las partes.
+    #[test]
+    fn un_partido_se_reconoce_por_la_huella_del_conjunto_y_guarda_sus_partes() {
+        let fichero = |nombre: &str, tamano: u64, huella: &str| FicheroDelRepositorio {
+            nombre: nombre.into(),
+            tamano: Some(tamano),
+            huella_sha256: Some(huella.into()),
+        };
+        let mut detalle = DetalleDeRepositorio {
+            id: "alguien/M-GGUF".into(),
+            ultima_modificacion: None,
+            descargas: None,
+            licencia: None,
+            ficheros: vec![
+                fichero("Q4/M-Q4-00002-of-00002.gguf", 20, "bb"),
+                fichero("Q4/M-Q4-00001-of-00002.gguf", 1, "aa"),
+            ],
+        };
+        let mut registro = Registro {
+            modelo: vec![entrada(&huella_del_conjunto(&["aa", "bb"]))],
+        };
+        let completar = |registro: &mut Registro, detalle: &DetalleDeRepositorio| {
+            completar_origenes(registro, &de_la_busqueda(std::slice::from_ref(detalle)))
+        };
+        assert_eq!(completar(&mut registro, &detalle), 1);
+        let origen = registro.modelo[0].origen.take().unwrap();
+        assert_eq!(origen.fichero, "Q4/M-Q4-00001-of-00002.gguf");
+        assert_eq!(origen.tamano, Some(21));
+        let partes = origen.partes.unwrap();
+        let huellas: Vec<&str> = partes.iter().map(|p| p.huella_sha256.as_str()).collect();
+        assert_eq!(huellas, ["aa", "bb"]);
+
+        detalle.ficheros[0].huella_sha256 = None;
+        assert_eq!(completar(&mut registro, &detalle), 0);
+        // Con lo que queda de un juego incompleto no se compone ninguno, ni con esa huella.
+        detalle.ficheros.remove(0);
+        let mut de_lo_que_queda = Registro {
+            modelo: vec![entrada(&huella_del_conjunto(&["aa"]))],
+        };
+        assert_eq!(completar(&mut de_lo_que_queda, &detalle), 0);
+    }
+
+    /// Lo que se anota tras medir un partido sale de la lista del mes: también lleva sus partes.
+    #[test]
+    fn de_una_lista_guardada_salen_tambien_las_partes_de_un_partido() {
+        let raiz = tempfile::tempdir().unwrap();
+        let parte = |numero: u64| FicheroDelRepositorio {
+            nombre: format!("Q4/M-0000{numero}-of-00002.gguf"),
+            tamano: Some(numero),
+            huella_sha256: Some(format!("{numero:02}")),
+        };
+        let mut partido = candidato("alguien/M-GGUF", Some("abcdef"));
+        partido.fichero.partes = Some(vec![parte(1), parte(2)]);
+        escribir_lista(
+            &raiz.path().join("2026-12"),
+            NOMBRE_DE_LA_LISTA,
+            vec![],
+            vec![partido, candidato("alguien/N-GGUF", Some("cdef"))],
+        );
+        let leidas = de_las_listas(raiz.path()).unwrap();
+        assert_eq!(leidas.ilegibles, []);
+        let partes = leidas.conocidos[0].partes.as_ref().unwrap();
+        let nombres: Vec<&str> = partes.iter().map(|p| p.nombre.as_str()).collect();
+        assert_eq!(
+            nombres,
+            ["Q4/M-00001-of-00002.gguf", "Q4/M-00002-of-00002.gguf"]
+        );
+        assert_eq!(leidas.conocidos[1].partes, None);
+    }
+
     #[test]
     fn de_la_busqueda_solo_toma_los_ficheros_con_huella() {
         let conocidos = de_la_busqueda(&[DetalleDeRepositorio {
@@ -331,6 +451,7 @@ mod pruebas {
                 fichero: "M-Q4_K_M.gguf".into(),
                 tamano: Some(5_000),
                 huella: "abcdef".into(),
+                partes: None,
             }]
         );
     }
@@ -498,6 +619,7 @@ mod pruebas {
                 repositorio: "alguien/M-GGUF".into(),
                 fichero: "Modelo-Q4_K_M.gguf".into(),
                 tamano: Some(5_000),
+                partes: None,
             })
         );
     }

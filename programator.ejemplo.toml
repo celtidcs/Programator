@@ -95,10 +95,14 @@ registro_de_modelos = "registro-de-modelos.toml"
 # escuchando en el puerto configurado (por ejemplo, uno que hayas arrancado tú mismo) y no lanza
 # ninguno propio. Sin extensión vale en Windows y en Linux: Programator le añade la de su
 # sistema (en Windows, «.exe»). Si pones «.exe» y en Linux el motor no lo lleva, se usa el de sin
-# «.exe» y el arranque avisa de que conviene quitarlo.
+# «.exe» y el arranque avisa de que conviene quitarlo. En Linux puede ser un guion que lance
+# llama-server si empieza por «#!», como «#!/bin/sh».
 binario = "herramientas/llama-server"
 # Ruta al fichero GGUF del modelo. Obligatorio: sin esta clave, Programator no arranca.
 # El modelo de referencia de Programator es devstral-small-2-24b-Q4_K_M.gguf.
+# Si el modelo está partido en varios ficheros (NOMBRE-00001-of-00002.gguf y los demás), déjalos
+# todos en la misma carpeta y escribe aquí cualquiera de ellos, o solo el nombre del modelo. Sin
+# carpeta delante, se busca también en la de los modelos ([revision] carpeta_de_modelos).
 modelo = "modelos/devstral-small-2-24b-Q4_K_M.gguf"
 # Puerto donde escucha (o debe escuchar) llama-server. Por defecto: 8080.
 puerto = 8080
@@ -125,14 +129,15 @@ paralelo = 1
 empezar_en_frio = true
 # Capas del modelo que se cargan en GPU.
 #   "auto"  → Programator mide la VRAM libre, pesa el modelo y decide. Es lo recomendado. Si el
-#             banco ya midió ese modelo en esta tarjeta, con el mismo contexto y la misma caché,
-#             usa las capas que el banco cargó de verdad, siempre que quepan en la memoria libre
-#             (y en vram_maxima_mib, si lo pones). Así no hay que escribir ninguna recomendación:
-#             la aplica él. Un número escrito aquí manda sobre todo eso.
+#             banco ya midió ese modelo en esta tarjeta, con el mismo contexto, la misma caché y
+#             el mismo reparto entre la tarjeta y la memoria del equipo, usa las capas que el banco
+#             cargó de verdad, siempre que quepan en la memoria libre (y en vram_maxima_mib, si lo
+#             pones). Así no hay que escribir ninguna recomendación: la aplica él. Un número escrito
+#             aquí manda sobre todo eso.
 #             Si Programator no sabe calcular la memoria de la arquitectura del modelo, deja
-#             que llama-server ajuste las capas a la memoria libre; si además pides expertos,
-#             FFN o tensores en la CPU, llama-server no puede ajustarlas y hay que poner aquí
-#             un número.
+#             que llama-server ajuste las capas a la memoria libre, y expertos_en_cpu = "auto"
+#             no mueve nada. Si pides con un número expertos o FFN en la CPU, o tensores,
+#             llama-server no puede ajustarlas y hay que poner aquí un número.
 #   99      → todas las capas de un modelo de hasta 98, con la de salida: llama-server sube como
 #             mucho las que tiene el modelo. Lo que hacía la 0.3.0. Un modelo de 99 capas o más
 #             necesita sus capas más una para ir entero a la tarjeta.
@@ -159,7 +164,8 @@ flash_attn = "on"
 
 # Reparto de la memoria. Sirve para que quepa en la tarjeta un modelo que no cabe entero, dejando
 # una parte en la memoria del equipo. Todo lo que se mueve a la CPU va más lento. Con los valores
-# de aquí, que son los de fábrica, llama-server arranca sin ninguna de las opciones del reparto.
+# de aquí, que son los de fábrica, solo se mueven los expertos de un modelo de mezcla de expertos
+# que no cabe entero; con los demás, llama-server arranca sin ninguna de las opciones del reparto.
 #
 # Formato de la caché de claves y de la de valores por separado. Sin estas líneas, las dos usan
 # el de cache_kv.
@@ -177,11 +183,30 @@ modo_de_carga = "auto"
 # hacen falta para que el resto quepa.
 ffn_en_cpu = 0
 # Lo mismo para los modelos de mezcla de expertos (--n-cpu-moe): los expertos de las capas 0 a N-1
-# se quedan en la CPU. En un modelo sin expertos no hace nada. Por defecto: 0. Admite "auto".
-expertos_en_cpu = 0
+# se quedan en la memoria del equipo y los calcula el procesador. En un modelo sin expertos no
+# hace nada. Por defecto: "auto".
+#   "auto"  → si el modelo no cabe entero en la tarjeta, Programator deja en la memoria del equipo
+#             los expertos del menor número de capas que hace que quepa el resto. Si cabe entero,
+#             no mueve ninguno. Lo que va a la RAM tiene que caber en ram_maxima_mib o, sin ese
+#             tope, en la RAM total menos reserva_ram_mib. Si no cabe, o si no hay tope y no se
+#             puede medir la RAM, tampoco mueve ninguno: el modelo se reparte por capas enteras,
+#             como con 0, y el aviso dice por qué. Con un número en capas_gpu, solo mueve expertos
+#             si esas capas no caben con ellos dentro.
+#   0       → no se mueve ninguno, como hasta la 1.7.1: las capas que no caben van enteras a la
+#             memoria del equipo.
+#   12      → los de las 12 primeras capas, quepa o no el modelo sin moverlos. Si no caben en la
+#             RAM total menos reserva_ram_mib, se carga igual y se avisa; con ram_maxima_mib, manda
+#             ese tope.
+# La línea va comentada porque no hace falta escribirla. Escribirla con "auto" cambia dos cosas. Si
+# los expertos no caben en la RAM y sin moverlos el modelo no se cargaría, se mueven igual y se
+# avisa con las cifras; solo ram_maxima_mib lo impide. Y no se usan las capas que el banco midió
+# antes de la 1.8.0, que no dicen si había expertos en la memoria del equipo: se calculan hasta que
+# midas el modelo otra vez.
+# expertos_en_cpu = "auto"
 # Patrones de nombres de tensor que van a la CPU (--override-tensor <patrón>=CPU), para quien sepa
 # lo que hace. Cada patrón es una expresión regular de las que entiende llama-server, sin comas ni
-# signos de igual. Por defecto: ninguno. Ejemplo: ["blk\\.(3[0-9])\\.ffn_up"].
+# signos de igual. Por defecto: ninguno. Ejemplo: ["blk\\.(3[0-9])\\.ffn_up"]. Programator no puede
+# saber cuánto mandan a la RAM: no lo cuenta al compararlo con ram_maxima_mib o con la del equipo.
 tensores_en_cpu = []
 
 # Tope de memoria de la tarjeta, en MiB, que Programator no supera nunca al repartir el modelo.
@@ -200,7 +225,8 @@ tensores_en_cpu = []
 # tarjeta. Con RAM se pueden usar modelos mayores que la tarjeta, pero lo que va a la RAM lo
 # calcula el procesador y cada respuesta tarda más. Sin esta línea, como hasta ahora: lo que no
 # cabe en la tarjeta va a la RAM sin tope, y solo se elige un modelo si al menos tres cuartas
-# partes de sus capas caben en la tarjeta. Con un tope, esa regla deja de aplicarse: el modelo se
+# partes de sus capas caben en la tarjeta (en un modelo de mezcla de expertos, con parte de ellos
+# en la RAM, como dice expertos_en_cpu). Con un tope, esa regla deja de aplicarse: el modelo se
 # carga si lo que va a la RAM cabe en el tope, y si no, no se carga y el aviso da las cifras. Con
 # 0, solo se cargan los modelos que caben enteros en la tarjeta. El tope nunca pasa de la RAM
 # total menos reserva_ram_mib; si lo pasa, se recorta y se avisa. El Manual, en «Cuánta memoria
@@ -208,7 +234,9 @@ tensores_en_cpu = []
 # ram_maxima_mib = 16384
 
 # RAM, en MiB, que se deja siempre al sistema y a los demás programas, para que el equipo no tire
-# del disco y se vuelva muy lento. El tope de RAM nunca la invade. Por defecto: 4096.
+# del disco y se vuelva muy lento. No la invaden ni el tope de RAM ni los expertos que se mueven de
+# fábrica. Un número escrito en expertos_en_cpu sí puede, y también "auto" si lo escribes y el
+# modelo no se cargaría de otra forma; en los dos casos se avisa. Por defecto: 4096.
 # reserva_ram_mib = 4096
 
 # Cuándo se suelta el modelo de la tarjeta entre encargos.
@@ -271,7 +299,8 @@ reserva_para_la_respuesta = 4096
 # Plazos máximos de espera HTTP con llama-server (en segundos).
 # La respuesta llega por trozos, según la genera el modelo.
 # tiempo_lectura_segundos es cuánto puede estar el motor sin mandar nada: mientras procesa una
-# conversación larga, o si se queda colgado. Por defecto: 600 (10 minutos).
+# conversación larga, o si se queda colgado. Por defecto: 600 (10 minutos). El banco espera lo mismo,
+# o el tiempo máximo por encargo si es mayor, a que el motor quede libre antes de cada encargo.
 # tiempo_total_respuesta_segundos es cuánto puede durar una respuesta entera, aunque vayan llegando
 # trozos. Por defecto: 600, holgado para respuestas extensas en hardware más modesto.
 # tiempo_escritura_segundos fija el tiempo para escribir la petición en el socket. Por defecto: 60.

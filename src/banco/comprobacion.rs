@@ -29,7 +29,7 @@ use super::mensajes;
 use super::puntuacion::HechosDeComprobaciones;
 use super::rastro::Rastro;
 use crate::error::{Error, Resultado};
-use crate::ficheros::{copiar_arbol, crear_carpeta};
+use crate::ficheros::{copiar_arbol, crear_carpeta, huella_de_las_lineas};
 use crate::orden_acotada::DesenlaceDeOrden;
 
 /// Las pruebas de cada encargo, junto a la ficha.
@@ -245,7 +245,10 @@ pub const PREFIJO_DE_LA_HUELLA: &str = "sha256:";
 /// Las cifras hexadecimales de una huella SHA-256.
 const CIFRAS_DE_LA_HUELLA: usize = 64;
 
-/// La huella de una `esperada` escrita como `sha256:<64 cifras hexadecimales>`, sin el prefijo;
+/// La huella de una `esperada` escrita como `sha256:<64 cifras hexadecimales>`, sin el prefijo: la
+/// de [`huella_de_las_lineas`]. Con ella, lo esperado no está escrito en ningún fichero que el
+/// código del modelo pudiera leer.
+///
 /// `None` si es el texto de lo esperado.
 pub fn huella_esperada(esperada: &str) -> Option<&str> {
     esperada.trim().strip_prefix(PREFIJO_DE_LA_HUELLA)
@@ -257,13 +260,6 @@ pub fn es_una_huella(huella: &str) -> bool {
         && huella
             .chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
-}
-
-/// La huella de unas líneas: SHA-256 de las líneas unidas con un salto de línea, sin salto al
-/// final, en hexadecimal y minúsculas. Es lo que va tras `sha256:` en una `esperada`: con ella, lo
-/// esperado no está escrito en ningún fichero que el código del modelo pudiera leer.
-pub fn huella_de_las_lineas(lineas: &[&str]) -> String {
-    crate::ficheros::huella_sha256_de_bytes(lineas.join("\n").as_bytes())
 }
 
 /// Las líneas de una `esperada`, sin los espacios de los lados y sin las vacías.

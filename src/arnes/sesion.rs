@@ -313,7 +313,17 @@ pub enum Preparacion {
     TiempoAgotado,
     /// No hay modelo con el que trabajar (falta su fichero o no cabe en la tarjeta), con el
     /// motivo: se sabe antes de lanzar nada, así que no se intenta.
-    SinModelo(String),
+    SinModelo(SinModelo),
+}
+
+/// Por qué no hay modelo con el que atender un encargo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinModelo {
+    pub motivo: String,
+    /// El modelo está, pero no entero: es partido y le falta alguna parte, o uno de sus ficheros está
+    /// cortado, también si es el único. Se arregla completándolo o volviendo a descargarlo, y no
+    /// buscando otro.
+    pub incompleto: bool,
 }
 
 /// Un único motor, el que devuelve `asegurar_motor`: todos los encargos van con él.

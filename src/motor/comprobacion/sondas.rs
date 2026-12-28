@@ -9,9 +9,15 @@ use crate::config::MotorConfig;
 use crate::motor::clave::ClaveDelMotor;
 use crate::motor::declaracion::{Declaracion, Parametro};
 use crate::motor::proceso::{self, CopiaDeLaSalida, EstadoServidor, Reparto, ServidorLocal};
+use crate::motor::topes::RamParaElModelo;
 use crate::motor::ventana::ventana_de_cada_conversacion;
-use crate::motor::{encaje, hardware, Mensaje, Motor, MotorLlama, Papel};
+use crate::motor::{encaje, hardware, mensajes, Mensaje, Motor, MotorLlama, Papel, Vigilancia};
 use crate::orden_acotada::{ejecutar_con_tope, DesenlaceDeOrden};
+use crate::plataforma::ejecutable_danado::{
+    le_falta_un_trozo_de_un_fichero, le_faltan_bibliotecas, lo_que_falta_en_el_sistema,
+    motivo_de_no_lanzarse, murio_de_golpe,
+};
+use crate::plataforma::ejecutable_de_linux;
 use crate::registro_tecnico::eventos::TipoDeRechazo;
 use crate::registro_tecnico::{EventoTecnico, RegistroTecnico};
 use std::path::Path;
@@ -74,6 +80,16 @@ impl RegistroTecnico for LineasVistas {
     }
 }
 
+/// Por qué un motor no llega ni a leer sus opciones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoEmpieza {
+    /// Lo que pasa y cómo reponer el motor, para la persona.
+    pub motivo: String,
+    /// Si es seguro que es de los ficheros o del sistema de este equipo: no hay nada que contarle al
+    /// autor.
+    pub es_de_sus_ficheros: bool,
+}
+
 /// Las sondas sobre un `llama-server` de verdad, lanzado con `config`.
 pub struct SondasDelMotor<'a> {
     config: &'a MotorConfig,
@@ -83,6 +99,7 @@ pub struct SondasDelMotor<'a> {
     servidor: Option<ServidorLocal>,
     copia: CopiaDeLaSalida,
     vistas: Arc<LineasVistas>,
+    no_empieza: Option<NoEmpieza>,
 }
 
 impl<'a> SondasDelMotor<'a> {
@@ -100,7 +117,22 @@ impl<'a> SondasDelMotor<'a> {
             servidor: None,
             copia: CopiaDeLaSalida::default(),
             vistas: Arc::default(),
+            no_empieza: None,
         }
+    }
+
+    /// Si el motor no se pudo lanzar o no llegó a leer sus opciones, por qué y cómo reponerlo.
+    pub fn por_que_no_empieza(&self) -> Option<&NoEmpieza> {
+        self.no_empieza.as_ref()
+    }
+
+    /// Guarda por qué el motor no empieza y devuelve su causa de la lista.
+    fn anotar_que_no_empieza(&mut self, motivo: String, es_de_sus_ficheros: bool) -> CausaDelFallo {
+        self.no_empieza = Some(NoEmpieza {
+            motivo,
+            es_de_sus_ficheros,
+        });
+        CausaDelFallo::NoArranca
     }
 
     fn url(&self) -> String {
@@ -130,7 +162,7 @@ impl<'a> SondasDelMotor<'a> {
     /// opción con su valor y, si todas valen, termina con 0 sin cargar el modelo. Así se prueba que
     /// las acepta de verdad, también las que la configuración no usa, sin cargar el modelo con un
     /// reparto que no es el suyo.
-    fn acepta_todas_las_opciones(&self) -> Result<(), CausaDelFallo> {
+    fn acepta_todas_las_opciones(&mut self) -> Result<(), CausaDelFallo> {
         let (probada, en_cpu) = con_todo_el_reparto(self.config);
         let mut linea = proceso::linea_de_arranque(
             &probada,
@@ -147,16 +179,41 @@ impl<'a> SondasDelMotor<'a> {
             .parent()
             .filter(|carpeta| !carpeta.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let desenlace = ejecutar_con_tope(
-            &programa,
-            &argumentos,
-            carpeta,
-            Duration::from_secs(self.config.espera_de_carga_segundos),
-        );
+        let desenlace = match ejecutable_de_linux::comprobar(self.binario) {
+            Ok(()) => ejecutar_con_tope(
+                &programa,
+                &argumentos,
+                carpeta,
+                Duration::from_secs(self.config.espera_de_carga_segundos),
+            ),
+            Err(causa) => DesenlaceDeOrden::NoSeLanzo(motivo_de_no_lanzarse(&causa)),
+        };
         match desenlace {
             DesenlaceDeOrden::Terminada { exito: true, .. } => Ok(()),
-            // Terminó con error al leer las opciones: alguna no la acepta.
-            DesenlaceDeOrden::Terminada { .. } => Err(CausaDelFallo::OpcionRechazada),
+            // No llegó a leer ninguna: sin sus bibliotecas no empieza.
+            DesenlaceDeOrden::Terminada { codigo, .. }
+                if le_faltan_bibliotecas(codigo) || le_falta_un_trozo_de_un_fichero(codigo) =>
+            {
+                Err(self.anotar_que_no_empieza(mensajes::motor_sin_bibliotecas(self.binario), true))
+            }
+            // Tampoco: se cayó antes de contestar, dañado o por algo del equipo.
+            DesenlaceDeOrden::Terminada { codigo, .. } if murio_de_golpe(codigo) => {
+                let motivo = mensajes::motor_que_muere_al_empezar(self.binario);
+                Err(self.anotar_que_no_empieza(motivo, false))
+            }
+            DesenlaceDeOrden::Terminada { errores, .. } => {
+                match lo_que_falta_en_el_sistema(&errores, Path::new(&programa)) {
+                    Some(dicho) => {
+                        let motivo = mensajes::motor_para_otro_sistema(self.binario, dicho);
+                        Err(self.anotar_que_no_empieza(motivo, true))
+                    }
+                    // Terminó con error al leer las opciones: alguna no la acepta.
+                    None => Err(CausaDelFallo::OpcionRechazada),
+                }
+            }
+            DesenlaceDeOrden::NoSeLanzo(motivo) => {
+                Err(self.anotar_que_no_empieza(mensajes::no_se_lanzo(self.binario, &motivo), true))
+            }
             _ => Err(CausaDelFallo::NoArranca),
         }
     }
@@ -186,7 +243,8 @@ impl Sondas for SondasDelMotor<'_> {
         let gpu = hardware::describir_gpu();
         // Quien empieza la comprobación ya miró que con esta configuración se carga
         // (`por_que_no_se_puede_empezar`); si entre tanto cambió la tarjeta, no se lanza nada.
-        let resolucion = encaje::resolver(self.config, self.modelo, gpu.as_ref(), None)
+        let ram = RamParaElModelo::nueva(self.config, hardware::describir_ram());
+        let resolucion = encaje::resolver(self.config, self.modelo, gpu.as_ref(), None, ram)
             .map_err(|_| CausaDelFallo::NoArranca)?;
         let reparto = Reparto {
             capas_gpu: resolucion.capas,
@@ -226,10 +284,10 @@ impl Sondas for SondasDelMotor<'_> {
     }
 
     fn tokenizar(&mut self) -> Result<u32, CausaDelFallo> {
-        match self
-            .cliente()
-            .contar_tokens(&[Mensaje::nuevo(Papel::Usuario, TEXTO_DE_PRUEBA)])
-        {
+        match self.cliente().contar_tokens(
+            &[Mensaje::nuevo(Papel::Usuario, TEXTO_DE_PRUEBA)],
+            &Vigilancia::ninguna(),
+        ) {
             Ok(Some(tokens)) => Ok(tokens),
             _ => Err(CausaDelFallo::TokenizacionFallida),
         }
@@ -664,6 +722,129 @@ mod pruebas {
             (Punto::Opciones, Estado::Falla(CausaDelFallo::NoArranca))
         );
         assert_eq!(comprobacion.puntos[1], (Punto::Salud, Estado::SinMirar));
+    }
+
+    /// Unas sondas con ese motor y un modelo de mentira, y lo que contesta el primer punto.
+    fn las_opciones_de(binario: &Path) -> (Result<(), CausaDelFallo>, Option<NoEmpieza>) {
+        let config = configuracion_de_prueba();
+        let modelo = binario.with_file_name("m.gguf");
+        let mut sondas =
+            SondasDelMotor::nuevas(&config, binario, &modelo, ClaveDelMotor::de_texto("c"));
+        let resultado = sondas.aceptar_opciones();
+        (resultado, sondas.por_que_no_empieza().cloned())
+    }
+
+    /// Un motor de mentira que termina con `codigo` sin decir nada.
+    fn guion_que_sale_con(carpeta: &Path, codigo: i32) -> std::path::PathBuf {
+        #[cfg(windows)]
+        let (ruta, guion) = (carpeta.join("motor.cmd"), format!("@exit {codigo}\r\n"));
+        #[cfg(not(windows))]
+        let (ruta, guion) = (
+            carpeta.join("motor.sh"),
+            format!("#!/bin/sh\nexit {codigo}\n"),
+        );
+        escribir_guion_ejecutable(&ruta, &guion);
+        ruta
+    }
+
+    /// Un motor sin sus bibliotecas, o que se cae al empezar, no llega a leer las opciones: no es
+    /// que rechace una, que haría descartar la compilación a la primera, y se dice cómo reponerlo.
+    #[test]
+    fn un_motor_que_no_empieza_no_es_que_rechace_una_opcion() {
+        #[cfg(windows)]
+        let (sin_bibliotecas, caido) = (
+            windows_sys::Win32::Foundation::STATUS_DLL_NOT_FOUND,
+            windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION,
+        );
+        #[cfg(not(windows))]
+        let (sin_bibliotecas, caido) = (127, 128 + 11);
+        for (codigo, dice, es_de_sus_ficheros) in [
+            (sin_bibliotecas, "falta alguna de las bibliotecas", true),
+            (caido, "se cayó nada más empezar", false),
+        ] {
+            let carpeta = tempfile::tempdir().unwrap();
+            let (resultado, no_empieza) =
+                las_opciones_de(&guion_que_sale_con(carpeta.path(), codigo));
+            assert_eq!(resultado, Err(CausaDelFallo::NoArranca), "{codigo}");
+            let no_empieza = no_empieza.unwrap();
+            assert!(no_empieza.motivo.contains(dice), "{no_empieza:?}");
+            assert!(
+                no_empieza.motivo.contains("--motor-anterior"),
+                "{no_empieza:?}"
+            );
+            assert_eq!(no_empieza.es_de_sus_ficheros, es_de_sus_ficheros);
+        }
+
+        // Uno que rechaza una opción no está dañado.
+        let rechaza = tempfile::tempdir().unwrap();
+        let (_, no_empieza) = las_opciones_de(&guion_que_rechaza(rechaza.path(), "--n-cpu-moe"));
+        assert_eq!(no_empieza, None);
+    }
+
+    /// En Linux, uno con una biblioteca cortada, que muere con `SIGBUS` (128 más 7), y uno que pide un
+    /// sistema más nuevo tampoco rechazan una opción, y no hay nada que contarle al autor.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn un_motor_con_una_biblioteca_cortada_o_de_otro_sistema_no_rechaza_una_opcion() {
+        let falta = "motor: /lib/libc.so.6: version `GLIBC_2.99' not found (required by motor)";
+        let raiz = tempfile::tempdir().unwrap();
+        let carpeta = raiz.path().join("mi: motor");
+        std::fs::create_dir(&carpeta).unwrap();
+        for (nombre, orden, dice) in [
+            (
+                "cortada",
+                "exit 135".to_string(),
+                "falta alguna de las bibliotecas",
+            ),
+            (
+                "otro",
+                format!("echo \"{}\" >&2; exit 1", falta.replace('`', "\\`")),
+                falta,
+            ),
+            (
+                "dos-puntos",
+                "echo \"$0: ${0%/*}/libf.so: version \\`V1' not found (required by $0)\" >&2; exit 1"
+                    .to_string(),
+                "version `V1' not found (required by ",
+            ),
+            (
+                "guion",
+                "m=${0%/*}/el-de-verdad; echo \"$m: ${0%/*}/libf.so: version \\`V1' not found \
+                 (required by $m)\" >&2; exit 1"
+                    .to_string(),
+                "el-de-verdad: ",
+            ),
+        ] {
+            let motor = carpeta.join(nombre);
+            escribir_guion_ejecutable(&motor, &format!("#!/bin/sh\n{orden}\n"));
+            let (resultado, no_empieza) = las_opciones_de(&motor);
+            assert_eq!(resultado, Err(CausaDelFallo::NoArranca), "{nombre}");
+            let no_empieza = no_empieza.unwrap();
+            assert!(no_empieza.motivo.contains(dice), "{no_empieza:?}");
+            assert!(no_empieza.es_de_sus_ficheros, "{no_empieza:?}");
+        }
+    }
+
+    /// Un `llama-server` dañado o de otro procesador no arranca, y se dice que lo está y cómo
+    /// reponerlo.
+    #[test]
+    fn un_motor_danado_dice_que_lo_esta() {
+        use crate::plataforma::ejecutable_danado::pruebas_apoyo::ejecutables_danados;
+        let reponer = if cfg!(windows) {
+            "-Rehacer -SinModelo"
+        } else {
+            "--rehacer --sin-modelo"
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        for danado in ejecutables_danados(carpeta.path()) {
+            let (resultado, no_empieza) = las_opciones_de(&danado);
+            assert_eq!(resultado, Err(CausaDelFallo::NoArranca), "{danado:?}");
+            let no_empieza = no_empieza.unwrap();
+            assert!(no_empieza.es_de_sus_ficheros, "{danado:?}");
+            let motivo = no_empieza.motivo;
+            assert!(motivo.contains("dañado o incompleto"), "{motivo}");
+            assert!(motivo.contains(reponer), "{motivo}");
+        }
     }
 
     /// Con otro servidor en el puerto no se lanza nada: contestaría él por el motor.

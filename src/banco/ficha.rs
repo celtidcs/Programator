@@ -120,7 +120,7 @@ pub struct Comprobacion {
     /// `OBSERVADO ` (`comprobacion::PREFIJO_DE_LO_OBSERVADO`), sin ese prefijo, en orden y una por
     /// línea. Lo compara Programator en su proceso, después de que la orden termine, y está en la
     /// ficha, que no se copia a la carpeta de pruebas. Puede ser el texto de esas líneas o su
-    /// huella, `sha256:` y la de [`crate::banco::comprobacion::huella_de_las_lineas`], como en las
+    /// huella, `sha256:` y la de [`crate::ficheros::huella_de_las_lineas`], como en las
     /// fichas de fábrica: con la huella, lo esperado no está escrito en ningún sitio, y una entrega
     /// que encuentre una copia de la ficha no saca de ella qué escribir.
     #[serde(default)]

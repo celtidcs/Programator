@@ -10,7 +10,7 @@ orden = "cargo build --quiet --tests"
 
 # Todas comparan con lo que observan las mismas pruebas sobre la entrega de referencia, con
 # entradas que salen de una semilla nueva en cada pasada: lo observado no se puede adivinar. Cada
-# rechazo va detrás de una entrada válida, así que ninguna la pasa una entrega que no resuelve nada.
+# rechazo va detrás de dos entradas válidas, así que ninguna la pasa una entrega que no resuelve nada.
 
 [[comprobaciones]]
 nombre = "caso_basico_del_enunciado"

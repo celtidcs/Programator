@@ -20,7 +20,7 @@ use crate::motor::compilacion::{
 };
 use crate::motor::ficha::{ruta_de_la_ficha, FichaDelMotor};
 use crate::orden_acotada::{ejecutar_con_tope, DesenlaceDeOrden};
-use crate::revision::descarga::{descargar, espacio_libre, Descarga, Fuente};
+use crate::revision::descarga::{descargar, enlazar, espacio_libre, Descarga, Fuente};
 
 /// Dónde publica llama.cpp los paquetes de cada compilación: `<esto>/<compilación>/<paquete>`.
 /// La misma dirección que usan los guiones de preparación (`$PublicacionesDeLlama`).
@@ -162,6 +162,7 @@ pub fn descargar_compilacion(
             margen_disco: MARGEN_DE_DISCO_EN_BYTES,
             avisar_cada: u64::MAX,
             espacio_libre: externos.espacio_libre,
+            enlazar: &enlazar,
         };
         descargar(&descarga, &mut |_| {}).map_err(|fallo| {
             Error::PuestaAlDiaDelMotor(mensajes::paquete_sin_bajar(paquete.nombre(), &fallo))

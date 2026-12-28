@@ -8,6 +8,7 @@
 //! - Compone el resumen de lo leído describiendo hasta qué latido se leyó cada buzón ajeno.
 
 use super::decisiones::{avisa_sin_entrega, EntregaPedida, VERBO_DE_PROPUESTA};
+use super::SinModelo;
 use crate::protocolo::ResumenLeido;
 
 /// Las herramientas con que el modelo entrega, como se nombran en los avisos: «publicar» o
@@ -401,8 +402,17 @@ pub(super) fn mensaje_encargo_cerrado(de: &str, motivo: &str) -> String {
     )
 }
 
-/// La respuesta a un encargo para el que no hay modelo con el que trabajar.
-pub(super) fn aviso_sin_modelo(motivo: &str) -> String {
+/// La respuesta a un encargo para el que no hay modelo con el que trabajar. Si está a medias, porque
+/// le faltan partes o porque un fichero está cortado, no se aconseja buscar otro: el motivo ya dice
+/// cómo arreglarlo.
+pub(super) fn aviso_sin_modelo(sin_modelo: &SinModelo) -> String {
+    let motivo = &sin_modelo.motivo;
+    if sin_modelo.incompleto {
+        return format!(
+            "⚠️ No he atendido este encargo: {motivo}. Este encargo queda cerrado: cuando el modelo \
+             esté entero, vuelve a pedirlo."
+        );
+    }
     format!(
         "⚠️ No he atendido este encargo: {motivo}. Programator no descarga modelos por su cuenta. \
          La revisión de modelos busca los que caben en esta tarjeta, los descarga y los prueba en \
@@ -414,7 +424,14 @@ pub(super) fn aviso_sin_modelo(motivo: &str) -> String {
 }
 
 /// La línea de la terminal cuando un encargo se cierra porque no hay modelo con el que trabajar.
-pub(super) fn mensaje_encargo_sin_modelo(de: &str, motivo: &str) -> String {
+pub(super) fn mensaje_encargo_sin_modelo(de: &str, sin_modelo: &SinModelo) -> String {
+    let motivo = &sin_modelo.motivo;
+    if sin_modelo.incompleto {
+        return format!(
+            "⛔ El encargo de «{de}» no se atiende: {motivo}. Se le ha respondido que lo vuelva a \
+             pedir cuando el modelo esté entero."
+        );
+    }
     format!(
         "⛔ El encargo de «{de}» no se atiende: {motivo}. Se le ha respondido que pida «{}» en la \
          carpeta donde está instalado Programator.",

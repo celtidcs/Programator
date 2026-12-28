@@ -3,9 +3,9 @@
 //! cada módulo hablando de una sola cosa.
 
 use super::super::tipos_tensor::{bytes_de_tensor, tipo_tensor};
+use super::error_gguf;
 use super::lector::LectorAcotado;
 use super::mensajes;
-use super::{error_gguf, Cabecera};
 use crate::error::Resultado;
 use std::io::Read;
 use std::path::Path;
@@ -74,10 +74,22 @@ pub struct PesoDelModelo {
     /// Bytes de todo lo que no pertenece a ninguna capa: embeddings, salida y normalización final.
     /// Sale de `tensores`.
     pub fuera_de_capa: u64,
-    /// Posición del primer byte del bloque de datos.
+    /// Bytes que van delante del bloque de datos: en un fichero, la posición de su primer byte; en
+    /// un modelo partido, la suma de los de todas sus partes.
     pub inicio_datos: u64,
-    /// Byte siguiente al último tensor, medido desde `inicio_datos`.
+    /// Byte siguiente al último tensor, medido desde `inicio_datos`; en un modelo partido, la suma
+    /// de los de todas sus partes.
     pub fin_datos: u64,
+}
+
+/// La tabla de tensores de un fichero, que puede ser un modelo entero o una de sus partes.
+pub(super) struct TablaDeTensores {
+    /// Cada tensor, en el orden de la tabla.
+    pub(super) tensores: Vec<TensorDelModelo>,
+    /// Posición del primer byte del bloque de datos.
+    pub(super) inicio_datos: u64,
+    /// Byte siguiente al último tensor, medido desde `inicio_datos`.
+    pub(super) fin_datos: u64,
 }
 
 /// Los tensores de la capa de entrada, que llama.cpp deja siempre en la memoria del equipo: los de
@@ -104,6 +116,19 @@ const TENSOR_DE_LA_SALIDA: &str = "output.weight";
 const TENSOR_DE_LOS_EMBEDDINGS: &str = "token_embd.weight";
 
 impl PesoDelModelo {
+    /// El peso del modelo que forman las tablas de todos sus ficheros, en orden. Las capas se suman
+    /// al final porque los tensores de una pueden estar en varias partes.
+    pub(super) fn de_las_tablas(tablas: Vec<TablaDeTensores>) -> Self {
+        let mut pesos = PesoDelModelo::default();
+        for tabla in tablas {
+            pesos.inicio_datos = pesos.inicio_datos.saturating_add(tabla.inicio_datos);
+            pesos.fin_datos = pesos.fin_datos.saturating_add(tabla.fin_datos);
+            pesos.tensores.extend(tabla.tensores);
+        }
+        (pesos.por_capa, pesos.fuera_de_capa) = agregar_por_capa(&pesos.tensores);
+        pesos
+    }
+
     /// Bytes de la capa de entrada, que se queda siempre en la memoria del equipo.
     pub fn bytes_de_la_entrada(&self) -> u64 {
         self.tensores
@@ -204,14 +229,20 @@ fn agregar_por_capa(tensores: &[TensorDelModelo]) -> (Vec<u64>, u64) {
     (por_capa, fuera_de_capa)
 }
 
-/// Lee la tabla de tensores que sigue a la cabecera y devuelve el peso de cada capa. Sigue sin
-/// tocar un solo byte de los pesos: se detiene donde empieza el bloque de datos.
+/// Lee la tabla de `numero_tensores` tensores que sigue a la cabecera. Sigue sin tocar un solo byte
+/// de los pesos: se detiene donde empieza el bloque de datos.
+///
+/// `alineacion` es la que declara este mismo fichero, que es la que usa el motor en cada parte;
+/// `numero_capas`, las que declara el modelo, que en uno partido solo lo dice la primera.
 pub(super) fn leer_tensores_de<R: Read>(
     lector: &mut LectorAcotado<R>,
-    cabecera: &Cabecera,
+    numero_tensores: u64,
+    alineacion: Option<u64>,
+    numero_capas: Option<u64>,
     ruta: &Path,
-) -> Resultado<PesoDelModelo> {
-    let mut pesos = PesoDelModelo::default();
+) -> Resultado<TablaDeTensores> {
+    let mut tensores = Vec::new();
+    let mut fin_datos = 0u64;
 
     // `LIMITE_NUMERO_TENSORES` acota cuántos tensores hay, no qué índice de capa declara cada
     // uno: un solo tensor llamado «blk.4000000000.w» pasaría ese límite igual y provocaría un
@@ -232,13 +263,11 @@ pub(super) fn leer_tensores_de<R: Read>(
     // desbordamiento de capacidad en vez de que la guarda lo rechace antes; con el recorte, el
     // tope nunca pasa de `LIMITE_NUMERO_TENSORES` y la guarda atrapa el índice mucho antes de
     // llegar al `resize`.
-    let tope_capas = cabecera
-        .metadatos
-        .numero_capas
+    let tope_capas = numero_capas
         .unwrap_or(LIMITE_NUMERO_TENSORES)
         .min(LIMITE_NUMERO_TENSORES);
 
-    for _ in 0..cabecera.numero_tensores {
+    for _ in 0..numero_tensores {
         let nombre = lector.leer_cadena(ruta)?;
         let numero_dimensiones = lector.leer_u32(ruta)?;
         if numero_dimensiones > LIMITE_DIMENSIONES {
@@ -263,7 +292,7 @@ pub(super) fn leer_tensores_de<R: Read>(
         let fin = desplazamiento
             .checked_add(bytes)
             .ok_or_else(|| error_gguf(ruta, mensajes::desplazamiento_desbordado(&nombre)))?;
-        pesos.fin_datos = pesos.fin_datos.max(fin);
+        fin_datos = fin_datos.max(fin);
 
         let capa = capa_de(&nombre);
         if let Some(capa) = capa {
@@ -273,36 +302,32 @@ pub(super) fn leer_tensores_de<R: Read>(
             if capa as u64 >= tope_capas {
                 return Err(error_gguf(
                     ruta,
-                    mensajes::capa_de_mas(
-                        &nombre,
-                        capa,
-                        cabecera.metadatos.numero_capas,
-                        LIMITE_NUMERO_TENSORES,
-                    ),
+                    mensajes::capa_de_mas(&nombre, capa, numero_capas, LIMITE_NUMERO_TENSORES),
                 ));
             }
         }
-        pesos.tensores.push(TensorDelModelo {
+        tensores.push(TensorDelModelo {
             nombre,
             bytes,
             capa,
         });
     }
-    (pesos.por_capa, pesos.fuera_de_capa) = agregar_por_capa(&pesos.tensores);
 
-    let alineacion = cabecera
-        .metadatos
-        .alineacion
+    let alineacion = alineacion
         .filter(|a| *a > 0)
         .unwrap_or(ALINEACION_POR_DEFECTO);
     // La alineación la dice el fichero: una que llevaría el comienzo de los datos más allá de
     // un u64 es un fichero roto, no una cifra que redondear.
-    pesos.inicio_datos = lector
+    let inicio_datos = lector
         .posicion()
         .checked_next_multiple_of(alineacion)
         .ok_or_else(|| error_gguf(ruta, mensajes::alineacion_desbordada(alineacion)))?;
 
-    Ok(pesos)
+    Ok(TablaDeTensores {
+        tensores,
+        inicio_datos,
+        fin_datos,
+    })
 }
 
 /// Constructores de GGUF sintéticos. Existe solo en compilación de pruebas —no es API del
@@ -310,12 +335,13 @@ pub(super) fn leer_tensores_de<R: Read>(
 /// también necesitan un fichero que leer.
 #[cfg(test)]
 pub(crate) mod pruebas_apoyo {
-    use super::{bytes_de_tensor, tipo_tensor};
+    use super::{bytes_de_tensor, tipo_tensor, ALINEACION_POR_DEFECTO};
     use std::io::Write;
 
     /// Tipos de valor GGUF que la utilidad de pruebas sabe escribir. Cubre los doce tipos de la
     /// especificación (0-12, sin el 9 salvo como wrapper de array) más el caso «cadena con
     /// longitud falsa», que se usa para simular ataques.
+    #[derive(Clone)]
     pub(crate) enum ValorPrueba {
         U8(u8),
         I8(i8),
@@ -426,6 +452,7 @@ pub(crate) mod pruebas_apoyo {
     }
 
     /// Un tensor tal y como lo escribe la utilidad de pruebas.
+    #[derive(Clone)]
     pub(crate) struct TensorPrueba {
         pub(crate) nombre: String,
         pub(crate) dimensiones: Vec<u64>,
@@ -485,6 +512,78 @@ pub(crate) mod pruebas_apoyo {
         let mut fichero = std::fs::File::create(&ruta).unwrap();
         fichero.write_all(bytes).unwrap();
         (carpeta, ruta)
+    }
+
+    /// Un fichero de un modelo partido, con las claves y los tensores que va a llevar.
+    pub(crate) struct ParteDePrueba {
+        pub(crate) fichero: String,
+        pub(crate) pares: Vec<(&'static str, ValorPrueba)>,
+        pub(crate) tensores: Vec<TensorPrueba>,
+    }
+
+    impl ParteDePrueba {
+        /// Cambia el valor de una clave, o la quita con `None`.
+        pub(crate) fn poner(&mut self, clave: &'static str, valor: Option<ValorPrueba>) {
+            self.pares.retain(|(otra, _)| *otra != clave);
+            self.pares.extend(valor.map(|valor| (clave, valor)));
+        }
+
+        /// La que declara la propia parte, o la de la especificación.
+        fn alineacion(&self) -> u64 {
+            self.pares
+                .iter()
+                .find_map(|(clave, valor)| match (*clave, valor) {
+                    ("general.alignment", ValorPrueba::U32(alineacion)) => Some(*alineacion),
+                    _ => None,
+                })
+                .map_or(ALINEACION_POR_DEFECTO, u64::from)
+        }
+    }
+
+    /// Parte un modelo como `llama-gguf-split`: `reparto` dice cuántos tensores van a cada fichero,
+    /// los metadatos van solo en el primero y las claves `split.*`, en todos.
+    pub(crate) fn partir(
+        pares: &[(&'static str, ValorPrueba)],
+        tensores: &[TensorPrueba],
+        reparto: &[usize],
+    ) -> Vec<ParteDePrueba> {
+        assert_eq!(reparto.iter().sum::<usize>(), tensores.len());
+        let mut quedan = tensores;
+        reparto
+            .iter()
+            .enumerate()
+            .map(|(numero, cuantos)| {
+                let (suyos, resto) = quedan.split_at(*cuantos);
+                quedan = resto;
+                let mut de_la_parte = if numero == 0 { pares.to_vec() } else { vec![] };
+                de_la_parte.extend([
+                    ("split.no", ValorPrueba::U16(numero as u16)),
+                    ("split.count", ValorPrueba::U16(reparto.len() as u16)),
+                    (
+                        "split.tensors.count",
+                        ValorPrueba::I32(tensores.len() as i32),
+                    ),
+                ]);
+                ParteDePrueba {
+                    fichero: format!("modelo-{:05}-of-{:05}.gguf", numero + 1, reparto.len()),
+                    pares: de_la_parte,
+                    tensores: suyos.to_vec(),
+                }
+            })
+            .collect()
+    }
+
+    /// Escribe las partes en una carpeta temporal y devuelve la ruta de la primera.
+    pub(crate) fn escribir_partes(
+        partes: &[ParteDePrueba],
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
+        let carpeta = tempfile::tempdir().unwrap();
+        for parte in partes {
+            let bytes = fichero_con_tensores(&parte.pares, &parte.tensores, parte.alineacion());
+            std::fs::write(carpeta.path().join(&parte.fichero), bytes).unwrap();
+        }
+        let primera = carpeta.path().join(&partes[0].fichero);
+        (carpeta, primera)
     }
 
     pub(crate) fn pares_llama_completos() -> Vec<(&'static str, ValorPrueba)> {

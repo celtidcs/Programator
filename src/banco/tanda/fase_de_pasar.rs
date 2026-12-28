@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::arnes_del_banco::ArnesDelBanco;
-use super::datos_de_la_tanda::{carpeta_de_la_tanda, datos_de_la_tanda, Medido};
+use super::carpeta_nueva::abrir_la_carpeta_de_la_tanda;
+use super::datos_de_la_tanda::{datos_de_la_tanda, Medido};
 use super::recorrido::{pasar_encargos, Recorrido};
 use super::{Pasado, CARPETA_DE_TRABAJO};
 use crate::banco::comprobacion::local::CARPETA_DE_COMPROBACION;
@@ -20,7 +21,8 @@ use crate::banco::pasadas::{self, PasadaGuardada, PasadasDeTanda};
 use crate::banco::resultados::DatosDeTanda;
 use crate::config::{Config, Muestreo};
 use crate::error::{Error, Resultado};
-use crate::ficheros::{crear_carpeta, huella_sha256};
+use crate::ficheros::crear_carpeta;
+use crate::motor::carpeta_de_modelos::{bytes_del_modelo, huella_del_modelo};
 use crate::motor::proceso::ServidorLocal;
 use crate::motor::version_del_motor::compilacion_del_motor;
 use crate::motores::preparar::{
@@ -64,13 +66,13 @@ pub(super) fn pasar_con_el_motor<'a>(
     let (ruta_modelo, nombre_modelo) = modelo_que_se_mide(config)?;
 
     let ahora = crate::calendario::ahora_local();
-    let carpeta = carpeta_de_la_tanda(carpeta_banco, &ahora, &nombre_modelo);
+    let carpeta = abrir_la_carpeta_de_la_tanda(carpeta_banco, &ahora, &nombre_modelo)?;
     let trabajo = carpeta.join(CARPETA_DE_TRABAJO);
     crear_carpeta(&trabajo)?;
     contar_el_inicio(encargos, banco, lugar, &carpeta, terminal);
 
-    terminal.avisar(&mensajes::mensaje_calculando_huella(&ruta_modelo));
-    let huella = huella_sha256(&ruta_modelo)?;
+    let huella = huella_que_se_guarda(&ruta_modelo, terminal)?;
+    let tamano = bytes_del_modelo(&ruta_modelo).ok();
     let binario = config.ruta_del_motor().map(|motor| motor.ruta);
     let compilacion = compilacion_del_motor(binario.as_deref());
 
@@ -89,7 +91,9 @@ pub(super) fn pasar_con_el_motor<'a>(
         Medido {
             modelo: nombre_modelo,
             huella_sha256: huella,
+            tamano,
             compilacion_motor: compilacion,
+            encargos: encargos.len(),
             carga: carga.as_ref(),
         },
         version,
@@ -111,6 +115,8 @@ pub(super) fn pasar_con_el_motor<'a>(
             encargos,
             semillas: &banco.semillas,
             carpeta_de_trabajo: &trabajo,
+            // Lo que ya se espera a que cargue o, si es más, a que dé señales de vida.
+            espera_del_motor: tope.max(Duration::from_secs(config.motor.tiempo_lectura_segundos)),
         },
         &arnes.preparacion(config, &banco.buzon_que_encarga, tope),
         &arnes.ajustes(config, terminal),
@@ -142,15 +148,21 @@ pub(super) fn pasar_con_el_motor<'a>(
 /// La ruta del modelo que mide la tanda y el nombre con que se guarda. Sin `motor.modelo` no hay
 /// qué medir.
 fn modelo_que_se_mide(config: &Config) -> Resultado<(PathBuf, String)> {
-    let Some(modelo) = &config.motor.modelo else {
+    let Some(modelo) = config.ruta_del_modelo() else {
         return Err(Error::ConfiguracionDelMotor(
             crate::banco::mensajes::banco_sin_modelo(),
         ));
     };
-    let ruta_modelo = config.resolver(modelo);
-    let nombre_modelo = crate::motor::fichero_de_modelo::nombre_de_modelo(&ruta_modelo)
-        .unwrap_or_else(|| modelo.clone());
-    Ok((ruta_modelo, nombre_modelo))
+    let nombre_modelo = crate::motor::fichero_de_modelo::nombre_de_modelo(&modelo.ruta)
+        .unwrap_or_else(|| modelo.ruta.display().to_string());
+    Ok((modelo.ruta, nombre_modelo))
+}
+
+/// La huella con que la tanda y el registro conocen el modelo de `ruta`, el de [`modelo_que_se_mide`].
+/// Avisa antes: con un modelo grande tarda.
+fn huella_que_se_guarda(ruta: &Path, terminal: &dyn Terminal) -> Resultado<String> {
+    terminal.avisar(&mensajes::mensaje_calculando_huella(ruta));
+    huella_del_modelo(ruta)
 }
 
 /// El muestreo de la configuración con la semilla dada y la temperatura del banco.
@@ -191,11 +203,7 @@ fn cargar_el_motor(
 ) -> Resultado<Option<Carga>> {
     match cargar_midiendo(config, muestreo, servidor, tope, reloj, terminal)? {
         DesenlaceDeCarga::Listo(carga) => {
-            terminal.decir(&mensajes::mensaje_motor_cargado(
-                carga.capas,
-                carga.vram_mib,
-                carga.duracion,
-            ));
+            contar_la_carga(&carga, terminal);
             Ok(Some(carga))
         }
         DesenlaceDeCarga::Ajeno => {
@@ -203,5 +211,88 @@ fn cargar_el_motor(
             Ok(None)
         }
         DesenlaceDeCarga::TiempoAgotado => Err(Error::Banco(mensajes::mensaje_carga_agotada(tope))),
+    }
+}
+
+fn contar_la_carga(carga: &Carga, terminal: &dyn Terminal) {
+    terminal.decir(&mensajes::mensaje_motor_cargado(
+        carga.capas,
+        &carga.reparto,
+        carga.vram_mib,
+        carga.duracion,
+    ));
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::ficheros::huella_sha256;
+    use crate::motor::encaje::RepartoMedido;
+    use crate::motor::partes::huella_del_conjunto;
+    use crate::terminal::TerminalDeMentira;
+
+    #[test]
+    fn al_cargar_se_cuenta_lo_que_se_quedo_en_la_ram() {
+        let terminal = TerminalDeMentira::default();
+        let carga = Carga {
+            capas: Some(20),
+            reparto: RepartoMedido {
+                ffn_en_cpu: 3,
+                ..Default::default()
+            },
+            vram_mib: None,
+            vram_calculada_mib: None,
+            vram_libre_antes_mib: None,
+            duracion: Duration::from_secs(4),
+            tarjeta: None,
+        };
+        contar_la_carga(&carga, &terminal);
+        let (_, texto) = terminal.capturado().remove(0);
+        assert!(texto.contains("la FFN de las 3 primeras capas"), "{texto}");
+    }
+
+    /// Las dos paran al no encontrar el modelo, con su carpeta ya abierta: así no hace falta motor. Da
+    /// igual si cambia el minuto entre una y otra: tienen que quedar dos.
+    #[test]
+    fn dos_tandas_seguidas_abren_dos_carpetas() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let toml = carpeta.path().join("programator.toml");
+        std::fs::write(&toml, "[motor]\nmodelo = \"no-esta.gguf\"\n").unwrap();
+        let config = Config::cargar(&toml).unwrap();
+        let el_banco = BancoCargado {
+            carpeta: carpeta.path(),
+            config: &ConfigBanco::default(),
+            encargos: &[],
+            lugar: &LugarElegido::Ninguno,
+        };
+        for _ in 0..2 {
+            let mut reloj = crate::reloj::RelojReal::desde_ahora();
+            let terminal = TerminalDeMentira::default();
+            assert!(pasar_con_el_motor(&config, el_banco, "0", &mut reloj, &terminal).is_err());
+        }
+        let resultados = carpeta.path().join(super::super::CARPETA_DE_RESULTADOS);
+        assert_eq!(std::fs::read_dir(resultados).unwrap().count(), 2);
+    }
+
+    /// La tanda se guarda con el nombre y la huella del modelo, no con los de una de sus partes.
+    #[test]
+    fn de_un_partido_se_mide_el_modelo_y_no_una_parte() {
+        let carpeta = tempfile::tempdir().unwrap();
+        for parte in ["p-00001-of-00002.gguf", "p-00002-of-00002.gguf"] {
+            std::fs::write(carpeta.path().join(parte), parte).unwrap();
+        }
+        let toml = carpeta.path().join("programator.toml");
+        std::fs::write(&toml, "[motor]\nmodelo = \"p-00002-of-00002.gguf\"\n").unwrap();
+        let config = Config::cargar(&toml).unwrap();
+        let (ruta, nombre) = modelo_que_se_mide(&config).unwrap();
+        assert_eq!(ruta, carpeta.path().join("p-00001-of-00002.gguf"));
+        assert_eq!(nombre, "p");
+
+        let segunda = carpeta.path().join("p-00002-of-00002.gguf");
+        let de_las_dos = [ruta.as_path(), segunda.as_path()].map(|f| huella_sha256(f).unwrap());
+        assert_eq!(
+            huella_que_se_guarda(&ruta, &TerminalDeMentira::default()).unwrap(),
+            huella_del_conjunto(&de_las_dos)
+        );
     }
 }

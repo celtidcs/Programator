@@ -11,7 +11,8 @@
 //! `SERVER_TASK_TYPE_CANCEL` para la tarea
 //! (`server-queue.cpp:628`, https://github.com/ggml-org/llama.cpp/tree/b13368/tools/server). La
 //! conexión se cierra con
-//! `Agent::shutdown` de `ureq` 3, que corta también un cuerpo de respuesta que se está leyendo
+//! `Agent::shutdown` de `ureq` 3, que corta tanto una petición que espera las cabeceras como un
+//! cuerpo de respuesta que se está leyendo
 //! (https://docs.rs/ureq/3.5.2/ureq/struct.Agent.html#method.shutdown).
 
 use std::time::Duration;
@@ -156,26 +157,37 @@ impl MotorLlama {
             .con_tiempos_espera(tiempo_lectura, TIEMPO_ESCRITURA_POR_DEFECTO)
     }
 
+    /// Hace una petición en otro hilo y espera lo que dé, vigilando ya desde aquí: un motor colgado,
+    /// o que sigue con otra tarea, puede no contestar en mucho tiempo. `hablar` manda el cuerpo y
+    /// lee lo que haga falta antes de volver.
+    fn pedir_vigilando<T: Send + 'static>(
+        &mut self,
+        ruta: &str,
+        cuerpo: serde_json::Value,
+        vigilancia: &Vigilancia,
+        hablar: fn(PeticionConCuerpo, &serde_json::Value) -> Result<T, String>,
+    ) -> Resultado<T> {
+        let mut peticion = self.agente.post(&format!("{}{ruta}", self.url_base));
+        if let Some(clave) = &self.clave {
+            peticion = peticion.header(super::proceso::CABECERA_DE_LA_CLAVE, &clave.cabecera());
+        }
+        let llegada = escucha::en_otro_hilo(move || hablar(peticion, &cuerpo));
+        match escucha::esperar(&llegada, vigilancia) {
+            Ok(contestacion) => contestacion.map_err(Error::MotorSinRespuesta),
+            Err(corte) => Err(self.cortar(corte)),
+        }
+    }
+
     /// Una petición JSON corta al servidor, con la clave si la hay, que devuelve el cuerpo JSON
     /// de la respuesta. Un código de error es un fallo con el motivo del rechazo, y queda como
     /// último rechazo.
     fn pedir_json(
         &mut self,
         ruta: &str,
-        cuerpo: &serde_json::Value,
+        cuerpo: serde_json::Value,
+        vigilancia: &Vigilancia,
     ) -> Resultado<serde_json::Value> {
-        let mut peticion = self.agente.post(&format!("{}{ruta}", self.url_base));
-        if let Some(clave) = &self.clave {
-            peticion = peticion.header(super::proceso::CABECERA_DE_LA_CLAVE, &clave.cabecera());
-        }
-        let mut respuesta = peticion
-            .send_json(cuerpo)
-            .map_err(|fallo| Error::MotorSinRespuesta(fallo.to_string()))?;
-        let estado = respuesta.status();
-        let texto = respuesta
-            .body_mut()
-            .read_to_string()
-            .map_err(|fallo| Error::MotorSinRespuesta(fallo.to_string()))?;
+        let (estado, texto) = self.pedir_vigilando(ruta, cuerpo, vigilancia, mandar_y_leer)?;
         if estado.is_client_error() || estado.is_server_error() {
             self.ultimo_rechazo = Some(rechazo_de(estado.as_u16(), &texto));
             return Err(Error::MotorSinRespuesta(motivo_del_rechazo(
@@ -524,7 +536,7 @@ pub(crate) fn motivo_del_error_en_el_flujo(error: &serde_json::Value) -> String 
 /// El error con que termina una respuesta que se dejó de esperar.
 fn error_del_corte(corte: Corte, tiempos: &Tiempos) -> Error {
     match corte {
-        Corte::Cancelada(quien) => Error::MotorCancelado(quien),
+        Corte::Pedido(motivo) => motivo.into(),
         Corte::Silencio => Error::MotorSinRespuesta(super::mensajes::silencio_del_motor(
             tiempos.lectura.as_secs(),
         )),
@@ -533,6 +545,60 @@ fn error_del_corte(corte: Corte, tiempos: &Tiempos) -> Error {
         )),
         Corte::Fallo(motivo) => Error::MotorSinRespuesta(motivo),
     }
+}
+
+/// Lo que contesta el motor a una petición, antes de leer la respuesta.
+enum Contestacion {
+    /// Un código de error, con el cuerpo que dice por qué.
+    Rechazada { estado: u16, cuerpo: String },
+    /// La respuesta empieza: qué forma tiene y de dónde se lee.
+    Empieza {
+        forma: Forma,
+        lector: ureq::BodyReader<'static>,
+    },
+}
+
+/// Una petición lista para mandarle el cuerpo.
+type PeticionConCuerpo = ureq::RequestBuilder<ureq::typestate::WithBody>;
+
+/// Manda la petición y lee la respuesta entera: el código y el cuerpo.
+fn mandar_y_leer(
+    peticion: PeticionConCuerpo,
+    cuerpo: &serde_json::Value,
+) -> Result<(ureq::http::StatusCode, String), String> {
+    let mut respuesta = peticion
+        .send_json(cuerpo)
+        .map_err(|fallo| fallo.to_string())?;
+    let texto = respuesta
+        .body_mut()
+        .read_to_string()
+        .map_err(|fallo| fallo.to_string())?;
+    Ok((respuesta.status(), texto))
+}
+
+/// Manda la petición y espera las cabeceras; de un rechazo, también el cuerpo. No vuelve hasta que
+/// el motor contesta o se corta la conexión, así que va en su propio hilo.
+fn mandar(peticion: PeticionConCuerpo, cuerpo: &serde_json::Value) -> Result<Contestacion, String> {
+    let mut respuesta = peticion
+        .send_json(cuerpo)
+        .map_err(|fallo| fallo.to_string())?;
+    let estado = respuesta.status();
+    if estado.is_client_error() || estado.is_server_error() {
+        return Ok(Contestacion::Rechazada {
+            estado: estado.as_u16(),
+            cuerpo: respuesta.body_mut().read_to_string().unwrap_or_default(),
+        });
+    }
+    let forma = Forma::segun_el_tipo(
+        respuesta
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+    );
+    Ok(Contestacion::Empieza {
+        forma,
+        lector: respuesta.into_body().into_reader(),
+    })
 }
 
 impl MotorLlama {
@@ -551,34 +617,23 @@ impl MotorLlama {
             cache,
         );
 
-        let mut peticion =
-            self.agente
-                .post(&format!("{}{}", self.url_base, super::RUTA_CONVERSACION));
-        if let Some(clave) = &self.clave {
-            peticion = peticion.header(super::proceso::CABECERA_DE_LA_CLAVE, &clave.cabecera());
-        }
-        let mut respuesta = peticion
-            .send_json(&cuerpo)
-            .map_err(|fallo| Error::MotorSinRespuesta(fallo.to_string()))?;
+        // Las cabeceras pueden tardar tanto como la respuesta: un motor que sigue con otra tarea
+        // no las manda hasta soltarla.
+        let contestacion =
+            self.pedir_vigilando(super::RUTA_CONVERSACION, cuerpo, vigilancia, mandar)?;
 
         // El rechazo por ventana llega como un 400 más, y su código no dice nada: lo que lo
         // distingue está en el cuerpo. Traducirlo aquí es lo que evita que un desbordamiento se
         // vea desde fuera como «el arnés ha dejado de atender»: sin el cuerpo, solo quedaría un
         // código que se repite en cada reintento sin decir por qué.
-        let estado = respuesta.status();
-        if estado.is_client_error() || estado.is_server_error() {
-            let cuerpo_error = respuesta.body_mut().read_to_string().unwrap_or_default();
-            self.ultimo_rechazo = Some(rechazo_de(estado.as_u16(), &cuerpo_error));
-            return Err(error_del_rechazo(estado.as_u16(), &cuerpo_error));
-        }
-
-        let forma = Forma::segun_el_tipo(
-            respuesta
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok()),
-        );
-        let lineas = escucha::leer_en_otro_hilo(respuesta.into_body().into_reader());
+        let (forma, lector) = match contestacion {
+            Contestacion::Empieza { forma, lector } => (forma, lector),
+            Contestacion::Rechazada { estado, cuerpo } => {
+                self.ultimo_rechazo = Some(rechazo_de(estado, &cuerpo));
+                return Err(error_del_rechazo(estado, &cuerpo));
+            }
+        };
+        let lineas = escucha::leer_en_otro_hilo(lector);
         let plazos = Plazos {
             silencio: self.tiempos.lectura,
             total: self.tiempos.total,
@@ -588,18 +643,22 @@ impl MotorLlama {
             &lineas,
             Reconstruccion::nueva(forma),
             &plazos,
-            vigilancia.cancelada,
+            vigilancia.cortar,
         );
         let json = match escuchada {
             Ok(reconstruccion) => reconstruccion.respuesta()?,
-            Err(corte) => {
-                self.cortar_la_conexion();
-                return Err(error_del_corte(corte, &self.tiempos));
-            }
+            Err(corte) => return Err(self.cortar(corte)),
         };
 
         self.ultimo_consumo = super::consumo::interpretar_consumo(&json);
         interpretar_respuesta(&json)
+    }
+
+    /// Deja de esperar la respuesta: cierra la conexión, con lo que acaba el hilo que la lee, y da
+    /// el error que lo cuenta.
+    fn cortar(&mut self, corte: Corte) -> Error {
+        self.cortar_la_conexion();
+        error_del_corte(corte, &self.tiempos)
     }
 }
 
@@ -638,13 +697,26 @@ impl Motor for MotorLlama {
         super::proceso::hay_servidor_url(&self.url_base, self.clave.as_ref())
     }
 
+    fn sigue_escuchando(&mut self) -> bool {
+        super::proceso::alguien_escucha(&self.url_base)
+    }
+
+    fn ocupado(&mut self) -> bool {
+        super::proceso::sin_sitio_libre(&self.url_base, self.clave.as_ref())
+    }
+
     /// La cuenta exacta, en dos peticiones: la plantilla del modelo aplicada a la conversación y
     /// sus herramientas, y los tokens de ese texto (`motor::cuenta`).
-    fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[Mensaje],
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Option<u32>> {
         self.ultimo_rechazo = None;
         let plantilla = self.pedir_json(
             super::cuenta::RUTA_DE_LA_PLANTILLA,
-            &super::cuenta::cuerpo_de_la_plantilla(conversacion, &self.herramientas),
+            super::cuenta::cuerpo_de_la_plantilla(conversacion, &self.herramientas),
+            vigilancia,
         )?;
         let prompt = super::cuenta::prompt_de(&plantilla).ok_or_else(|| {
             Error::MotorSinRespuesta(super::mensajes::respuesta_sin_campo(
@@ -654,7 +726,8 @@ impl Motor for MotorLlama {
         })?;
         let tokens = self.pedir_json(
             super::cuenta::RUTA_DE_LA_TOKENIZACION,
-            &super::cuenta::cuerpo_de_la_tokenizacion(prompt),
+            super::cuenta::cuerpo_de_la_tokenizacion(prompt),
+            vigilancia,
         )?;
         super::cuenta::cuenta_de(&tokens).map(Some).ok_or_else(|| {
             Error::MotorSinRespuesta(super::mensajes::respuesta_sin_campo(
@@ -668,7 +741,7 @@ impl Motor for MotorLlama {
 #[cfg(test)]
 mod pruebas {
     use super::*;
-    use crate::motor::{Mensaje, Papel};
+    use crate::motor::{Mensaje, MotivoParaCortar, Papel};
 
     /// Las declaraciones tal y como las compone el arnés, para probar el formato con las de verdad.
     fn declaradas(nombres: &[&str]) -> Vec<Declaracion> {
@@ -1314,11 +1387,7 @@ mod pruebas {
             let mut motor =
                 MotorLlama::nuevo(&url, "devstral").con_herramientas(declaradas(&["leer_fichero"]));
             motor
-                .contar_tokens(&[Mensaje {
-                    papel: Papel::Usuario,
-                    contenido: "hola".into(),
-                    llamada: None,
-                }])
+                .contar_tokens(&turnos(&["hola"]), &Vigilancia::ninguna())
                 .unwrap()
         };
         let recibidos = hilo.join().unwrap();
@@ -1335,7 +1404,7 @@ mod pruebas {
     fn una_cuenta_rechazada_es_un_fallo() {
         let (url, hilo) = servidor_que_anota(vec![(404, r#"{"error":"not found"}"#)]);
         let fallo = MotorLlama::nuevo(&url, "devstral")
-            .contar_tokens(&[])
+            .contar_tokens(&[], &Vigilancia::ninguna())
             .unwrap_err();
         hilo.join().unwrap();
         assert!(matches!(fallo, Error::MotorSinRespuesta(_)), "{fallo:?}");
@@ -1408,7 +1477,7 @@ mod pruebas {
     fn una_cuenta_rechazada_deja_su_codigo() {
         let (url, hilo) = servidor_que_anota(vec![(500, r#"{"error":{"type":"server_error"}}"#)]);
         let mut motor = MotorLlama::nuevo(&url, "devstral");
-        assert!(motor.contar_tokens(&[]).is_err());
+        assert!(motor.contar_tokens(&[], &Vigilancia::ninguna()).is_err());
         hilo.join().unwrap();
         assert_eq!(
             motor.ultimo_rechazo().map(|r| (r.estado_http, r.tipo)),
@@ -1422,7 +1491,7 @@ mod pruebas {
         let (url, hilo) =
             servidor_que_anota(vec![(200, r#"{"prompt":"x"}"#), (200, r#"{"otra":1}"#)]);
         let fallo = MotorLlama::nuevo(&url, "devstral")
-            .contar_tokens(&[])
+            .contar_tokens(&[], &Vigilancia::ninguna())
             .unwrap_err();
         hilo.join().unwrap();
         assert!(fallo.to_string().contains("tokens"), "{fallo}");
@@ -1553,23 +1622,95 @@ mod pruebas {
 
     #[test]
     fn cancelar_mientras_el_motor_calla_corta_y_cierra_la_conexion() {
+        for calla in CALLADOS {
+            for pedir in PETICIONES {
+                let motivo = MotivoParaCortar::Cancelado("Claude 1".into());
+                let fallo = fallo_al_cortar_un_motor_callado(calla, motivo, pedir);
+                assert!(
+                    matches!(fallo, Error::MotorCancelado(ref q) if q == "Claude 1"),
+                    "{calla:?}: {fallo:?}"
+                );
+            }
+        }
+    }
+
+    /// El tiempo máximo del encargo corta igual que una cancelación, y el error dice cuál fue.
+    #[test]
+    fn el_plazo_que_vence_mientras_el_motor_calla_corta_y_cierra_la_conexion() {
+        for calla in CALLADOS {
+            for pedir in PETICIONES {
+                let motivo = MotivoParaCortar::FueraDePlazo;
+                let fallo = fallo_al_cortar_un_motor_callado(calla, motivo, pedir);
+                assert!(
+                    matches!(fallo, Error::MotorFueraDePlazo),
+                    "{calla:?}: {fallo:?}"
+                );
+            }
+        }
+    }
+
+    /// Hasta dónde llega un motor que calla.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Calla {
+        /// Como `llama-server` mientras procesa el contexto: ha mandado las cabeceras.
+        TrasLasCabeceras,
+        /// Como cuando sigue con otra tarea: ni las cabeceras.
+        DesdeElPrincipio,
+        /// Rechaza la petición y no llega a decir por qué.
+        AMitadDeUnRechazo,
+    }
+
+    const CALLADOS: [Calla; 3] = [
+        Calla::TrasLasCabeceras,
+        Calla::DesdeElPrincipio,
+        Calla::AMitadDeUnRechazo,
+    ];
+
+    /// Lo que se le pide al motor y tiene que poder cortarse. Devuelve el error con que acaba.
+    type Pedir = fn(&mut MotorLlama, &Vigilancia) -> Error;
+
+    /// La respuesta y la cuenta de tokens, que van por la misma vía.
+    const PETICIONES: [Pedir; 2] = [
+        |motor, vigilancia| {
+            motor
+                .responder_vigilando(&turnos(&["hola"]), vigilancia)
+                .unwrap_err()
+        },
+        |motor, vigilancia| {
+            motor
+                .contar_tokens(&turnos(&["hola"]), vigilancia)
+                .unwrap_err()
+        },
+    ];
+
+    /// Le pide algo a un motor que calla, lo corta por `motivo` a los 200 ms y comprueba que se
+    /// deja de esperar enseguida y que el servidor ve cerrarse la conexión. Devuelve el error.
+    fn fallo_al_cortar_un_motor_callado(
+        calla: Calla,
+        motivo: MotivoParaCortar,
+        pedir: Pedir,
+    ) -> Error {
         use std::io::{Read, Write};
 
         let escucha = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}", escucha.local_addr().unwrap().port());
-        // Como llama-server mientras procesa el contexto: manda las cabeceras, con el cuerpo por
-        // trozos (`set_chunked_content_provider`, `server-http.cpp`), y nada más. Devuelve si vio
-        // la conexión cerrada y cuánto tardó.
+        // Las cabeceras, con el cuerpo por trozos (`set_chunked_content_provider`,
+        // `server-http.cpp`), y nada más. Devuelve si vio la conexión cerrada y cuánto tardó.
+        let cabeceras: &[u8] = match calla {
+            Calla::DesdeElPrincipio => b"",
+            Calla::TrasLasCabeceras => {
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                  Transfer-Encoding: chunked\r\n\r\n"
+            }
+            Calla::AMitadDeUnRechazo => {
+                b"HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n"
+            }
+        };
         let hilo = std::thread::spawn(move || {
             let (mut conexion, _) = escucha.accept().unwrap();
             leer_la_peticion(&conexion);
             let mut buffer = [0u8; 64];
-            conexion
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-                      Transfer-Encoding: chunked\r\n\r\n",
-                )
-                .unwrap();
+            conexion.write_all(cabeceras).unwrap();
             conexion
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
@@ -1579,29 +1720,23 @@ mod pruebas {
         });
 
         let pedida = std::time::Instant::now();
-        let cancelada = move || {
-            (pedida.elapsed() >= Duration::from_millis(200)).then(|| "Claude 1".to_string())
-        };
+        let cortar =
+            move || (pedida.elapsed() >= Duration::from_millis(200)).then(|| motivo.clone());
         let vigilancia = Vigilancia {
-            cancelada: &cancelada,
+            cortar: &cortar,
             mirar_cada: Duration::from_millis(50),
         };
         let mut motor = MotorLlama::nuevo(&url, "devstral");
-        let fallo = motor
-            .responder_vigilando(&turnos(&["hola"]), &vigilancia)
-            .unwrap_err();
+        let fallo = pedir(&mut motor, &vigilancia);
         let tardanza = pedida.elapsed();
 
-        assert!(
-            matches!(fallo, Error::MotorCancelado(ref q) if q == "Claude 1"),
-            "{fallo:?}"
-        );
         assert!(tardanza < Duration::from_secs(2), "tardó {tardanza:?}");
         let (cerrada, en) = hilo.join().unwrap();
         assert!(
             cerrada && en < Duration::from_secs(2),
             "el servidor vio {cerrada} en {en:?}"
         );
+        fallo
     }
 
     const RESPUESTA_BUENA: &str = r#"{"choices":[{"message":{"content":"hecho"}}]}"#;

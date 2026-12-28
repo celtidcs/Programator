@@ -7,6 +7,7 @@ use crate::VERSION;
 use programator::arranque;
 use programator::aviso_de_version::{self, PreferenciasDeVersion, ResultadoDeVersion};
 use programator::config::Config;
+use programator::motor::compilacion::NumeroDeCompilacion;
 use programator::motor::puesta_al_dia::segundo_plano;
 use std::fmt::Display;
 use std::sync::mpsc::Receiver;
@@ -28,10 +29,12 @@ fn registro_de_la_consola() -> aviso_de_version::Registro {
 /// (`aviso_de_version`) y, si `con_el_motor`, la puesta al día del motor. Va antes del informe
 /// para que la consulta corra mientras se mide la máquina; su resultado lo cuenta
 /// `contar_el_aviso_de_version`. La versión se comprueba también en `--diagnostico`, que es justo
-/// para preguntar «¿esto cómo está hoy?»; el motor no, porque podría descargar.
+/// para preguntar «¿esto cómo está hoy?»; el motor no, porque podría descargar. `compilacion` es la que
+/// dijo el motor.
 pub(super) fn arrancar_el_aviso_de_version(
     config: &Config,
     con_el_motor: bool,
+    compilacion: Option<NumeroDeCompilacion>,
 ) -> AvisosDelArranque {
     let registro: aviso_de_version::Registro = std::sync::Arc::new(|fallo: &dyn Display| {
         eprintln!(
@@ -40,7 +43,7 @@ pub(super) fn arrancar_el_aviso_de_version(
         );
     });
     let (trabajo, motor) = match con_el_motor
-        .then(|| segundo_plano::encargo(config, VERSION))
+        .then(|| segundo_plano::encargo_con_la_compilacion(config, VERSION, compilacion))
         .flatten()
     {
         Some(encargo) => {

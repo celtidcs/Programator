@@ -68,6 +68,43 @@ class TextosDeLosFallos(unittest.TestCase):
             "«p.zip» trae una ruta que sale de su carpeta: «../fuera»",
         )
 
+    def test_no_se_parte_dice_el_programa_el_codigo_y_su_salida(self):
+        self.assertEqual(md.texto_no_se_parte(3, "sin disco"),
+                         "llama-gguf-split no pudo partir el modelo (código 3): sin disco")
+
+    def test_las_partes_que_no_casan_nombran_las_que_hay(self):
+        self.assertEqual(
+            md.texto_partes_que_no_casan(["m-00001-of-00003.gguf"]),
+            "llama-gguf-split no dejó un modelo entero en varias partes: m-00001-of-00003.gguf",
+        )
+        self.assertEqual(
+            md.texto_partes_que_no_casan([]),
+            "llama-gguf-split no dejó un modelo entero en varias partes: ningún fichero",
+        )
+
+    def test_solo_el_partido_nombra_la_compilacion_y_los_sistemas(self):
+        self.assertEqual(
+            md.texto_falla_solo_el_partido("b7", ["linux", "windows"]),
+            "**Falla solo el modelo partido** (linux, windows): con el modelo en un fichero la "
+            "comprobación pasa, y con el mismo modelo partido en varios por llama-gguf-split no. "
+            "Lo que hay que mirar es cómo carga b7 los modelos partidos.",
+        )
+
+    def test_un_paquete_roto_dice_que_llego_bien_el_tipo_del_fallo_y_su_causa(self):
+        self.assertEqual(
+            md.texto_no_se_descomprime("p.zip", EOFError("cortado")),
+            "«p.zip» ha llegado entero y con la huella publicada, pero no se puede descomprimir: "
+            "EOFError: cortado",
+        )
+
+    def test_la_direccion_que_no_esta_la_nombra_y_dice_que_corregir(self):
+        self.assertEqual(
+            md.texto_direccion_que_no_esta("https://x/y"),
+            "no existe «https://x/y» (404). No es un corte de red: o aún no está publicado, o ha "
+            "cambiado de sitio. Si sigue faltando, hay que corregir la dirección, que sale de lo que "
+            "hay al principio de motor_diario.py",
+        )
+
     def test_el_fallo_ajeno_lleva_su_tipo(self):
         self.assertEqual(md.texto_fallo_ajeno_en_el_registro(KeyError("tag_name")),
                          "motor-diario: KeyError: 'tag_name'")

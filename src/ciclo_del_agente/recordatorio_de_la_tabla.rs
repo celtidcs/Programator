@@ -52,7 +52,7 @@ impl Recordatorio {
 /// El aviso en la terminal y, a quien ordena revisiones, en el canal.
 fn avisar(carpeta: &Path, config: &Config) {
     let guardada = tabla::la_guardada(&config.resolver(&config.revision.carpeta)).map(|lista| {
-        let equipo = ordenes::equipo(config, programator::motor::hardware::describir_gpu());
+        let equipo = ordenes::equipo(config, programator::motor::hardware::Memorias::medir());
         LaGuardada {
             caben_enteros: tabla::cuantos_caben_enteros(&lista, &equipo),
             hecha_el: lista.hecha_el,

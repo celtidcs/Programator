@@ -50,6 +50,9 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
              encaje de \
              hardware."
         ),
+        Error::MotorQueNoEmpieza(_) => {
+            "Repón el motor como dice el mensaje y vuelve a arrancar Programator.".to_string()
+        }
         Error::Configuracion(_) => format!(
             "Revisa los valores y la sintaxis de «programator.toml», o ejecuta \
              «{NOMBRE_DEL_EJECUTABLE} {OPCION_DIAGNOSTICO}» para verificar la \
@@ -60,10 +63,12 @@ pub fn mensaje_fallo_arranque(fallo: &Error) -> String {
              esté llena."
                 .to_string()
         }
-        Error::MotorSinRespuesta(_) | Error::MotorCancelado(_) => format!(
-            "Comprueba que llama-server esté en ejecución en el puerto configurado o ejecuta \
-             «{NOMBRE_DEL_EJECUTABLE} {OPCION_DIAGNOSTICO}» para revisar la GPU y el motor."
-        ),
+        Error::MotorSinRespuesta(_) | Error::MotorCancelado(_) | Error::MotorFueraDePlazo => {
+            format!(
+                "Comprueba que llama-server esté en ejecución en el puerto configurado o ejecuta \
+                 «{NOMBRE_DEL_EJECUTABLE} {OPCION_DIAGNOSTICO}» para revisar la GPU y el motor."
+            )
+        }
         Error::VentanaDesbordada { .. } => consejo_de_la_ventana(),
         Error::GgufInvalido { .. } => {
             "Comprueba que el fichero del modelo configurado no esté dañado o incompleto y sea \

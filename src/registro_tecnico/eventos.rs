@@ -2,10 +2,10 @@
 //!
 //! **Por construcción, ningún evento lleva datos del usuario**: así no depende de que cada
 //! llamada se acuerde de no pasarlos. Sus campos son números, duraciones,
-//! enumeraciones y textos `&'static str` del propio código. Las dos únicas cadenas que vienen de
-//! fuera, el nombre del fichero del modelo y el de la GPU, pasan por [`Identificador`], que se
-//! queda con el último componente de una ruta y solo con letras, cifras y `._- `; y la huella de un
-//! encargo, por [`Huella`], que solo admite sus 16 cifras hexadecimales.
+//! enumeraciones y textos `&'static str` del propio código. Las únicas cadenas que vienen de fuera,
+//! el nombre del fichero del modelo, el de la GPU y los tipos de la caché, pasan por
+//! [`Identificador`], que se queda con el último componente de una ruta y solo con letras, cifras y
+//! `._- `; y la huella de un encargo, por [`Huella`], que solo admite sus 16 cifras hexadecimales.
 
 use crate::motor::compilacion::NumeroDeCompilacion;
 use crate::protocolo::identificador::LARGO_DEL_IDENTIFICADOR;
@@ -243,6 +243,18 @@ pub enum EventoTecnico {
         modelo: Identificador,
         capas_en_tarjeta: Option<u32>,
         capas_del_modelo: Option<u32>,
+        /// Las primeras capas cuyos expertos se quedan en la RAM.
+        expertos_en_ram: u32,
+        /// Las primeras capas cuya FFN se queda en la RAM.
+        ffn_en_ram: u32,
+        /// Si la caché se queda en la RAM.
+        cache_en_ram: bool,
+        /// Cuántos patrones de `tensores_en_cpu` mandan tensores a la RAM. No se copian: los escribe
+        /// el usuario.
+        patrones_en_ram: usize,
+        /// Los tipos de la caché de claves y de la de valores, solo si no son el de `cache_kv`.
+        cache_k: Option<Identificador>,
+        cache_v: Option<Identificador>,
     },
     /// Programator vio listo por primera vez el motor que lanzó. `tardo` va desde que lo lanzó
     /// hasta esa comprobación, que se hace antes de atender un encargo (o, si se espera la carga,

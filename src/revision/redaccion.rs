@@ -6,15 +6,19 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::comparables::{self, texto::ni_se_retira_ni_se_sustituye};
+use super::dudas::{Duda, PorQue};
 use super::informe::NINGUNO;
 use super::mensajes::{
-    motivo_de_exclusion, motivo_de_retirada, nombre_de_categoria,
+    como_se_decide, motivo_de_duda, motivo_de_exclusion, motivo_de_retirada, nombre_de_categoria,
     sin_comparar as mensaje_sin_comparar, sin_datos_para_decidir,
 };
 use super::propuesta::Propuesta;
+use super::que_medir::PorMedir;
 use super::DECIMALES_DE_LA_NOTA;
 use crate::argumentos::OPCION_RETIRAR_MODELO;
 use crate::banco::resultados::decimal;
+use crate::concordancia::juntar_con_y;
 use crate::error::{Error, Resultado};
 use crate::plataforma::NOMBRE_DEL_EJECUTABLE;
 
@@ -24,6 +28,12 @@ pub const NOMBRE_DE_LA_PROPUESTA: &str = "propuesta.md";
 pub const NOMBRE_DE_LAS_RETIRADAS: &str = "propuesta.toml";
 /// Lo que dice la tabla de ganadores en una categoría que no se compara.
 const SE_DEJA_FUERA: &str = "se deja fuera";
+/// En qué orden se cuentan los motivos de duda.
+const MOTIVOS: [PorQue; 3] = [
+    PorQue::PuntuadoDeOtraForma,
+    PorQue::DeOtrosEncargos,
+    PorQue::SinNota,
+];
 
 /// Las retiradas que propone la propuesta, cada una con su motivo.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +78,11 @@ pub fn componer(propuesta: &Propuesta, registro: &Path, fecha: &str) -> String {
     texto += &procedencia(propuesta, registro);
     texto += &ganadores(propuesta);
     texto += &excluidas(propuesta);
+    texto += &comparables::texto::seccion(&propuesta.fuera);
+    texto += &sin_decidir(&propuesta.dudas, &propuesta.por_medir);
+    if propuesta.sin_datos_para_decidir {
+        texto += &format!("{}\n\n", sin_datos_para_decidir());
+    }
     texto += &se_quedan(propuesta);
     texto += &para_retirar(propuesta);
     texto += &sin_medir(propuesta);
@@ -115,7 +130,9 @@ fn ganadores(propuesta: &Propuesta) -> String {
         let excluida = propuesta
             .excluidas
             .iter()
-            .any(|x| x.categoria == g.categoria);
+            .map(|x| x.categoria)
+            .chain(propuesta.fuera.iter().map(|f| f.categoria))
+            .any(|categoria| categoria == g.categoria);
         let (quien, nota) = match &g.ganador {
             Some(v) => (
                 format!("`{}`", v.nombre),
@@ -132,7 +149,41 @@ fn ganadores(propuesta: &Propuesta) -> String {
     texto + "\n"
 }
 
-/// Las cifras de código que no se comparan, por qué, y si eso deja la propuesta sin decidir.
+/// Los modelos sobre los que no se decide, con las categorías en que no se han comparado.
+fn sin_decidir(dudas: &[Duda], por_medir: &[PorMedir]) -> String {
+    let mut modelos: Vec<&str> = Vec::new();
+    for duda in dudas {
+        if !modelos.contains(&duda.modelo.as_str()) {
+            modelos.push(&duda.modelo);
+        }
+    }
+    if modelos.is_empty() {
+        return String::new();
+    }
+    let mut texto = format!("## Modelos sin decidir ({})\n\n", modelos.len());
+    for modelo in modelos {
+        let motivos: Vec<String> = MOTIVOS
+            .into_iter()
+            .filter_map(|porque| {
+                let donde: Vec<String> = dudas
+                    .iter()
+                    .filter(|d| d.modelo == modelo && d.porque == porque)
+                    .map(|d| format!("«{}»", nombre_de_categoria(d.categoria)))
+                    .collect();
+                (!donde.is_empty())
+                    .then(|| format!("{} en {}", motivo_de_duda(porque), juntar_con_y(donde)))
+            })
+            .collect();
+        texto += &format!(
+            "- `{modelo}`: {}: {}.\n",
+            ni_se_retira_ni_se_sustituye(),
+            motivos.join("; ")
+        );
+    }
+    texto + &format!("\n{}\n\n", como_se_decide(por_medir))
+}
+
+/// Las cifras de código que no se comparan, y por qué.
 fn excluidas(propuesta: &Propuesta) -> String {
     if propuesta.excluidas.is_empty() {
         return String::new();
@@ -146,9 +197,6 @@ fn excluidas(propuesta: &Propuesta) -> String {
     }
     for nombre in &propuesta.sin_comparar {
         texto += &mensaje_sin_comparar(nombre);
-    }
-    if propuesta.sin_datos_para_decidir {
-        texto += &format!("\n{}\n", sin_datos_para_decidir());
     }
     texto + "\n"
 }
@@ -243,6 +291,7 @@ mod pruebas {
         Categoria, EnUsoSinVictorias, Excluida, Ganador, ParaRetirar, Procedencia, SeQueda,
         Vencedor,
     };
+    use crate::revision::que_medir::ComoSeMide;
 
     const FORMAS: Categoria = Categoria::Clase(FilaDeDesempeno::Formas);
 
@@ -253,6 +302,8 @@ mod pruebas {
                 nombre: "fuerte".into(),
                 tanda: "2026-11-12-1219-fuerte".into(),
                 medido_el: "2026-11-12 12:19".into(),
+                huella_sha256: "huella-fuerte".into(),
+                tamano: None,
             }],
             ganadores: vec![
                 Ganador {
@@ -281,20 +332,28 @@ mod pruebas {
             ],
             para_retirar: vec![ParaRetirar {
                 nombre: "flojo".into(),
+                huella_sha256: "huella-flojo".into(),
                 mejor_nota: 3.0,
                 en: FORMAS,
                 le_gana: Vencedor {
                     nombre: "fuerte".into(),
                     nota: 4.0,
                 },
+                le_ganan: vec!["fuerte".into()],
             }],
             sin_medir: vec!["nuevo.gguf".into()],
             sin_fichero: Vec::new(),
             en_uso_sin_victorias: Some(EnUsoSinVictorias {
                 nombre: "en-uso".into(),
                 sustituto: Some("fuerte".into()),
+                le_ganan: vec!["fuerte".into()],
             }),
             excluidas: Vec::new(),
+            fuera: Vec::new(),
+            sin_decidir: Vec::new(),
+            dudas: Vec::new(),
+            por_medir: Vec::new(),
+            provisional: None,
             sin_comparar: Vec::new(),
             sin_datos_para_decidir: false,
         }
@@ -427,6 +486,7 @@ mod pruebas {
                 ("fuerte".into(), Some(CodigoPuntuadoCon::PruebasOcultas)),
                 ("flojo".into(), Some(CodigoPuntuadoCon::Rubrica)),
             ],
+            encargos: vec!["U03".into(), "U07".into()],
         }];
         p
     }
@@ -444,6 +504,7 @@ mod pruebas {
             texto.contains("| Familia de uso | se deja fuera | — |"),
             "{texto}"
         );
+        assert!(texto.contains("No coinciden en U03 y U07"), "{texto}");
         assert!(
             texto.contains("## Cifras que no se comparan (1)"),
             "{texto}"
@@ -456,6 +517,74 @@ mod pruebas {
             "{texto}"
         );
         assert!(!texto.contains("No se propone ninguna"), "{texto}");
+    }
+
+    #[test]
+    fn dice_de_cada_modelo_sin_decidir_donde_y_por_que_no_se_ha_comparado() {
+        let mut p = con_el_uso_fuera();
+        let duda = |categoria, porque| Duda {
+            modelo: "flojo".into(),
+            categoria,
+            porque,
+        };
+        p.dudas = vec![
+            duda(
+                Categoria::Familia(Familia::Criterio),
+                PorQue::DeOtrosEncargos,
+            ),
+            duda(USO, PorQue::PuntuadoDeOtraForma),
+            duda(Categoria::Familia(Familia::Oficio), PorQue::SinNota),
+        ];
+        let texto = componer(&p, Path::new("r.toml"), "2026-11-13");
+        assert!(
+            texto.contains(
+                "## Modelos sin decidir (1)\n\n- `flojo`: no se retira ni se cambia por otro, porque \
+                 no se ha podido comparar en todo: el código no se puntuó igual a todos en «Familia \
+                 de uso»; su nota sale de otros encargos en «Familia de criterio»; no tiene nota, y \
+                 otros sí, en «Familia de oficio».\n"
+            ),
+            "{texto}"
+        );
+    }
+
+    /// Solo se nombra a quien hay que medir, no a todos los que están sin decidir.
+    #[test]
+    fn dice_que_modelo_hay_que_medir_y_como() {
+        let mut p = con_el_uso_fuera();
+        p.dudas = vec![Duda {
+            modelo: "flojo".into(),
+            categoria: USO,
+            porque: PorQue::DeOtrosEncargos,
+        }];
+        p.por_medir = vec![
+            PorMedir {
+                modelo: "corto".into(),
+                como: ComoSeMide::PasandoElBanco,
+            },
+            PorMedir {
+                modelo: "sin-lua".into(),
+                como: ComoSeMide::ComprobandoSuTanda("banco/resultados/t1".into()),
+            },
+        ];
+        let texto = componer(&p, Path::new("r.toml"), "2026-11-13");
+        let (_, medir) = texto.split_once("para poder decidir:\n\n").unwrap();
+        let lineas: Vec<&str> = medir.lines().take(3).collect();
+        assert!(
+            lineas[0].starts_with("- `corto`: pásale el banco"),
+            "{texto}"
+        );
+        assert!(lineas[0].contains("--banco banco --modelo"), "{texto}");
+        assert!(
+            lineas[1].starts_with("- `sin-lua`: no hace falta"),
+            "{texto}"
+        );
+        for orden in ["--banco-comprobar", "--registro-anotar"] {
+            assert!(
+                lineas[1].contains(&format!("{orden} \"banco/resultados/t1\"")),
+                "{texto}"
+            );
+        }
+        assert_eq!(lineas[2], "", "{texto}");
     }
 
     #[test]

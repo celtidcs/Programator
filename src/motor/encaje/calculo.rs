@@ -10,7 +10,7 @@ use super::reparto::{
     capas_en_la_tarjeta, coste_de_la_carga, coste_de_la_decision, decidir, Reservas,
 };
 use super::{CapasPorLosPesos, Encaje};
-use crate::config::MotorConfig;
+use crate::config::{CapasEnCpu, MotorConfig, RepartoDeMemoria};
 use crate::motor::gguf::tensores::PesoDelModelo;
 use crate::motor::gguf::{InformeGguf, MetadatosModelo};
 use crate::unidades::BYTES_POR_MIB;
@@ -68,15 +68,38 @@ pub(super) fn calcular_con_el_informe(
 
     let margen = config.margen_vram_mib.saturating_mul(BYTES_POR_MIB);
     let decide = |pesos: &PesoDelModelo| decidir(pesos, &reservas, vram_libre, margen);
-    let en_cpu = en_cpu::resolver(&config.reparto, &informe.pesos, decide);
-    let pesos = pesos_en_la_tarjeta(&informe.pesos, en_cpu);
-    let encaje = decide(&pesos);
+    let (en_cpu, pesos, encaje) = decidir_con_el_reparto(&config.reparto, &informe.pesos, decide);
     let coste = coste_de_la_decision(&encaje, &pesos, &reservas);
     Calculo {
         encaje,
         coste,
         en_cpu,
     }
+}
+
+/// Lo que va a la CPU, los pesos que quedan en la tarjeta y cuánto cabe con eso. Si ni con todos los
+/// expertos en la CPU sube una capa, `"auto"` no mueve ninguno: la tarjeta no gana nada y la carga
+/// es la misma que sin reparto.
+fn decidir_con_el_reparto(
+    reparto: &RepartoDeMemoria,
+    pesos: &PesoDelModelo,
+    decide: impl Fn(&PesoDelModelo) -> Encaje,
+) -> (EnCpu, PesoDelModelo, Encaje) {
+    let con = |reparto: &RepartoDeMemoria| {
+        let en_cpu = en_cpu::resolver(reparto, pesos, &decide);
+        let en_la_tarjeta = pesos_en_la_tarjeta(pesos, en_cpu);
+        let encaje = decide(&en_la_tarjeta);
+        (en_cpu, en_la_tarjeta, encaje)
+    };
+    let decidido = con(reparto);
+    let de_balde = decidido.2 == Encaje::NadaEnGpu && decidido.0.expertos > 0;
+    if !de_balde || reparto.expertos() != CapasEnCpu::Auto {
+        return decidido;
+    }
+    con(&RepartoDeMemoria {
+        expertos_en_cpu: Some(CapasEnCpu::Fijas(0)),
+        ..reparto.clone()
+    })
 }
 
 /// El encaje de un modelo cuya arquitectura reserva la memoria de una forma que Programator no
@@ -137,6 +160,13 @@ pub(super) fn vram_de_la_carga(
     let reservas = reservas_de_la_tarjeta(config, informe, &cache);
     let pesos = pesos_en_la_tarjeta(&informe.pesos, en_cpu);
     coste_de_la_carga(&pesos, &reservas, capas)
+}
+
+/// Si con `--n-gpu-layers capas` suben todas las capas del modelo a la tarjeta.
+pub(super) fn suben_todas(informe: &InformeGguf, capas: u32) -> bool {
+    let informe = informe_como_lo_carga_llama(informe);
+    u32::try_from(informe.pesos.por_capa.len())
+        .is_ok_and(|total| total > 0 && capas_en_la_tarjeta(capas, total) == total)
 }
 
 /// Los bytes que una carga con `--n-gpu-layers capas` y `en_cpu` en la CPU deja en la RAM: los

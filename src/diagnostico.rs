@@ -8,20 +8,28 @@
 
 use crate::config::{Config, MotorConfig};
 use crate::informe::{
-    linea_de_encaje, modelo_sin_pesar, ResumenModelo, ENCAJE_SIN_FICHERO, ENCAJE_SIN_MODELO,
+    linea_de_encaje, modelo_sin_pesar, ResumenModelo, ENCAJE_DE_UN_INCOMPLETO, ENCAJE_SIN_FICHERO,
+    ENCAJE_SIN_MODELO,
+};
+use crate::motor::carpeta_de_modelos::{
+    bytes_del_modelo, como_se_llama, que_le_falta, texto_de_incompleto,
 };
 use crate::motor::compatibilidad::instalado;
-use crate::motor::encaje::{CapasPedidas, MedidaDelBanco};
+use crate::motor::encaje::{CapasPedidas, EnCpu, MedidaDelBanco, Resolucion};
 use crate::motor::hardware::{Gpu, Ram};
 use crate::motor::mensajes::{
-    aviso_con_la_ram, como_aviso_del_arranque, el_ciclo_no_atendera, encaje_que_el_ciclo_no_carga,
+    como_aviso_del_arranque, con_lo_que_va_a_la_ram, el_ciclo_no_atendera,
+    encaje_que_el_ciclo_no_carga,
 };
 use crate::motor::proceso::MotorInstalado;
-use crate::motor::topes::{avisos_de_los_topes, tope_de_ram, veredicto_de_ram, VeredictoDeRam};
+use crate::motor::topes::{
+    avisos_de_los_topes, tope_de_ram, veredicto_de_ram, LimiteDeRam, RamParaElModelo,
+    VeredictoDeRam,
+};
+use crate::motor::version_del_motor::{preguntar_la_version, RespuestaDelMotor};
 use crate::motor::{encaje, gguf, hardware, proceso};
 use crate::motores::preparar::medida_registrada;
 use crate::terminal::Terminal;
-use crate::unidades::BYTES_POR_MIB;
 use std::path::Path;
 
 /// Lo que se ha podido averiguar de la máquina, el motor y el modelo al arrancar, ya reunido pero
@@ -42,6 +50,14 @@ pub struct DatosReunidos {
     /// extraerlas del texto del aviso. `None` cuando no hay modelo declarado: no hay nada que
     /// registrar.
     pub capas_en_gpu: Option<u32>,
+    /// Lo que de esas capas se queda en la RAM, para el mismo historial.
+    pub en_cpu: EnCpu,
+}
+
+/// Lo que contesta el motor configurado a `--version`; `None` sin motor configurado. Se pregunta una vez
+/// por arranque y la respuesta se pasa a quien la necesita: uno que no contesta hace esperar.
+pub fn preguntar_al_motor(config: &Config) -> Option<RespuestaDelMotor> {
+    Some(preguntar_la_version(&config.ruta_del_motor()?.ruta))
 }
 
 /// Reúne lo que se sabe de la máquina, el motor y el modelo. Cada dato que falte se convierte en
@@ -50,7 +66,13 @@ pub struct DatosReunidos {
 ///
 /// `describir_gpu()` se llama **una sola vez** aquí, y el mismo valor sirve para el informe y para
 /// `encaje::resolver`: medirla dos veces arriesgaría dos respuestas distintas en el mismo arranque.
-pub fn reunir_datos_de_arranque(config: &Config, terminal: &dyn Terminal) -> DatosReunidos {
+///
+/// `respuesta` es lo que contestó el motor ([`preguntar_al_motor`]).
+pub fn reunir_datos_de_arranque(
+    config: &Config,
+    respuesta: Option<&RespuestaDelMotor>,
+    terminal: &dyn Terminal,
+) -> DatosReunidos {
     let gpu = hardware::describir_gpu();
     let ram = hardware::describir_ram();
     for aviso in avisos_de_los_topes(&config.motor, gpu.as_ref(), ram) {
@@ -65,58 +87,64 @@ pub fn reunir_datos_de_arranque(config: &Config, terminal: &dyn Terminal) -> Dat
             if let Some(aviso) = &ruta.aviso {
                 terminal.avisar(aviso);
             }
-            proceso::revisar_motor(&ruta.ruta)
+            let sin_preguntar = RespuestaDelMotor::NoLaDice;
+            proceso::revisar_con_su_respuesta(&ruta.ruta, respuesta.unwrap_or(&sin_preguntar))
         }
         None => MotorInstalado::NoDeclarado,
     };
+    let compilacion = respuesta.and_then(RespuestaDelMotor::compilacion);
 
-    let (modelo, encaje, capas_en_gpu) = match &config.motor.modelo {
+    let (modelo, encaje, resolucion) = match config.ruta_del_modelo() {
         None => (
             ResumenModelo::NoDeclarado,
             ENCAJE_SIN_MODELO.to_string(),
             None,
         ),
-        Some(cadena) => {
-            let ruta_modelo = config.resolver(cadena);
+        Some(localizado) => {
+            if let Some(aviso) = &localizado.aviso {
+                terminal.avisar(&como_aviso_del_arranque(aviso));
+            }
+            let ruta_modelo = localizado.ruta;
             let modelo = resumir_modelo(&ruta_modelo);
-            let medida =
-                config
-                    .motor
-                    .nombre_del_modelo()
-                    .zip(gpu.as_ref())
-                    .and_then(|(nombre, gpu)| {
-                        medida_registrada(config, &nombre, &gpu.nombre, terminal)
-                    });
-            if let ResumenModelo::Falta { .. } = modelo {
+            let medida = gpu
+                .as_ref()
+                .and_then(|gpu| medida_registrada(config, &ruta_modelo, &gpu.nombre, terminal));
+            let sin_calcular = match &modelo {
+                ResumenModelo::Falta { .. } => Some(ENCAJE_SIN_FICHERO),
+                ResumenModelo::Incompleto(juego) => {
+                    terminal.avisar(&el_ciclo_no_atendera(&texto_de_incompleto(juego)));
+                    Some(ENCAJE_DE_UN_INCOMPLETO)
+                }
+                _ => None,
+            };
+            if let Some(encaje) = sin_calcular {
                 return DatosReunidos {
                     gpu,
                     ram,
                     tope_ram,
                     motor,
                     modelo,
-                    encaje: ENCAJE_SIN_FICHERO.to_string(),
+                    encaje: encaje.to_string(),
                     capas_en_gpu: None,
+                    en_cpu: EnCpu::default(),
                 };
             }
-            if let Some(aviso) = config
-                .ruta_del_motor()
-                .and_then(|motor| instalado::aviso_antes_de_lanzar(&motor.ruta, &ruta_modelo))
+            if let Some(aviso) = instalado::aviso_para_la_compilacion(|| compilacion, &ruta_modelo)
             {
                 terminal.avisar(&como_aviso_del_arranque(&aviso));
             }
             let memoria = MemoriaDelEquipo {
                 gpu: gpu.as_ref(),
                 ram,
-                tope_ram,
             };
-            let (encaje, capas) = encaje_del_modelo(
+            let (encaje, resolucion) = encaje_del_modelo(
                 &config.motor,
                 &ruta_modelo,
                 memoria,
                 medida.as_ref(),
                 terminal,
             );
-            (modelo, encaje, capas.and_then(CapasPedidas::numero))
+            (modelo, encaje, resolucion)
         }
     };
 
@@ -127,21 +155,20 @@ pub fn reunir_datos_de_arranque(config: &Config, terminal: &dyn Terminal) -> Dat
         motor,
         modelo,
         encaje,
-        capas_en_gpu,
+        capas_en_gpu: resolucion.as_ref().and_then(|r| r.capas.numero()),
+        en_cpu: resolucion.map(|r| r.en_cpu).unwrap_or_default(),
     }
 }
 
-/// Lo medido de la memoria del equipo que pesa en el encaje: la tarjeta, la RAM y el tope de RAM
-/// ya recortado.
+/// Lo medido de la memoria del equipo que pesa en el encaje: la tarjeta y la RAM.
 #[derive(Clone, Copy)]
 struct MemoriaDelEquipo<'a> {
     gpu: Option<&'a Gpu>,
     ram: Option<Ram>,
-    tope_ram: Option<u64>,
 }
 
-/// La línea «Encaje:» de un modelo cuyo fichero está, y las capas que se pedirían (`None` si no
-/// se cargaría con ninguna). Si el ciclo no lo atendería, con la misma decisión que toma antes de
+/// La línea «Encaje:» de un modelo cuyo fichero está, y cómo se repartiría (`None` si no se
+/// cargaría de ninguna manera). Si el ciclo no lo atendería, con la misma decisión que toma antes de
 /// cargarlo, lo avisa ya por `terminal`, y la línea no promete ninguna carga.
 fn encaje_del_modelo(
     config: &MotorConfig,
@@ -149,8 +176,9 @@ fn encaje_del_modelo(
     memoria: MemoriaDelEquipo,
     medida: Option<&MedidaDelBanco>,
     terminal: &dyn Terminal,
-) -> (String, Option<CapasPedidas>) {
-    let resolucion = match encaje::resolver(config, ruta_modelo, memoria.gpu, medida) {
+) -> (String, Option<Resolucion>) {
+    let ram = RamParaElModelo::nueva(config, memoria.ram);
+    let resolucion = match encaje::resolver(config, ruta_modelo, memoria.gpu, medida, ram) {
         Ok(resolucion) => resolucion,
         Err(motivo) => {
             terminal.avisar(&el_ciclo_no_atendera(&motivo));
@@ -161,45 +189,37 @@ fn encaje_del_modelo(
         .capas
         .numero()
         .and_then(|capas| encaje::ram_calculada(config, ruta_modelo, capas, resolucion.en_cpu));
-    let no_se_atiende =
-        encaje::por_que_no_se_atiende(config, ruta_modelo, memoria.gpu, memoria.tope_ram);
+    let no_se_atiende = encaje::por_que_no_se_atiende(config, ruta_modelo, memoria.gpu, ram);
+    let aviso = con_lo_que_va_a_la_ram(&resolucion.aviso, en_ram, &config.reparto);
     let encaje = match no_se_atiende {
         Some(motivo) => {
             terminal.avisar(&el_ciclo_no_atendera(&motivo));
-            encaje_que_el_ciclo_no_carga(&con_lo_de_la_ram(resolucion.aviso, en_ram))
+            encaje_que_el_ciclo_no_carga(&aviso)
         }
         None => encaje_con_la_ram(
-            resolucion.aviso,
+            aviso,
             resolucion.capas,
             en_ram,
-            memoria.tope_ram,
+            ram.limite(resolucion.en_cpu.expertos),
             memoria.ram,
         ),
     };
-    (encaje, Some(resolucion.capas))
+    (encaje, Some(resolucion))
 }
 
-/// El aviso del encaje con lo que va a la RAM, si va algo.
-fn con_lo_de_la_ram(aviso: String, en_ram: Option<u64>) -> String {
-    match en_ram {
-        Some(bytes) if bytes > 0 => aviso_con_la_ram(&aviso, bytes / BYTES_POR_MIB),
-        _ => aviso,
-    }
-}
-
-/// La línea «Encaje:» con lo que va a la RAM y, si no cabe, por qué. Si no cabe en el tope no se
-/// carga, así que no dice cuántas capas se pedirán (en las pruebas manuales: «no se carga…; se
-/// pedirán 18 capas»). El aviso de que la RAM disponible no llega es una frase entera, y va
-/// después de las capas (en las pruebas manuales: «… ram_maxima_mib.; se pedirán 25 capas»).
+/// La línea «Encaje:» con el aviso, que ya dice lo que va a la RAM, y, si no cabe, por qué. Si no
+/// cabe en el tope no se carga, así que no dice cuántas capas se pedirán (en las pruebas manuales:
+/// «no se carga…; se pedirán 18 capas»). El aviso de que la RAM disponible no llega es una frase
+/// entera, y va después de las capas (en las pruebas manuales: «… ram_maxima_mib.; se pedirán 25
+/// capas»).
 fn encaje_con_la_ram(
     aviso: String,
     capas: CapasPedidas,
     en_ram: Option<u64>,
-    tope_ram: Option<u64>,
+    limite: LimiteDeRam,
     ram: Option<Ram>,
 ) -> String {
-    let aviso = con_lo_de_la_ram(aviso, en_ram);
-    match veredicto_de_ram(en_ram, tope_ram, ram) {
+    match veredicto_de_ram(en_ram, limite, ram) {
         VeredictoDeRam::Cabe => linea_de_encaje(aviso, capas),
         VeredictoDeRam::CabeConAviso(motivo) => {
             format!("{}. {motivo}", linea_de_encaje(aviso, capas))
@@ -212,9 +232,12 @@ fn encaje_con_la_ram(
 fn resumir_modelo(ruta: &Path) -> ResumenModelo {
     let nombre = ruta
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
+        .map(|n| como_se_llama(&n.to_string_lossy()))
         .unwrap_or_else(|| ruta.display().to_string());
 
+    if let Some(incompleto) = que_le_falta(ruta) {
+        return ResumenModelo::Incompleto(incompleto);
+    }
     if !ruta.is_file() {
         return ResumenModelo::Falta {
             ruta: ruta.to_path_buf(),
@@ -227,11 +250,11 @@ fn resumir_modelo(ruta: &Path) -> ResumenModelo {
             // los pesos, así que se pregunta al sistema de ficheros aparte. Si esa pregunta
             // falla, el modelo pasa a `Ilegible`: un dato que no se sabe no puede aparecer como
             // si pesara 0,0 GiB.
-            match std::fs::metadata(ruta) {
-                Ok(metadatos_fichero) => ResumenModelo::Pesado {
+            match bytes_del_modelo(ruta) {
+                Ok(bytes) => ResumenModelo::Pesado {
                     nombre,
                     capas: informe.metadatos.numero_capas,
-                    bytes: metadatos_fichero.len(),
+                    bytes,
                 },
                 Err(causa) => ResumenModelo::Ilegible {
                     nombre,
@@ -249,6 +272,7 @@ fn resumir_modelo(ruta: &Path) -> ResumenModelo {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::unidades::BYTES_POR_MIB;
 
     /// Sin modelo, la línea «Encaje:» no habla de 99 capas.
     #[test]
@@ -262,12 +286,132 @@ mod pruebas {
         .unwrap();
         let config = Config::cargar(&ruta).unwrap();
 
-        let datos =
-            reunir_datos_de_arranque(&config, &crate::terminal::TerminalDeMentira::default());
+        let datos = reunir_datos_de_arranque(
+            &config,
+            None,
+            &crate::terminal::TerminalDeMentira::default(),
+        );
 
         assert_eq!(datos.encaje, ENCAJE_SIN_FICHERO);
         assert!(!datos.encaje.contains("capas"), "{}", datos.encaje);
         assert_eq!(datos.capas_en_gpu, None);
+    }
+
+    /// Con la respuesta que ya se tiene, no se le vuelve a preguntar la versión.
+    #[test]
+    fn al_motor_no_se_le_pregunta_la_version_dos_veces() {
+        use crate::motor::tarjeta_del_motor::pruebas_apoyo::{
+            lanzado_con, motor_con_cuda, CON_TARJETA,
+        };
+        let carpeta = tempfile::tempdir().unwrap();
+        let motor = motor_con_cuda(carpeta.path(), "motor", CON_TARJETA);
+        let ruta = carpeta.path().join("programator.toml");
+        let escrito = format!(
+            "[motor]\nbinario = {:?}\nmodelo = \"m.gguf\"\n",
+            motor.display().to_string()
+        );
+        std::fs::write(&ruta, escrito).unwrap();
+        let config = Config::cargar(&ruta).unwrap();
+
+        let respuesta = preguntar_al_motor(&config);
+        assert!(matches!(respuesta, Some(RespuestaDelMotor::Version(_))));
+        let terminal = crate::terminal::TerminalDeMentira::default();
+        let datos = reunir_datos_de_arranque(&config, respuesta.as_ref(), &terminal);
+        assert_eq!(datos.motor, MotorInstalado::ListoConCuda);
+        assert_eq!(lanzado_con(&motor), ["--version", "--list-devices"]);
+    }
+
+    /// Escribe el modelo de juguete en dos partes y devuelve la configuración que lo nombra así.
+    fn con_el_juguete_partido(escrito: &str) -> (tempfile::TempDir, Config) {
+        use crate::motor::gguf::pruebas_apoyo::{
+            escribir_partes, partir, TensorPrueba, ValorPrueba,
+        };
+        let pares = [
+            ("general.architecture", ValorPrueba::Cadena("llama".into())),
+            ("llama.block_count", ValorPrueba::U32(2)),
+            ("llama.embedding_length", ValorPrueba::U32(512)),
+            ("llama.attention.head_count", ValorPrueba::U32(8)),
+        ];
+        let tensores = ["blk.0.attn_q.weight", "blk.1.attn_q.weight"].map(|nombre| TensorPrueba {
+            nombre: nombre.to_string(),
+            dimensiones: vec![1024],
+            tipo: 0,
+        });
+        let (carpeta, _) = escribir_partes(&partir(&pares, &tensores, &[1, 1]));
+        let toml = carpeta.path().join("programator.toml");
+        std::fs::write(&toml, format!("[motor]\nmodelo = \"{escrito}\"\n")).unwrap();
+        let config = Config::cargar(&toml).unwrap();
+        (carpeta, config)
+    }
+
+    /// Lo que se queda en la CPU llega a quien escribe el historial de encaje.
+    #[test]
+    fn lo_que_va_a_la_ram_sale_en_los_datos_del_arranque() {
+        let (carpeta, _) = con_el_juguete_partido("modelo");
+        let toml = carpeta.path().join("programator.toml");
+        std::fs::write(
+            &toml,
+            "[motor]\nmodelo = \"modelo\"\ncapas_gpu = 2\nffn_en_cpu = 1\n",
+        )
+        .unwrap();
+        let config = Config::cargar(&toml).unwrap();
+        let datos = reunir_datos_de_arranque(
+            &config,
+            None,
+            &crate::terminal::TerminalDeMentira::default(),
+        );
+        assert_eq!(
+            datos.en_cpu,
+            EnCpu {
+                expertos: 0,
+                ffn: 1
+            }
+        );
+    }
+
+    #[test]
+    fn de_un_partido_se_cuenta_el_nombre_y_el_peso_de_todas_sus_partes() {
+        let (carpeta, config) = con_el_juguete_partido("modelo-00002-of-00002.gguf");
+        let partes = ["modelo-00001-of-00002.gguf", "modelo-00002-of-00002.gguf"];
+        let en_disco = partes
+            .iter()
+            .map(|parte| carpeta.path().join(parte).metadata().unwrap().len())
+            .sum();
+
+        let datos = reunir_datos_de_arranque(
+            &config,
+            None,
+            &crate::terminal::TerminalDeMentira::default(),
+        );
+
+        assert_eq!(
+            datos.modelo,
+            ResumenModelo::Pesado {
+                nombre: "modelo (partido en 2 ficheros)".to_string(),
+                capas: Some(2),
+                bytes: en_disco,
+            }
+        );
+    }
+
+    #[test]
+    fn de_un_partido_incompleto_se_dice_que_falta_y_que_no_se_atendera() {
+        let (carpeta, config) = con_el_juguete_partido("modelo");
+        std::fs::remove_file(carpeta.path().join("modelo-00002-of-00002.gguf")).unwrap();
+        let terminal = crate::terminal::TerminalDeMentira::default();
+
+        let datos = reunir_datos_de_arranque(&config, None, &terminal);
+
+        assert!(matches!(datos.modelo, ResumenModelo::Incompleto(_)));
+        assert_eq!(datos.encaje, ENCAJE_DE_UN_INCOMPLETO);
+        assert_eq!(datos.capas_en_gpu, None);
+        let avisos = terminal.avisos();
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.starts_with('⛔') && a.contains("falta la parte 2 de 2")),
+            "{avisos:?}"
+        );
     }
 
     /// El diagnóstico avisa de un modelo más nuevo que el motor instalado, con lo que no reconoce.
@@ -292,7 +436,8 @@ mod pruebas {
         let config = Config::cargar(&ruta).unwrap();
         let terminal = crate::terminal::TerminalDeMentira::default();
 
-        reunir_datos_de_arranque(&config, &terminal);
+        let respuesta = preguntar_al_motor(&config);
+        reunir_datos_de_arranque(&config, respuesta.as_ref(), &terminal);
 
         let avisos = terminal.avisos();
         assert!(avisos.iter().any(|a| a.contains("«qwen4»")), "{avisos:?}");
@@ -339,7 +484,6 @@ mod pruebas {
         let memoria = MemoriaDelEquipo {
             gpu: Some(&tarjeta),
             ram: None,
-            tope_ram: None,
         };
         let terminal = crate::terminal::TerminalDeMentira::default();
 
@@ -356,13 +500,11 @@ mod pruebas {
         // Con un tope de RAM en el que cabe lo que no va a la tarjeta, el ciclo sí lo atiende: ni
         // aviso ni línea sin carga.
         let terminal = crate::terminal::TerminalDeMentira::default();
-        let con_tope = MemoriaDelEquipo {
-            tope_ram: Some(3 * 1024 * 1024),
-            ..memoria
-        };
-        let (encaje, capas) = encaje_del_modelo(&config.motor, &gguf, con_tope, None, &terminal);
+        let mut con_tope = config.motor.clone();
+        con_tope.ram_maxima_mib = Some(3);
+        let (encaje, resolucion) = encaje_del_modelo(&con_tope, &gguf, memoria, None, &terminal);
         assert!(terminal.avisos().is_empty(), "{:?}", terminal.avisos());
-        let capas = capas.unwrap().numero().unwrap();
+        let capas = resolucion.unwrap().capas.numero().unwrap();
         assert!(
             encaje.ends_with(&format!("se pedirán {capas} capas")),
             "{encaje}"
@@ -378,6 +520,99 @@ mod pruebas {
         assert!(terminal.avisos().is_empty(), "{:?}", terminal.avisos());
     }
 
+    /// La línea «Encaje:» y la lista de disponibles dicen lo mismo de un modelo de expertos: las
+    /// capas de la tarjeta, los expertos de la RAM y sus MiB. Si no caben en la RAM, se carga sin
+    /// moverlos y la línea dice por qué.
+    #[test]
+    fn el_encaje_de_un_modelo_de_expertos_dice_que_va_a_cada_memoria() {
+        use crate::motor::encaje::pruebas_de_expertos::{
+            config_con_expertos, gguf_de_expertos, ram, tarjeta,
+        };
+        use crate::motor::mensajes::expertos_de_las_primeras;
+        let (_d, gguf) = gguf_de_expertos();
+        let config = config_con_expertos(crate::config::CapasEnCpu::Auto);
+        let ocho_mib = tarjeta(8 * BYTES_POR_MIB);
+        let encaje_con = |mib: u64| {
+            let terminal = crate::terminal::TerminalDeMentira::default();
+            let memoria = MemoriaDelEquipo {
+                gpu: Some(&ocho_mib),
+                ram: ram(mib),
+            };
+            let (encaje, _) = encaje_del_modelo(&config, &gguf, memoria, None, &terminal);
+            (encaje, terminal.avisos())
+        };
+
+        let (encaje, avisos) = encaje_con(64);
+        assert!(avisos.is_empty(), "{avisos:?}");
+        for dice in [
+            "sus 8 capas caben".to_string(),
+            expertos_de_las_primeras(2),
+            "en la RAM, 2 MiB".to_string(),
+            "se pedirán 9 capas".to_string(),
+        ] {
+            assert!(encaje.contains(&dice), "falta «{dice}»: {encaje}");
+        }
+
+        let (encaje, avisos) = encaje_con(6);
+        assert!(avisos.is_empty(), "{avisos:?}");
+        for dice in [
+            "caben 6 de 8 capas",
+            "no se mueven expertos",
+            "se pedirán 7 capas",
+        ] {
+            assert!(encaje.contains(dice), "falta «{dice}»: {encaje}");
+        }
+    }
+
+    /// Con `"auto"` escrito, lo que solo se carga con los expertos en la RAM se carga aunque no
+    /// quepan: la línea promete esas capas y dice las cifras.
+    #[test]
+    fn el_encaje_avisa_de_los_expertos_que_auto_escrito_mueve_sin_caber() {
+        use crate::motor::encaje::pruebas_de_expertos::{
+            config_con_expertos, gguf_de_expertos, ram, tarjeta,
+        };
+        let (_d, gguf) = gguf_de_expertos();
+        let config = config_con_expertos(crate::config::CapasEnCpu::Auto);
+        let cuatro_mib = tarjeta(4 * BYTES_POR_MIB);
+        let terminal = crate::terminal::TerminalDeMentira::default();
+        let memoria = MemoriaDelEquipo {
+            gpu: Some(&cuatro_mib),
+            ram: ram(6),
+        };
+        let (encaje, _) = encaje_del_modelo(&config, &gguf, memoria, None, &terminal);
+        assert!(terminal.avisos().is_empty(), "{:?}", terminal.avisos());
+        for dice in [
+            "se pedirán 9 capas. Los expertos se mueven",
+            "este equipo puede dar 2",
+        ] {
+            assert!(encaje.contains(dice), "falta «{dice}»: {encaje}");
+        }
+    }
+
+    /// El arranque avisa, igual que la carga, de un número de expertos escrito que no cabe en la
+    /// RAM del equipo.
+    #[test]
+    fn el_encaje_avisa_de_un_numero_de_expertos_que_no_cabe_en_la_ram() {
+        use crate::motor::encaje::pruebas_de_expertos::{
+            config_con_expertos, gguf_de_expertos, ram, tarjeta,
+        };
+        let (_d, gguf) = gguf_de_expertos();
+        let config = config_con_expertos(crate::config::CapasEnCpu::Fijas(5));
+        let doce_mib = tarjeta(12 * BYTES_POR_MIB);
+        let encaje_con = |mib: u64| {
+            let terminal = crate::terminal::TerminalDeMentira::default();
+            let memoria = MemoriaDelEquipo {
+                gpu: Some(&doce_mib),
+                ram: ram(mib),
+            };
+            encaje_del_modelo(&config, &gguf, memoria, None, &terminal).0
+        };
+        // Con 8 MiB y 4 de reserva quedan 4, y hacen falta algo más de 5.
+        const EL_AVISO: &str = "Con los expertos que dice expertos_en_cpu";
+        assert!(encaje_con(8).contains(EL_AVISO), "{}", encaje_con(8));
+        assert!(!encaje_con(64).contains(EL_AVISO), "{}", encaje_con(64));
+    }
+
     /// Con `capas_gpu = "auto"`, una arquitectura cuya memoria no se calcula y algo fijado en la
     /// CPU, no se carga con ninguna cifra: el arranque lo avisa una vez, la línea no promete capas
     /// y no hay capas que contar.
@@ -386,7 +621,7 @@ mod pruebas {
         use crate::motor::gguf::pruebas_apoyo::gguf_de_juguete_de;
         let (_d, gguf) = gguf_de_juguete_de("kimi-linear");
         let (_c, mut config) = config_del_juguete(&gguf);
-        config.motor.reparto.expertos_en_cpu = crate::config::CapasEnCpu::Fijas(1);
+        config.motor.reparto.expertos_en_cpu = Some(crate::config::CapasEnCpu::Fijas(1));
         let tarjeta = Gpu {
             nombre: "inventada".to_string(),
             vram_total: 1 << 30,
@@ -395,18 +630,18 @@ mod pruebas {
         let memoria = MemoriaDelEquipo {
             gpu: Some(&tarjeta),
             ram: None,
-            tope_ram: None,
         };
         let terminal = crate::terminal::TerminalDeMentira::default();
 
-        let (encaje, capas) = encaje_del_modelo(&config.motor, &gguf, memoria, None, &terminal);
+        let (encaje, resolucion) =
+            encaje_del_modelo(&config.motor, &gguf, memoria, None, &terminal);
 
         let avisos = terminal.avisos();
         assert_eq!(avisos.len(), 1, "{avisos:?}");
         assert!(avisos[0].contains("escribe en capas_gpu"), "{avisos:?}");
         assert!(encaje.contains("no cargará"), "{encaje}");
         assert!(!encaje.contains("se pedirán"), "{encaje}");
-        assert_eq!(capas, None);
+        assert_eq!(resolucion, None);
     }
 
     /// Visto en las pruebas manuales: «… pon un tope con ram_maxima_mib.; se pedirán 25 capas».
@@ -421,7 +656,7 @@ mod pruebas {
             "caben 24 de 40 capas".into(),
             CapasPedidas::Fijas(25),
             Some(9 * GIB),
-            None,
+            LimiteDeRam::Ninguno,
             ram,
         );
         assert!(!linea.contains(".;"), "{linea}");
@@ -447,7 +682,7 @@ mod pruebas {
             "caben 18 de 40".into(),
             CapasPedidas::Fijas(18),
             Some(9 * GIB),
-            Some(0),
+            LimiteDeRam::Tope(0),
             ram,
         );
         assert!(no_cabe.contains("no se carga"), "{no_cabe}");
@@ -457,7 +692,7 @@ mod pruebas {
             "caben 18 de 40".into(),
             CapasPedidas::Fijas(18),
             Some(9 * GIB),
-            Some(10 * GIB),
+            LimiteDeRam::Tope(10 * GIB),
             ram,
         );
         assert!(cabe.ends_with("se pedirán 18 capas"), "{cabe}");

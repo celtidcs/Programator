@@ -4,7 +4,7 @@
 use super::candidatos::{Descartado, MotivoDeDescarte};
 use super::config::ConfigRevision;
 use super::lista::{enlace_del_repositorio, EntradaDeLaLista, ListaDeCandidatos};
-use super::mensajes::{de_que_tabla, motivo_de_descarte, motivo_sin_reponer};
+use super::mensajes::{self, de_que_tabla, motivo_de_descarte, motivo_sin_reponer};
 use super::reponer::Reposicion;
 use super::tabla::filas::en_que_destaca;
 use super::tabla::filtros::clase_de_licencia;
@@ -13,7 +13,6 @@ use super::tabla::redaccion::{destaca_en, licencia, muestreo};
 use super::tabla::DeDonde;
 use super::{BYTES_POR_MIB, LARGO_DE_LA_FECHA};
 use crate::informe::en_gib;
-use crate::motor::fichero_de_modelo::con_extension;
 
 const CABECERA_DE_LA_TABLA: &str = "| Repositorio | Fichero | Cuantización | Tamaño | Licencia | \
                                     Contexto | Destaca en | Muestreo de su autor | Modificado | \
@@ -76,17 +75,21 @@ fn seccion_de_la_reposicion(reposicion: &Reposicion) -> String {
         texto += NINGUNO;
     }
     for repuesto in &reposicion.repuestos {
+        let de_donde = if repuesto.se_bajo {
+            format!("desde «{}»", repuesto.repositorio)
+        } else {
+            "con lo que ya había en el disco, sin bajar nada".to_string()
+        };
         texto += &format!(
-            "- `{}`: repuesto desde «{}» ({}), con la huella del registro comprobada.\n",
-            con_extension(&repuesto.nombre),
-            repuesto.repositorio,
+            "- `{}`: repuesto {de_donde} ({}), con la huella del registro comprobada.\n",
+            repuesto.nombre,
             en_gib(repuesto.bytes)
         );
     }
     for sin in &reposicion.sin_reponer {
         texto += &format!(
             "- `{}`: no se ha podido reponer: {}. Se vuelve a intentar en la próxima búsqueda.\n",
-            con_extension(&sin.nombre),
+            sin.nombre,
             motivo_sin_reponer(&sin.motivo)
         );
     }
@@ -100,6 +103,10 @@ fn seccion_de_la_reposicion(reposicion: &Reposicion) -> String {
         texto += &format!(
             "- `{nombre}`: falta, y no se sabe si sería útil: no se repone ni se retira.\n"
         );
+    }
+    for (nombre, motivo) in &reposicion.no_son_los_medidos {
+        let aviso = mensajes::sin_retirar_por_sus_notas(nombre, motivo);
+        texto += &format!("- ⚠️ {aviso}.\n");
     }
     for ilegible in &reposicion.listas_ilegibles {
         texto += &format!(
@@ -207,19 +214,21 @@ enum Grupo {
     FueraDePlazo,
     YaRegistrado,
     RegistradoSinFichero,
-    Partido,
+    PartidoSinDetalle,
+    PartidoIncompleto,
     SinCuantizacion,
     ElMotorNoLoCarga,
 }
 
-const GRUPOS: [Grupo; 8] = [
+const GRUPOS: [Grupo; 9] = [
     Grupo::ElMotorNoLoCarga,
     Grupo::NoCabe,
     Grupo::SinTamano,
     Grupo::FueraDePlazo,
     Grupo::YaRegistrado,
     Grupo::RegistradoSinFichero,
-    Grupo::Partido,
+    Grupo::PartidoSinDetalle,
+    Grupo::PartidoIncompleto,
     Grupo::SinCuantizacion,
 ];
 
@@ -230,7 +239,8 @@ fn grupo_de(motivo: &MotivoDeDescarte) -> Grupo {
         MotivoDeDescarte::FueraDePlazo { .. } => Grupo::FueraDePlazo,
         MotivoDeDescarte::YaRegistrado => Grupo::YaRegistrado,
         MotivoDeDescarte::RegistradoSinFichero => Grupo::RegistradoSinFichero,
-        MotivoDeDescarte::Partido { .. } => Grupo::Partido,
+        MotivoDeDescarte::PartidoSinDetalle { .. } => Grupo::PartidoSinDetalle,
+        MotivoDeDescarte::PartidoIncompleto { .. } => Grupo::PartidoIncompleto,
         MotivoDeDescarte::SinCuantizacion => Grupo::SinCuantizacion,
         MotivoDeDescarte::ElMotorNoLoCarga { .. } => Grupo::ElMotorNoLoCarga,
     }
@@ -243,7 +253,8 @@ fn titulo_del_grupo(grupo: Grupo) -> &'static str {
         Grupo::FueraDePlazo => "Fuera de plazo",
         Grupo::YaRegistrado => "Ya en el registro",
         Grupo::RegistradoSinFichero => "En el registro, sin fichero",
-        Grupo::Partido => "Partidos en varios ficheros",
+        Grupo::PartidoSinDetalle => "Partidos en varios ficheros que no se saben",
+        Grupo::PartidoIncompleto => "Partidos y sin todas sus partes",
         Grupo::SinCuantizacion => "Sin ninguna de las cuantizaciones",
         Grupo::ElMotorNoLoCarga => "No evaluados: el motor instalado no los carga",
     }
@@ -278,6 +289,7 @@ mod pruebas {
                 licencia: licencia.map(str::to_string),
                 ultima_modificacion: Some("2026-11-01T10:00:00.000Z".into()),
                 descargas: Some(7),
+                partes: None,
             },
             SITIO,
         )
@@ -290,15 +302,33 @@ mod pruebas {
                 nombre: "Modelo-Q4_K_M".into(),
                 repositorio: "autor/Modelo-GGUF".into(),
                 bytes: 4 * GIB,
+                se_bajo: true,
             }],
             ..Reposicion::default()
         };
         let texto = seccion_de_la_reposicion(&reposicion);
         assert!(
             texto.contains(
-                "- `Modelo-Q4_K_M.gguf`: repuesto desde «autor/Modelo-GGUF» (4,0 GiB), con la \
+                "- `Modelo-Q4_K_M`: repuesto desde «autor/Modelo-GGUF» (4,0 GiB), con la \
                  huella del registro comprobada."
             ),
+            "{texto}"
+        );
+        let mut sin_bajar = reposicion;
+        sin_bajar.repuestos[0].se_bajo = false;
+        let texto = seccion_de_la_reposicion(&sin_bajar);
+        assert!(texto.contains("sin bajar nada (4,0 GiB)"), "{texto}");
+    }
+
+    #[test]
+    fn la_reposicion_dice_por_las_notas_de_quien_no_se_saca_a_nadie() {
+        let texto = seccion_de_la_reposicion(&Reposicion {
+            sin_decidir: vec!["b".into()],
+            no_son_los_medidos: vec![("a".into(), "ha cambiado".into())],
+            ..Reposicion::default()
+        });
+        assert!(
+            texto.contains("ningún modelo por las notas de «a»: ha cambiado.\n"),
             "{texto}"
         );
     }

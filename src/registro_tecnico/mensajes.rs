@@ -52,11 +52,22 @@ pub fn texto_del_evento(evento: &EventoTecnico) -> String {
             modelo,
             capas_en_tarjeta,
             capas_del_modelo,
+            expertos_en_ram,
+            ffn_en_ram,
+            cache_en_ram,
+            patrones_en_ram,
+            cache_k,
+            cache_v,
         } => format!(
-            "motor arrancado: modelo={} capas_en_tarjeta={} capas_del_modelo={}",
+            "motor arrancado: modelo={} capas_en_tarjeta={} capas_del_modelo={} \
+             expertos_en_ram={expertos_en_ram} ffn_en_ram={ffn_en_ram} cache_en_ram={} \
+             patrones_en_ram={patrones_en_ram} cache_k={} cache_v={}",
             modelo.como_texto(),
             cifra(*capas_en_tarjeta),
-            cifra(*capas_del_modelo)
+            cifra(*capas_del_modelo),
+            if *cache_en_ram { "sí" } else { "no" },
+            cache_k.as_ref().map_or(SIN_DATO, |tipo| tipo.como_texto()),
+            cache_v.as_ref().map_or(SIN_DATO, |tipo| tipo.como_texto())
         ),
         EventoTecnico::MotorListo { tardo } => {
             format!("motor listo en {} ms", tardo.as_millis())
@@ -442,6 +453,12 @@ mod pruebas {
                 modelo: Identificador::de("m.gguf"),
                 capas_en_tarjeta: Some(40),
                 capas_del_modelo: None,
+                expertos_en_ram: 5,
+                ffn_en_ram: 0,
+                cache_en_ram: true,
+                patrones_en_ram: 1,
+                cache_k: Some(Identificador::de("q4_0")),
+                cache_v: None,
             },
             EventoTecnico::MotorListo {
                 tardo: Duration::from_millis(5),
@@ -624,10 +641,17 @@ mod pruebas {
             modelo: Identificador::de("m.gguf"),
             capas_en_tarjeta: None,
             capas_del_modelo: Some(40),
+            expertos_en_ram: 0,
+            ffn_en_ram: 0,
+            cache_en_ram: false,
+            patrones_en_ram: 0,
+            cache_k: None,
+            cache_v: None,
         });
         assert_eq!(
             texto,
-            "motor arrancado: modelo=m.gguf capas_en_tarjeta=- capas_del_modelo=40"
+            "motor arrancado: modelo=m.gguf capas_en_tarjeta=- capas_del_modelo=40 \
+             expertos_en_ram=0 ffn_en_ram=0 cache_en_ram=no patrones_en_ram=0 cache_k=- cache_v=-"
         );
         let texto = texto_del_evento(&EventoTecnico::MotorListo {
             tardo: Duration::from_millis(1500),

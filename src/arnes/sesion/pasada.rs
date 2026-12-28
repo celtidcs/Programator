@@ -534,9 +534,9 @@ fn atender_el_grupo(
                 resumen,
             );
         }
-        Ok(Preparacion::SinModelo(motivo)) => {
+        Ok(Preparacion::SinModelo(sin_modelo)) => {
             for (encargo, _) in grupo.encargos {
-                cerrar_sin_modelo(pasada, fichas, &encargo, &motivo, resumen);
+                cerrar_sin_modelo(pasada, fichas, &encargo, &sin_modelo, resumen);
             }
             return Ok(());
         }

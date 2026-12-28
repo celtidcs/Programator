@@ -32,6 +32,9 @@ const CODIGO_DE_FALLO: i32 = 1;
 const ESTE_EJECUTABLE: &str = "/proc/self/exe";
 
 fn main() {
+    // Antes de lanzar nada: un ejecutable dañado no puede dejar el programa parado tras un cuadro
+    // de Windows. Lo heredan los procesos que lance, también el ayudante del aislamiento.
+    programator::plataforma::cuadros_de_error::quitar();
     // En Linux, cada orden que lance Programator va con su vigía (`arbol_de_procesos::vigia`): no
     // sobrevive a Programator y nada de lo que lance escapa del corte.
     #[cfg(target_os = "linux")]

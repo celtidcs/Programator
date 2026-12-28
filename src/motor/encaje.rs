@@ -15,18 +15,27 @@ mod calculo;
 mod en_cpu;
 mod estado;
 mod memoria;
+#[cfg(test)]
+pub(crate) mod pruebas_de_expertos;
 mod reparto;
+mod reparto_medido;
 
 pub use arquitecturas::{trato_de_la_memoria, TratoDeLaMemoria};
 pub use en_cpu::EnCpu;
+pub use reparto_medido::RepartoMedido;
 
-use super::cabida::{cabida, por_que_no_se_puede_usar, Cabida, FicheroDelModelo};
+use super::cabida::{
+    cabida, por_que_no_se_puede_usar, Cabida, FicheroDelModelo,
+    PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA,
+};
 use super::gguf;
 use super::hardware::Gpu;
 use super::mensajes::{
     self, aviso_capas_bajadas, aviso_capas_bajadas_por_los_pesos, aviso_con_en_cpu, aviso_con_tope,
-    aviso_de_medida, aviso_tope_sin_tarjeta, redactar_aviso,
+    aviso_de_medida, aviso_tope_sin_tarjeta, en_el_tope_de_vram, redactar_aviso, redactar_aviso_en,
 };
+use super::modelo_entero::por_que_no_esta_entero;
+use super::topes::{ExpertosQueNoCaben, PorQueNoCaben, RamParaElModelo};
 use crate::config::{CapasEnCpu, CapasGpu, MotorConfig, RepartoDeMemoria};
 use crate::unidades::BYTES_POR_MIB;
 use calculo::{calcular_con_el_informe, Calculo};
@@ -77,7 +86,7 @@ pub enum CapasPedidas {
     Fijas(u32),
     /// Las ajusta `llama-server` (`--n-gpu-layers auto --fit on`) dejando libres `margen_mib` MiB
     /// de la tarjeta (`--fit-target`). Solo con `capas_gpu = "auto"`, una arquitectura cuya
-    /// memoria Programator no calcula y nada repartido a la CPU.
+    /// memoria Programator no calcula y nada repartido a la CPU (en ella, `"auto"` no reparte).
     AjustaElMotor { margen_mib: u64 },
 }
 
@@ -121,6 +130,9 @@ pub struct MedidaDelBanco {
     /// Las conversaciones en paralelo con que midió. La medida solo vale con las mismas: la caché
     /// se reserva una vez por conversación.
     pub paralelo: u32,
+    /// Lo que quedó en la CPU al medir. La medida solo vale con el mismo reparto: con otro, la
+    /// tarjeta ocupa otra cosa.
+    pub reparto: RepartoMedido,
 }
 
 /// Decide el número de capas para este modelo, esta GPU y esta configuración.
@@ -135,6 +147,13 @@ pub struct MedidaDelBanco {
 /// Con `"auto"` y una medida del banco que valga para esta configuración y quepa, se usan las capas
 /// medidas: salen de lo que ocupó de verdad, no de un cálculo.
 ///
+/// Con `expertos_en_cpu = "auto"`, si el banco cargó el modelo entero en la tarjeta, no se mueve
+/// ninguno. Si no, los expertos solo van a la RAM si se sabe que caben en ella
+/// (`ram`). Si no, el reparto es el de no mover ninguno y el aviso dice por qué: `"auto"` nunca
+/// impide cargar lo que se cargaría sin él. Con el `"auto"` escrito hay una excepción: si sin
+/// moverlos el modelo no se cargaría, se mueven aunque no quepan ([`solo_se_carga_moviendolos`]) y
+/// lo avisa quien carga, como con un número.
+///
 /// `Err` trae el motivo, ya redactado, cuando con esta configuración no se puede cargar el modelo
 /// ([`pide_un_numero`]). Es lo único que decide si se carga: todo el que lanza el motor o cuenta
 /// cómo se lanzaría pasa por aquí.
@@ -143,14 +162,153 @@ pub fn resolver(
     modelo: &Path,
     gpu: Option<&Gpu>,
     medida: Option<&MedidaDelBanco>,
+    ram: RamParaElModelo,
 ) -> Result<Resolucion, String> {
-    let tope = config
+    let resuelta = resolver_sin_mirar_la_ram(config, modelo, gpu, medida)?;
+    let por_que = resuelta
+        .capas
+        .numero()
+        .and_then(|capas| por_que_no_caben(config, modelo, capas, resuelta.en_cpu, ram));
+    let Some(por_que) = por_que else {
+        return Ok(resuelta);
+    };
+    if solo_se_carga_moviendolos(config, modelo, gpu, ram, por_que) {
+        return Ok(resuelta);
+    }
+    let sin_mover = resolver_sin_mirar_la_ram(&sin_mover_expertos(config), modelo, gpu, medida)?;
+    let decision = Some(ExpertosQueNoCaben::NoSeMueven(por_que));
+    Ok(Resolucion {
+        aviso: mensajes::con_los_expertos_que_no_caben(&sin_mover.aviso, decision),
+        ..sin_mover
+    })
+}
+
+/// Si, con `expertos_en_cpu = "auto"` escrito, el modelo solo se carga moviendo los expertos aunque
+/// no quepan en la RAM (`por_que`). La 1.7.1 los movía sin mirarla, y quien escribió la clave no
+/// pierde lo que ya cargaba. El tope de `ram_maxima_mib` sí manda, igual que entonces.
+///
+/// Sin moverlos no se carga si el equipo no llega a la cabida, o si las capas escritas en
+/// `capas_gpu` no caben en la tarjeta con los expertos dentro.
+fn solo_se_carga_moviendolos(
+    config: &MotorConfig,
+    modelo: &Path,
+    gpu: Option<&Gpu>,
+    ram: RamParaElModelo,
+    por_que: PorQueNoCaben,
+) -> bool {
+    let Some(gpu) = gpu.filter(|_| config.reparto.auto_escrito()) else {
+        return false;
+    };
+    if matches!(por_que, PorQueNoCaben::PasanDelTope { .. }) {
+        return false;
+    }
+    let se_atiende = |config: &MotorConfig| {
+        let calculo = calculo_en_tarjeta(config, modelo, gpu);
+        let cabida = cabida_del_calculo(config, modelo, &calculo, ram.tope());
+        por_que_no_se_puede_usar(modelo, FicheroDelModelo::Esta, Some(&cabida)).is_none()
+    };
+    let sin_mover = sin_mover_expertos(config);
+    let se_carga_sin_moverlos =
+        se_atiende(&sin_mover) && caben_las_escritas(&sin_mover, modelo, gpu);
+    !se_carga_sin_moverlos && se_atiende(config)
+}
+
+/// Si las capas que se pedirían con un número en `capas_gpu` caben en la tarjeta. Con `"auto"`
+/// siempre: se piden las que caben.
+fn caben_las_escritas(config: &MotorConfig, modelo: &Path, gpu: &Gpu) -> bool {
+    let CapasGpu::Fijas(escritas) = config.capas_gpu else {
+        return true;
+    };
+    let tope = tope_de_vram(config);
+    let Resolucion { capas, en_cpu, .. } =
+        resolver_fijas(config, modelo, Some(gpu), escritas, tope);
+    capas
+        .numero()
+        .is_some_and(|capas| caben_en_la_tarjeta(config, modelo, gpu, capas, en_cpu, tope))
+}
+
+/// Si una carga con `capas` y `en_cpu` en la CPU cabe, con el margen, en la memoria de que se
+/// dispone para un número de capas: el tope, que nunca es mayor que la tarjeta, o la libre.
+fn caben_en_la_tarjeta(
+    config: &MotorConfig,
+    modelo: &Path,
+    gpu: &Gpu,
+    capas: u32,
+    en_cpu: EnCpu,
+    tope: Option<u64>,
+) -> bool {
+    let margen = config.margen_vram_mib.saturating_mul(BYTES_POR_MIB);
+    let memoria = tope.map_or(gpu.vram_libre, |tope| tope.min(gpu.vram_total));
+    vram_calculada(config, modelo, capas, en_cpu)
+        .is_some_and(|piden| piden.saturating_add(margen) <= memoria)
+}
+
+/// `vram_maxima_mib`, en bytes.
+fn tope_de_vram(config: &MotorConfig) -> Option<u64> {
+    config
         .vram_maxima_mib
-        .map(|mib| mib.saturating_mul(BYTES_POR_MIB));
+        .map(|mib| mib.saturating_mul(BYTES_POR_MIB))
+}
+
+/// Por qué no caben en la RAM los expertos que `"auto"` decidió (`en_cpu`) para una carga con
+/// `capas`. `None` si caben, si no movió ninguno o si el número lo escribió la persona.
+fn por_que_no_caben(
+    config: &MotorConfig,
+    modelo: &Path,
+    capas: u32,
+    en_cpu: EnCpu,
+    ram: RamParaElModelo,
+) -> Option<PorQueNoCaben> {
+    if config.reparto.expertos() != CapasEnCpu::Auto || en_cpu.expertos == 0 {
+        return None;
+    }
+    ram.por_que_no_caben(ram_calculada(config, modelo, capas, en_cpu))
+}
+
+/// La misma configuración sin mandar expertos a la RAM: el reparto de capas enteras.
+fn sin_mover_expertos(config: &MotorConfig) -> MotorConfig {
+    let mut sin_mover = config.clone();
+    sin_mover.reparto.expertos_en_cpu = Some(CapasEnCpu::Fijas(0));
+    sin_mover
+}
+
+/// La resolución con el reparto que dice la configuración, quepa o no en la RAM lo que va a ella.
+fn resolver_sin_mirar_la_ram(
+    config: &MotorConfig,
+    modelo: &Path,
+    gpu: Option<&Gpu>,
+    medida: Option<&MedidaDelBanco>,
+) -> Result<Resolucion, String> {
+    let tope = tope_de_vram(config);
+    let entero = el_banco_lo_cargo_entero(config, modelo, gpu, medida, tope);
+    let sin_mover = entero.then(|| sin_mover_expertos(config));
+    let config = sin_mover.as_ref().unwrap_or(config);
     match config.capas_gpu {
         CapasGpu::Fijas(n) => Ok(resolver_fijas(config, modelo, gpu, n, tope)),
         CapasGpu::Auto => resolver_auto(config, modelo, gpu, medida, tope),
     }
+}
+
+/// Si `"auto"` no tiene nada que mover porque el banco cargó el modelo entero en la tarjeta sin
+/// ningún experto en la RAM y esa medida vale aquí. Lo que ocupó de verdad manda sobre el cálculo,
+/// que es una estimación y puede contar de más.
+fn el_banco_lo_cargo_entero(
+    config: &MotorConfig,
+    modelo: &Path,
+    gpu: Option<&Gpu>,
+    medida: Option<&MedidaDelBanco>,
+    tope: Option<u64>,
+) -> bool {
+    let (Some(gpu), Some(medida), CapasEnCpu::Auto) = (gpu, medida, config.reparto.expertos())
+    else {
+        return false;
+    };
+    let sin_mover = sin_mover_expertos(config);
+    let vista = con_tope(gpu, tope);
+    let en_cpu = calcular(&sin_mover, modelo, Some(&vista)).en_cpu;
+    medida_aplicable(&sin_mover, medida, en_cpu, vista.vram_libre)
+        && gguf::leer_modelo(modelo)
+            .is_ok_and(|informe| calculo::suben_todas(&informe, medida.capas))
 }
 
 /// Cuánto del modelo cabría en la tarjeta con toda su memoria, recortada al tope
@@ -163,31 +321,149 @@ pub fn encaje_en_tarjeta(config: &MotorConfig, modelo: &Path, gpu: &Gpu) -> Enca
 fn calculo_en_tarjeta(config: &MotorConfig, modelo: &Path, gpu: &Gpu) -> Calculo {
     let mut entera = gpu.clone();
     entera.vram_libre = gpu.vram_total;
-    let tope = config
-        .vram_maxima_mib
-        .map(|mib| mib.saturating_mul(BYTES_POR_MIB));
-    calcular(config, modelo, Some(&con_tope(&entera, tope)))
+    calcular(
+        config,
+        modelo,
+        Some(&con_tope(&entera, tope_de_vram(config))),
+    )
 }
 
 /// Si se puede trabajar con el modelo en este equipo: la regla de la elección, la de la lista de
-/// modelos disponibles y la de la carga, que tienen que coincidir. Sin tope de RAM (`tope_ram`,
-/// ya recortado con `motor::topes::tope_de_ram`), la de la 1.2.0: tres cuartos de las capas en la
-/// tarjeta. Con él, cabe si lo que deja en la RAM no pasa del tope.
+/// modelos disponibles y la de la carga, que tienen que coincidir. Sin tope de RAM, la de la 1.2.0:
+/// tres cuartos de las capas en la tarjeta. Con él, cabe si lo que deja en la RAM no pasa del tope.
+/// Con `expertos_en_cpu = "auto"`, si los expertos no caben en la RAM, la de no mover ninguno, salvo
+/// que solo se cargue moviéndolos y esté escrito, como en [`resolver`]. Si caben, no hace falta
+/// comparar las dos: con parte de los expertos en la RAM las capas pesan menos en la tarjeta, así que
+/// nunca suben menos que sin mover ninguno.
 pub fn cabida_en_el_equipo(
     config: &MotorConfig,
     modelo: &Path,
     gpu: &Gpu,
-    tope_ram: Option<u64>,
-) -> Cabida {
+    ram: RamParaElModelo,
+) -> CabidaEnElEquipo {
     let calculo = calculo_en_tarjeta(config, modelo, gpu);
-    if let Some(arquitectura) = pide_un_numero(config, &calculo) {
+    let capas = capas_para_llama(&calculo.encaje, CAPAS_SI_NO_SE_SABE);
+    let mut entera = gpu.clone();
+    entera.vram_libre = gpu.vram_total;
+    let decision = por_que_no_caben(config, modelo, capas, calculo.en_cpu, ram).map(|por_que| {
+        if solo_se_carga_moviendolos(config, modelo, Some(&entera), ram, por_que) {
+            ExpertosQueNoCaben::SeMueven(por_que)
+        } else {
+            ExpertosQueNoCaben::NoSeMueven(por_que)
+        }
+    });
+    let cabida = if matches!(decision, Some(ExpertosQueNoCaben::NoSeMueven(_))) {
+        let config = &sin_mover_expertos(config);
+        let calculo = calculo_en_tarjeta(config, modelo, gpu);
+        cabida_del_calculo(config, modelo, &calculo, ram.tope())
+    } else {
+        cabida_del_calculo(config, modelo, &calculo, ram.tope())
+    };
+    CabidaEnElEquipo {
+        cabida,
+        expertos_que_no_caben: decision,
+    }
+}
+
+/// Si se puede trabajar con un modelo en este equipo y, si los expertos que `"auto"` movería no
+/// caben en la RAM, qué se hace con ellos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CabidaEnElEquipo {
+    pub cabida: Cabida,
+    pub expertos_que_no_caben: Option<ExpertosQueNoCaben>,
+}
+
+/// La cabida de un modelo con el reparto de `calculo` y, si lo hay, con un tope de RAM en bytes.
+fn cabida_del_calculo(
+    config: &MotorConfig,
+    modelo: &Path,
+    calculo: &Calculo,
+    tope: Option<u64>,
+) -> Cabida {
+    if let Some(arquitectura) = pide_un_numero(config, calculo) {
         return Cabida::NecesitaCapasFijas {
             arquitectura: arquitectura.to_string(),
         };
     }
-    let Some(tope) = tope_ram else {
-        return cabida(&calculo.encaje);
+    let con_expertos = capas_con_expertos_en_la_ram(calculo);
+    let en_ram = con_expertos.and_then(|_| ram_del_encaje(config, modelo, calculo));
+    if let (Some(capas), Some(en_ram)) = (con_expertos, en_ram) {
+        return cabida_con_expertos(capas, en_ram, tope);
+    }
+    match tope {
+        Some(tope) => cabida_con_tope(config, modelo, calculo, tope),
+        None => cabida(&calculo.encaje),
+    }
+}
+
+/// Las capas de un modelo que deja en la RAM los expertos de las primeras.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CapasConExpertos {
+    en_tarjeta: u32,
+    total: u32,
+    expertos: u32,
+}
+
+/// Cuántas capas suben y cuántas hay si suben algunas y hay expertos en la RAM. `None` si no va
+/// ningún experto, si no sube nada o si la memoria de la arquitectura no se calcula: ahí no hay
+/// reparto de expertos que contar.
+fn capas_con_expertos_en_la_ram(calculo: &Calculo) -> Option<CapasConExpertos> {
+    let expertos = calculo.en_cpu.expertos;
+    if expertos == 0 {
+        return None;
+    }
+    let (en_tarjeta, total) = match calculo.encaje {
+        Encaje::Completo { total } => (total, total),
+        Encaje::Parcial { en_gpu, total } => (en_gpu, total),
+        Encaje::NadaEnGpu | Encaje::SinCalcularLaMemoria { .. } | Encaje::NoCalculable { .. } => {
+            return None
+        }
     };
+    Some(CapasConExpertos {
+        en_tarjeta,
+        total,
+        expertos,
+    })
+}
+
+/// La cabida con expertos en la RAM, con las mismas reglas que sin ellos: con tope, que lo que va a
+/// ella (`en_ram`, en bytes) no lo pase; sin él, los tres cuartos de las capas con lo que sube.
+fn cabida_con_expertos(capas: CapasConExpertos, en_ram: u64, tope: Option<u64>) -> Cabida {
+    let CapasConExpertos {
+        en_tarjeta,
+        total,
+        expertos,
+    } = capas;
+    match tope {
+        Some(tope) if en_ram > tope => Cabida::NoCabeEnLaRam {
+            necesita_mib: en_ram / BYTES_POR_MIB,
+            tope_mib: tope / BYTES_POR_MIB,
+        },
+        None if !PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA.alcanzada(en_tarjeta, total) => {
+            Cabida::InsuficienteConExpertos {
+                en_tarjeta,
+                total,
+                expertos,
+            }
+        }
+        _ => Cabida::ConExpertosEnLaRam {
+            en_tarjeta,
+            total,
+            expertos,
+            en_ram_mib: en_ram / BYTES_POR_MIB,
+        },
+    }
+}
+
+/// Lo que deja en la RAM la carga que decide `calculo`, en bytes.
+fn ram_del_encaje(config: &MotorConfig, modelo: &Path, calculo: &Calculo) -> Option<u64> {
+    let capas = capas_para_llama(&calculo.encaje, CAPAS_SI_NO_SE_SABE);
+    ram_calculada(config, modelo, capas, calculo.en_cpu)
+}
+
+/// La cabida sin expertos en la RAM y con un tope de RAM, en bytes: cabe si lo que deja en ella no
+/// pasa del tope.
+fn cabida_con_tope(config: &MotorConfig, modelo: &Path, calculo: &Calculo, tope: u64) -> Cabida {
     match &calculo.encaje {
         Encaje::NoCalculable { motivo } => return Cabida::NoSeSabe(motivo.clone()),
         Encaje::SinCalcularLaMemoria {
@@ -199,8 +475,7 @@ pub fn cabida_en_el_equipo(
         }
         _ => {}
     }
-    let capas = capas_para_llama(&calculo.encaje, CAPAS_SI_NO_SE_SABE);
-    let Some(en_ram) = ram_calculada(config, modelo, capas, calculo.en_cpu) else {
+    let Some(en_ram) = ram_del_encaje(config, modelo, calculo) else {
         return Cabida::NoSeSabe(mensajes::RAM_SIN_CALCULAR.to_string());
     };
     match (&calculo.encaje, en_ram <= tope) {
@@ -220,22 +495,29 @@ pub fn cabida_en_el_equipo(
     }
 }
 
-/// Por qué el ciclo no atendería un encargo con `modelo` en este equipo: falta su fichero, o no
-/// cabe según [`cabida_en_el_equipo`]. Es la decisión que toma el ciclo antes de cargar un modelo,
-/// y el arranque la usa para avisar en cuanto empieza. `None` si se puede, o si no se sabe (sin
-/// tarjeta medida, o sin poder calcular el encaje): en la duda se intenta. Abre el fichero del
-/// modelo, solo su cabecera y su tabla de tensores.
+/// Por qué el ciclo no atendería un encargo con `modelo` en este equipo: falta su fichero o alguna
+/// de sus partes, está cortado, o no cabe según [`cabida_en_el_equipo`]. Es la decisión que toma el
+/// ciclo antes de cargar un modelo, y el arranque la usa para avisar en cuanto empieza. `None` si se
+/// puede, o si no se sabe (sin tarjeta medida, o sin poder calcular el encaje): en la duda se intenta.
+/// Abre el fichero del modelo, solo su cabecera y su tabla de tensores.
 pub fn por_que_no_se_atiende(
     config: &MotorConfig,
     modelo: &Path,
     gpu: Option<&Gpu>,
-    tope_ram: Option<u64>,
+    ram: RamParaElModelo,
 ) -> Option<String> {
+    if let Some(motivo) = por_que_no_esta_entero(modelo) {
+        return Some(motivo);
+    }
     if !modelo.is_file() {
         return por_que_no_se_puede_usar(modelo, FicheroDelModelo::Falta, None);
     }
-    let cabida = gpu.map(|gpu| cabida_en_el_equipo(config, modelo, gpu, tope_ram));
-    por_que_no_se_puede_usar(modelo, FicheroDelModelo::Esta, cabida.as_ref())
+    let CabidaEnElEquipo {
+        cabida,
+        expertos_que_no_caben,
+    } = cabida_en_el_equipo(config, modelo, gpu?, ram);
+    por_que_no_se_puede_usar(modelo, FicheroDelModelo::Esta, Some(&cabida))
+        .map(|motivo| mensajes::con_los_expertos_que_no_caben(&motivo, expertos_que_no_caben))
 }
 
 /// Lo mínimo que deja en la RAM un modelo cuya memoria no se calcula: los pesos que se quedan
@@ -367,19 +649,19 @@ fn resolver_auto(
 ) -> Result<Resolucion, String> {
     let vista = gpu.map(|g| con_tope(g, tope));
     let tope_que_cuenta = tope_que_se_aplica(config, gpu);
+    let calculo = calcular(config, modelo, vista.as_ref());
+    if let Some(arquitectura) = pide_un_numero(config, &calculo) {
+        return Err(mensajes::necesita_capas_fijas(arquitectura));
+    }
     if let (Some(vista), Some(medida)) = (vista.as_ref(), medida) {
-        if medida_aplicable(config, medida, vista.vram_libre) {
+        if medida_aplicable(config, medida, calculo.en_cpu, vista.vram_libre) {
             return Ok(Resolucion {
                 capas: CapasPedidas::Fijas(medida.capas),
                 // El aviso cuenta la libre de verdad, no la recortada al tope: el tope va aparte.
                 aviso: aviso_de_medida(medida, gpu.unwrap_or(vista), tope_que_cuenta),
-                en_cpu: EnCpu::default(),
+                en_cpu: calculo.en_cpu,
             });
         }
-    }
-    let calculo = calcular(config, modelo, vista.as_ref());
-    if let Some(arquitectura) = pide_un_numero(config, &calculo) {
-        return Err(mensajes::necesita_capas_fijas(arquitectura));
     }
     let mut aviso = aviso_del_calculo(&calculo, vista.as_ref(), &config.reparto);
     if let Some(mib) = tope_que_cuenta {
@@ -416,12 +698,39 @@ fn resolver_auto(
 /// El aviso del cálculo, con lo que `"auto"` dejó en la CPU.
 fn aviso_del_calculo(calculo: &Calculo, gpu: Option<&Gpu>, reparto: &RepartoDeMemoria) -> String {
     let aviso = redactar_aviso(&calculo.encaje, calculo.coste, gpu);
+    con_lo_que_dejo_auto(&aviso, calculo, reparto)
+}
+
+/// El aviso con las capas cuyos expertos y cuyas FFN dejó `"auto"` en la CPU.
+fn con_lo_que_dejo_auto(aviso: &str, calculo: &Calculo, reparto: &RepartoDeMemoria) -> String {
     let si_es_auto = |capas: CapasEnCpu, n: u32| (capas == CapasEnCpu::Auto).then_some(n);
     aviso_con_en_cpu(
-        &aviso,
-        si_es_auto(reparto.expertos_en_cpu, calculo.en_cpu.expertos),
+        aviso,
+        si_es_auto(reparto.expertos(), calculo.en_cpu.expertos),
         si_es_auto(reparto.ffn_en_cpu, calculo.en_cpu.ffn),
     )
+}
+
+/// La configuración con la que se carga un número de capas escrito en `capas_gpu`: `"auto"` solo
+/// mueve expertos si esas capas no caben con ellos dentro. Si caben, no hace falta, y la carga no
+/// cambia. Con un tope de VRAM, tienen que caber en el tope, que nunca es mayor que la tarjeta.
+fn con_los_expertos_de_las_fijadas(
+    config: &MotorConfig,
+    modelo: &Path,
+    gpu: Option<&Gpu>,
+    fijadas: u32,
+    tope: Option<u64>,
+) -> MotorConfig {
+    if config.reparto.expertos() != CapasEnCpu::Auto {
+        return config.clone();
+    }
+    let sin_mover = sin_mover_expertos(config);
+    let en_cpu = EnCpu::sin_calcular(&sin_mover.reparto);
+    if gpu.is_some_and(|gpu| caben_en_la_tarjeta(&sin_mover, modelo, gpu, fijadas, en_cpu, tope)) {
+        sin_mover
+    } else {
+        config.clone()
+    }
 }
 
 fn resolver_fijas(
@@ -431,30 +740,65 @@ fn resolver_fijas(
     fijadas: u32,
     tope: Option<u64>,
 ) -> Resolucion {
+    let config = &con_los_expertos_de_las_fijadas(config, modelo, gpu, fijadas, tope);
+    if let (Some(gpu), Some(mib)) = (gpu, config.vram_maxima_mib) {
+        return resolver_fijas_con_tope(config, modelo, gpu, fijadas, mib);
+    }
+    // Sin tope, o sin tarjeta con que aplicarlo, un número escrito en el TOML se transcribe tal
+    // cual: como mucho se avisa.
     let calculo = calcular(config, modelo, gpu);
     let aviso = aviso_del_calculo(&calculo, gpu, &config.reparto);
-    let de_las_fijadas = aviso_de_las_fijadas(&calculo, &aviso, fijadas);
-    let en_cpu = calculo.en_cpu;
-    let (Some(tope), Some(mib)) = (tope, config.vram_maxima_mib) else {
-        // Sin tope, un número escrito en el TOML se transcribe tal cual: como mucho se avisa.
-        return Resolucion {
-            capas: CapasPedidas::Fijas(fijadas),
-            aviso: de_las_fijadas,
-            en_cpu,
-        };
-    };
-    let Some(gpu) = gpu else {
-        return Resolucion {
-            capas: CapasPedidas::Fijas(fijadas),
-            aviso: aviso_tope_sin_tarjeta(&de_las_fijadas, mib),
-            en_cpu,
-        };
-    };
+    let aviso = aviso_de_las_fijadas(&calculo, &aviso, fijadas);
+    Resolucion {
+        capas: CapasPedidas::Fijas(fijadas),
+        aviso: match config.vram_maxima_mib {
+            Some(mib) => aviso_tope_sin_tarjeta(&aviso, mib),
+            None => aviso,
+        },
+        en_cpu: calculo.en_cpu,
+    }
+}
+
+/// Un número de capas escrito con un tope de tarjeta de `mib` MiB: se respeta si cabe en el tope, y
+/// si no, se baja. `config` ya dice si hay que mover expertos
+/// ([`con_los_expertos_de_las_fijadas`]).
+fn resolver_fijas_con_tope(
+    config: &MotorConfig,
+    modelo: &Path,
+    gpu: &Gpu,
+    fijadas: u32,
+    mib: u64,
+) -> Resolucion {
+    let tope = mib.saturating_mul(BYTES_POR_MIB);
     // Lo que cabe en el tope se calcula con el tope como memoria: si el número cabe en él pero no
     // en la libre, se respeta, como cualquier número fijo.
-    let mut en_el_tope = gpu.clone();
-    en_el_tope.vram_libre = tope;
-    let del_tope = calcular(config, modelo, Some(&en_el_tope));
+    let con_memoria = |config: &MotorConfig, bytes: u64| {
+        let mut vista = gpu.clone();
+        vista.vram_libre = bytes;
+        calcular(config, modelo, Some(&vista))
+    };
+    let del_tope = con_memoria(config, tope);
+    // Un tope mayor que la tarjeta no la agranda: los expertos que mueve "auto" son los que hacen
+    // falta para que quepa en ella. Lo demás se respeta tal como se escribió.
+    let en_la_tarjeta = con_memoria(config, tope.min(gpu.vram_total)).en_cpu;
+    let mueve_expertos =
+        config.reparto.expertos() == CapasEnCpu::Auto && en_la_tarjeta.expertos > 0;
+    let del_tope_en_cpu = if mueve_expertos {
+        en_la_tarjeta
+    } else {
+        del_tope.en_cpu
+    };
+    // El aviso cuenta esa misma carga con esa misma memoria, no con la libre.
+    let contado = con_memoria(
+        &con_lo_decidido(config, del_tope_en_cpu),
+        tope.min(gpu.vram_total),
+    );
+    let aviso = redactar_aviso_en(
+        &contado.encaje,
+        contado.coste,
+        &en_el_tope_de_vram(gpu, mib),
+    );
+    let aviso = con_lo_que_dejo_auto(&aviso, &contado, &config.reparto);
     // Con tope, lo que va a la CPU se decide contra el tope, igual que las capas: un "auto"
     // calculado con toda la memoria libre podría no caber en él. Con una arquitectura cuya memoria
     // no se calcula, la cota son los pesos: con ellos solos ya no caben más.
@@ -464,19 +808,27 @@ fn resolver_fijas(
         (Some(caben), _) if fijadas > caben => Resolucion {
             capas: CapasPedidas::Fijas(caben),
             aviso: aviso_capas_bajadas(&aviso, mib, fijadas, caben),
-            en_cpu: del_tope.en_cpu,
+            en_cpu: del_tope_en_cpu,
         },
         (_, Some(caben)) if fijadas > caben => Resolucion {
             capas: CapasPedidas::Fijas(caben),
             aviso: aviso_capas_bajadas_por_los_pesos(&aviso, mib, fijadas, caben),
-            en_cpu: del_tope.en_cpu,
+            en_cpu: del_tope_en_cpu,
         },
         _ => Resolucion {
             capas: CapasPedidas::Fijas(fijadas),
-            aviso: de_las_fijadas,
-            en_cpu: del_tope.en_cpu,
+            aviso: aviso_de_las_fijadas(&contado, &aviso, fijadas),
+            en_cpu: del_tope_en_cpu,
         },
     }
+}
+
+/// La configuración con lo que va a la CPU ya decidido, en números.
+fn con_lo_decidido(config: &MotorConfig, en_cpu: EnCpu) -> MotorConfig {
+    let mut decidido = config.clone();
+    decidido.reparto.expertos_en_cpu = Some(CapasEnCpu::Fijas(en_cpu.expertos));
+    decidido.reparto.ffn_en_cpu = CapasEnCpu::Fijas(en_cpu.ffn);
+    decidido
 }
 
 /// El aviso de un número de capas fijado en `capas_gpu`: lo que dice el cálculo y las capas que de
@@ -490,26 +842,21 @@ fn aviso_de_las_fijadas(calculo: &Calculo, aviso: &str, fijadas: u32) -> String 
     }
 }
 
-/// Si la medida del banco vale aquí: mismo contexto, misma caché, las mismas conversaciones en
-/// paralelo, nada en la CPU, y lo que ocupó, más el margen, cabe en la memoria de que se dispone.
-/// El banco mide sin reparto: con algo en la CPU, lo que ocupó deja de valer.
-fn medida_aplicable(config: &MotorConfig, medida: &MedidaDelBanco, disponible: u64) -> bool {
+/// Si la medida del banco vale aquí: mismo contexto, las mismas conversaciones en paralelo, el mismo
+/// reparto (`en_cpu`, ya resuelto) y la misma caché, y lo que ocupó, más el margen, cabe en la
+/// memoria de que se dispone. Con otro reparto, lo que ocupó deja de valer.
+fn medida_aplicable(
+    config: &MotorConfig,
+    medida: &MedidaDelBanco,
+    en_cpu: EnCpu,
+    disponible: u64,
+) -> bool {
     let ocupa = medida.vram_ocupada_mib.saturating_mul(BYTES_POR_MIB);
     let margen = config.margen_vram_mib.saturating_mul(BYTES_POR_MIB);
     medida.contexto == config.contexto
-        && medida.cache_kv.eq_ignore_ascii_case(config.cache_k())
-        && medida.cache_kv.eq_ignore_ascii_case(config.cache_v())
         && config.paralelo.max(1) == medida.paralelo.max(1)
-        && sin_nada_en_cpu(&config.reparto)
+        && medida.reparto.es_el_de(&medida.cache_kv, config, en_cpu)
         && ocupa.saturating_add(margen) <= disponible
-}
-
-/// Si el reparto deja todo en la tarjeta, como cuando mide el banco.
-fn sin_nada_en_cpu(reparto: &RepartoDeMemoria) -> bool {
-    !reparto.cache_en_cpu
-        && reparto.expertos_en_cpu == CapasEnCpu::Fijas(0)
-        && reparto.ffn_en_cpu == CapasEnCpu::Fijas(0)
-        && reparto.tensores_en_cpu.is_empty()
 }
 
 /// Junta las piezas: sin tarjeta no hay nada que calcular; con ella, lee la cabecera y la tabla de
@@ -532,7 +879,58 @@ fn calcular(config: &MotorConfig, modelo: &Path, gpu: Option<&Gpu>) -> Calculo {
 }
 
 #[cfg(test)]
+mod apoyo_de_pruebas {
+    //! La cabida y la decisión del ciclo con un tope de RAM suelto, para las pruebas que no
+    //! reparten expertos.
+
+    use super::*;
+
+    /// La cabida con un tope de RAM, en bytes, o sin ninguno.
+    pub(super) fn cabida_en_el_equipo(
+        config: &MotorConfig,
+        modelo: &Path,
+        gpu: &Gpu,
+        tope_ram: Option<u64>,
+    ) -> Cabida {
+        super::cabida_en_el_equipo(
+            config,
+            modelo,
+            gpu,
+            RamParaElModelo::solo_con_tope(tope_ram),
+        )
+        .cabida
+    }
+
+    /// La resolución en un equipo con RAM para todo lo que se mande a ella.
+    pub(super) fn resolver_con_todo(
+        config: &MotorConfig,
+        modelo: &Path,
+        gpu: Option<&Gpu>,
+        medida: Option<&MedidaDelBanco>,
+    ) -> Result<Resolucion, String> {
+        let de_sobra = RamParaElModelo::solo_con_tope(Some(u64::MAX));
+        super::resolver(config, modelo, gpu, medida, de_sobra)
+    }
+
+    /// La decisión del ciclo con un tope de RAM, en bytes, o sin ninguno.
+    pub(super) fn por_que_no_se_atiende(
+        config: &MotorConfig,
+        modelo: &Path,
+        gpu: Option<&Gpu>,
+        tope_ram: Option<u64>,
+    ) -> Option<String> {
+        super::por_que_no_se_atiende(
+            config,
+            modelo,
+            gpu,
+            RamParaElModelo::solo_con_tope(tope_ram),
+        )
+    }
+}
+
+#[cfg(test)]
 mod pruebas_resolver {
+    use super::apoyo_de_pruebas::{cabida_en_el_equipo, por_que_no_se_atiende, resolver_con_todo};
     use super::*;
     use crate::motor::gguf::tensores::pruebas_apoyo::{
         escribir_temporal, fichero_con_tensores, gguf_de_juguete, ValorPrueba,
@@ -545,7 +943,7 @@ mod pruebas_resolver {
         gpu: Option<&Gpu>,
         medida: Option<&MedidaDelBanco>,
     ) -> Resolucion {
-        super::resolver(config, modelo, gpu, medida).unwrap()
+        resolver_con_todo(config, modelo, gpu, medida).unwrap()
     }
 
     /// El GGUF de juguete tiene cuatro capas de 1 MiB, 256 KiB fuera de capa, 512 de embedding,
@@ -639,7 +1037,7 @@ mod pruebas_resolver {
         // Hay que liberar 2 079 040 bytes de los 5 079 040: dos capas de expertos de 1 MiB.
         let (_dir, ruta) = gguf_con_ffn("ffn_up_exps");
         let config = con_reparto(RepartoDeMemoria {
-            expertos_en_cpu: CapasEnCpu::Auto,
+            expertos_en_cpu: Some(CapasEnCpu::Auto),
             ..Default::default()
         });
 
@@ -667,7 +1065,7 @@ mod pruebas_resolver {
         // Con un modelo denso: auto en los expertos no encuentra nada que mover.
         let (_dir, ruta) = gguf_con_ffn("ffn_up");
         let config = con_reparto(RepartoDeMemoria {
-            expertos_en_cpu: CapasEnCpu::Auto,
+            expertos_en_cpu: Some(CapasEnCpu::Auto),
             ffn_en_cpu: CapasEnCpu::Auto,
             ..Default::default()
         });
@@ -837,7 +1235,7 @@ mod pruebas_resolver {
     fn sin_tarjeta_auto_no_manda_nada_a_la_cpu_y_un_numero_fijo_se_respeta() {
         let (_dir, ruta) = gguf_con_ffn("ffn_up");
         let config = con_reparto(RepartoDeMemoria {
-            expertos_en_cpu: CapasEnCpu::Auto,
+            expertos_en_cpu: Some(CapasEnCpu::Auto),
             ffn_en_cpu: CapasEnCpu::Fijas(3),
             ..Default::default()
         });
@@ -950,6 +1348,7 @@ mod pruebas_resolver {
             contexto: 512,
             cache_kv: "q8_0".into(),
             paralelo: 1,
+            reparto: RepartoMedido::default(),
         };
         let tarjeta = gpu(100_000_000);
         let sin_reparto = con_reparto(Default::default());
@@ -965,10 +1364,6 @@ mod pruebas_resolver {
             },
             RepartoDeMemoria {
                 ffn_en_cpu: CapasEnCpu::Fijas(1),
-                ..Default::default()
-            },
-            RepartoDeMemoria {
-                expertos_en_cpu: CapasEnCpu::Auto,
                 ..Default::default()
             },
             RepartoDeMemoria {
@@ -1111,6 +1506,10 @@ mod pruebas_resolver {
         let falta = dir.path().join("no-esta.gguf");
         let motivo = por_que_no_se_atiende(&config, &falta, Some(&tarjeta), None).unwrap();
         assert!(motivo.contains("falta el fichero"), "{motivo}");
+        let incompleto = dir.path().join("p-00001-of-00002.gguf");
+        std::fs::copy(&ruta, &incompleto).unwrap();
+        let motivo = por_que_no_se_atiende(&config, &incompleto, None, None).unwrap();
+        assert!(motivo.contains("falta la parte 2 de 2"), "{motivo}");
     }
 
     /// Visto en el banco con `capas_gpu = 34`: la línea decía «caben 24…» y se pidieron 34. Con
@@ -1248,6 +1647,7 @@ mod pruebas_resolver {
             contexto: 512,
             cache_kv: "q8_0".to_string(),
             paralelo: 1,
+            reparto: RepartoMedido::default(),
         }
     }
 
@@ -1554,6 +1954,7 @@ mod pruebas_sin_calcular {
     //! por los pesos, las capas que ajusta `llama-server`, el reparto que se lo impide y la cota de
     //! la RAM.
 
+    use super::apoyo_de_pruebas::{cabida_en_el_equipo, por_que_no_se_atiende, resolver_con_todo};
     use super::*;
     use crate::motor::gguf::tensores::pruebas_apoyo::{
         escribir_temporal, fichero_con_tensores, TensorPrueba, ValorPrueba,
@@ -1566,7 +1967,7 @@ mod pruebas_sin_calcular {
         gpu: Option<&Gpu>,
         medida: Option<&MedidaDelBanco>,
     ) -> Resolucion {
-        super::resolver(config, modelo, gpu, medida).unwrap()
+        resolver_con_todo(config, modelo, gpu, medida).unwrap()
     }
 
     const MIB: u64 = BYTES_POR_MIB;
@@ -1778,7 +2179,7 @@ mod pruebas_sin_calcular {
             "ffn_en_cpu = 2\n",
             "tensores_en_cpu = [\"ffn_up\"]\n",
         ] {
-            let motivo = super::resolver(&motor(0, reparto), &kimi, Some(&poca), None)
+            let motivo = resolver_con_todo(&motor(0, reparto), &kimi, Some(&poca), None)
                 .expect_err("no se carga con ninguna cifra de capas");
             assert_eq!(
                 motivo,
@@ -1827,7 +2228,7 @@ mod pruebas_sin_calcular {
         for libre in [0, 8 * MIB] {
             let tarjeta = tarjeta(libre, 8 * MIB);
             assert_eq!(
-                super::resolver(&config, &kimi, Some(&tarjeta), None),
+                resolver_con_todo(&config, &kimi, Some(&tarjeta), None),
                 Err(motivo.clone())
             );
         }

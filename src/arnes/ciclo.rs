@@ -6,7 +6,9 @@
 use super::herramientas::{Decision, Repertorio};
 use crate::error::Error;
 use crate::motor::proceso::EstadoServidor;
-use crate::motor::{Llamada, Mensaje, Motor, Papel, Respuesta, SolicitudHerramienta, Vigilancia};
+use crate::motor::{
+    Llamada, Mensaje, MotivoParaCortar, Motor, Papel, Respuesta, SolicitudHerramienta, Vigilancia,
+};
 use crate::registro_tecnico::eventos::MotivoDelCorte;
 use crate::registro_tecnico::fallo::{BloqueDeFallo, EstadoDelFallo};
 use crate::registro_tecnico::EventoTecnico;
@@ -68,13 +70,13 @@ pub struct Limites {
     pub max_repeticiones_recordadas: usize,
     pub max_reintentos_motor: u32,
     pub espera_reintento_motor: std::time::Duration,
-    /// A partir de cuándo no se vuelve a llamar al motor. Lo pone el banco, con su tiempo máximo
-    /// por encargo; en uso normal va vacío.
+    /// A partir de cuándo no se vuelve a llamar al motor y se corta la respuesta en curso. Lo pone
+    /// el banco, con su tiempo máximo por encargo; en uso normal va vacío.
     pub plazo: Option<Plazo>,
     /// Si el encargo en curso se ha cancelado. Lo pone la sesión para cada encargo; el banco y las
     /// pruebas lo dejan vacío.
     pub cancelacion: Option<CancelacionEnCurso>,
-    /// Cada cuánto se mira la cancelación mientras el motor responde
+    /// Cada cuánto se miran la cancelación y el plazo mientras el motor responde
     /// (`[ciclo] mirar_cancelacion_cada_ms`).
     pub mirar_cancelacion_cada: std::time::Duration,
     /// El registro técnico de la sesión: reintentos, rechazos, herramientas y el bloque de un
@@ -118,6 +120,20 @@ impl Default for Limites {
 }
 
 impl Limites {
+    /// Por qué hay que cortar ya el encargo, si hay que hacerlo: lo han cancelado o se le acabó el
+    /// tiempo.
+    pub(crate) fn por_que_cortar(&self) -> Option<MotivoParaCortar> {
+        if let Some(a_peticion_de) = self
+            .cancelacion
+            .as_ref()
+            .and_then(CancelacionEnCurso::pedida_por)
+        {
+            return Some(MotivoParaCortar::Cancelado(a_peticion_de));
+        }
+        let vencido = self.plazo.as_ref().is_some_and(Plazo::vencido);
+        vencido.then_some(MotivoParaCortar::FueraDePlazo)
+    }
+
     /// Los límites tal como los fija `[ciclo]` de la configuración.
     pub fn de_la_config(ciclo: &crate::config::Ciclo) -> Self {
         Self {
@@ -312,12 +328,11 @@ impl<'a, 't> EnCurso<'a, 't> {
         propuestas_del_encargo(self.repertorio, self.propuestas_al_empezar)
     }
 
-    /// Quién ha cancelado el encargo, si alguien lo ha hecho ya.
-    fn cancelada(&self) -> Option<String> {
-        self.limites
-            .cancelacion
-            .as_ref()
-            .and_then(CancelacionEnCurso::pedida_por)
+    /// El desenlace de un encargo al que se le acabó el tiempo, antes de una llamada al motor o
+    /// durante ella.
+    fn fuera_de_plazo(&self) -> Desenlace {
+        self.anotar_el_corte(MotivoDelCorte::FueraDePlazo);
+        Desenlace::FueraDePlazo(mensajes::fuera_de_plazo(&self.detalle_de_entrega()))
     }
 
     /// El desenlace de un encargo cancelado, antes de una llamada al motor o durante ella. Sin
@@ -346,19 +361,17 @@ impl<'a, 't> EnCurso<'a, 't> {
         loop {
             // Antes de cada llamada, también de los reintentos: una respuesta del motor puede
             // tardar minutos, y es ahí donde se va el tiempo.
-            if let Some(a_peticion_de) = self.cancelada() {
-                return Err(self.cancelado(a_peticion_de, false));
+            match self.limites.por_que_cortar() {
+                Some(MotivoParaCortar::Cancelado(a_peticion_de)) => {
+                    return Err(self.cancelado(a_peticion_de, false));
+                }
+                Some(MotivoParaCortar::FueraDePlazo) => return Err(self.fuera_de_plazo()),
+                None => {}
             }
-            if self.limites.plazo.as_ref().is_some_and(Plazo::vencido) {
-                self.anotar_el_corte(MotivoDelCorte::FueraDePlazo);
-                return Err(Desenlace::FueraDePlazo(mensajes::fuera_de_plazo(
-                    &self.detalle_de_entrega(),
-                )));
-            }
-            // Y durante la llamada: el motor corta la respuesta en curso si cancelan el encargo.
-            let cancelada = || self.cancelada();
+            // Y durante la llamada: el motor corta la respuesta en curso por lo mismo.
+            let cortar = || self.limites.por_que_cortar();
             let vigilancia = Vigilancia {
-                cancelada: &cancelada,
+                cortar: &cortar,
                 mirar_cada: self.limites.mirar_cancelacion_cada,
             };
             let respuesta = motor.responder_vigilando(&self.conversacion, &vigilancia);
@@ -370,6 +383,7 @@ impl<'a, 't> EnCurso<'a, 't> {
                 Err(Error::MotorCancelado(a_peticion_de)) => {
                     return Err(self.cancelado(a_peticion_de, true));
                 }
+                Err(Error::MotorFueraDePlazo) => return Err(self.fuera_de_plazo()),
                 Err(fallo) => {
                     self.cuentas.llamadas_al_motor += 1;
                     fallo
@@ -975,8 +989,8 @@ mod pruebas {
         assert!(motor.ultima_conversacion().is_empty());
     }
 
-    /// Un motor que, como el de verdad, mira la vigilancia mientras responde y corta si le dicen
-    /// que cancelaron. Anota cada cuánto le pidieron mirar.
+    /// Un motor que, como el de verdad, mira la vigilancia mientras responde y corta si se lo
+    /// dicen. Anota cada cuánto le pidieron mirar.
     struct MotorQueVigila {
         llamadas: u32,
         mirar_cada: Option<std::time::Duration>,
@@ -994,13 +1008,18 @@ mod pruebas {
         ) -> crate::error::Resultado<Respuesta> {
             self.llamadas += 1;
             self.mirar_cada = Some(vigilancia.mirar_cada);
-            match (vigilancia.cancelada)() {
-                Some(quien) => Err(Error::MotorCancelado(quien)),
+            match (vigilancia.cortar)() {
+                Some(MotivoParaCortar::Cancelado(quien)) => Err(Error::MotorCancelado(quien)),
+                Some(MotivoParaCortar::FueraDePlazo) => Err(Error::MotorFueraDePlazo),
                 None => Ok(Respuesta::Texto("sigo".into())),
             }
         }
 
-        fn contar_tokens(&mut self, _: &[Mensaje]) -> crate::error::Resultado<Option<u32>> {
+        fn contar_tokens(
+            &mut self,
+            _: &[Mensaje],
+            _: &crate::motor::Vigilancia,
+        ) -> crate::error::Resultado<Option<u32>> {
             Ok(None)
         }
     }
@@ -1044,6 +1063,43 @@ mod pruebas {
             motor.mirar_cada,
             Some(std::time::Duration::from_millis(123))
         );
+    }
+
+    /// El plazo vence a mitad de la primera llamada: se corta esa respuesta, no se reintenta y el
+    /// encargo acaba como cualquier otro al que se le acabó el tiempo.
+    #[test]
+    fn el_plazo_que_vence_a_mitad_de_una_llamada_corta_la_respuesta() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let (_dir, mut r) = repertorio();
+        let registro = std::sync::Arc::new(crate::registro_tecnico::RegistroDeMentira::default());
+        let mut motor = MotorQueVigila {
+            llamadas: 0,
+            mirar_cada: None,
+        };
+        let preguntas = AtomicU32::new(0);
+        let limites = Limites {
+            // La primera pregunta es la de antes de llamar; la segunda, ya dentro del motor.
+            plazo: Some(Plazo::con_reloj(move || {
+                preguntas.fetch_add(1, Ordering::SeqCst) >= 1
+            })),
+            // Sin reintentos: si el corte se tomara por un fallo del motor, el encargo acabaría
+            // abortado por él.
+            max_reintentos_motor: 0,
+            registro: registro.clone(),
+            ..Limites::default()
+        };
+
+        let desenlace = atender_encargo(&mut motor, &mut r, vec![], &limites);
+
+        assert!(
+            matches!(desenlace, Desenlace::FueraDePlazo(ref motivo)
+                if motivo.contains("se acabó el tiempo máximo")),
+            "{desenlace:?}"
+        );
+        assert_eq!(motor.llamadas, 1);
+        let lineas = registro.lineas().join("\n");
+        assert!(lineas.contains("motivo=fuera_de_plazo"), "{lineas}");
     }
 
     #[test]

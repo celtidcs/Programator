@@ -29,6 +29,24 @@ pub struct Gpu {
     pub vram_libre: u64,
 }
 
+/// Con lo que se reconoce una tarjeta de NVIDIA por el nombre que da el sistema. `nvidia-smi` no siempre
+/// escribe la marca delante: las de servidor pueden salir como «Tesla T4».
+#[cfg(any(windows, test))]
+const NOMBRES_DE_NVIDIA: [&str; 5] = ["nvidia", "geforce", "quadro", "tesla", "titan"];
+
+/// Si la tarjeta medida es de NVIDIA, la única en que funciona CUDA.
+#[cfg(any(windows, test))]
+pub fn es_de_nvidia(gpu: &Gpu) -> bool {
+    let nombre = gpu.nombre.to_lowercase();
+    NOMBRES_DE_NVIDIA.iter().any(|suyo| nombre.contains(suyo))
+}
+
+/// Si la tarjeta medida es de NVIDIA: aquí solo mide `nvidia-smi`.
+#[cfg(not(any(windows, test)))]
+pub fn es_de_nvidia(_gpu: &Gpu) -> bool {
+    true
+}
+
 /// La memoria del sistema (RAM), en bytes. Como con la tarjeta, `None` en quien la pide significa
 /// «no lo sé».
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +55,23 @@ pub struct Ram {
     pub total: u64,
     /// La que se puede usar ahora sin que el sistema tire del disco.
     pub disponible: u64,
+}
+
+/// Las dos memorias que pesan al decidir cómo se carga un modelo, medidas a la vez.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Memorias {
+    pub gpu: Option<Gpu>,
+    pub ram: Option<Ram>,
+}
+
+impl Memorias {
+    /// Las de esta máquina, ahora.
+    pub fn medir() -> Self {
+        Memorias {
+            gpu: describir_gpu(),
+            ram: describir_ram(),
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -87,6 +122,23 @@ mod pruebas {
     use super::*;
 
     #[test]
+    fn las_tarjetas_de_nvidia_se_reconocen_por_su_nombre() {
+        let de_nvidia = |nombre: &str| {
+            es_de_nvidia(&Gpu {
+                nombre: nombre.into(),
+                vram_total: 1,
+                vram_libre: 1,
+            })
+        };
+        for suya in ["NVIDIA GeForce RTX 3060", "NVIDIA T400", "Tesla T4"] {
+            assert!(de_nvidia(suya), "{suya}");
+        }
+        for ajena in ["AMD Radeon RX 7800 XT", "Intel(R) Arc(TM) A770 Graphics"] {
+            assert!(!de_nvidia(ajena), "{ajena}");
+        }
+    }
+
+    #[test]
     fn describir_la_gpu_no_revienta_y_lo_que_devuelve_es_coherente() {
         // No se puede afirmar qué GPU hay: depende de la máquina, y en una sin GPU dedicada la
         // respuesta correcta es `None`. Lo que sí tiene que cumplirse siempre es que, si contesta,
@@ -107,6 +159,13 @@ mod pruebas {
                 gpu.vram_total
             );
         }
+    }
+
+    /// La RAM de la máquina llega a quien decide la carga. Sin mirar la tarjeta, que puede no haber.
+    #[test]
+    fn las_memorias_traen_la_ram_que_se_mide() {
+        let total = |ram: Option<Ram>| ram.map(|ram| ram.total);
+        assert_eq!(total(Memorias::medir().ram), total(describir_ram()));
     }
 
     /// Prueba manual, no de humo: imprime lo que ve `describir_gpu()` en esta máquina para

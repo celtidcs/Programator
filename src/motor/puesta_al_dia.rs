@@ -297,14 +297,15 @@ pub fn veredicto(comprobacion: Option<&Comprobacion>) -> Veredicto {
 }
 
 /// Si un fallo de la comprobación es del motor y no del equipo. Del equipo son otro servidor en
-/// el puerto, un motor que no termina de cargar a tiempo y uno que ni se lanza o se cierra sin
+/// el puerto, una tarjeta que no se ve, que puede ser del controlador, un motor que no termina de cargar a tiempo y uno que ni se lanza o se cierra sin
 /// decir una causa reconocible, que es como termina con la tarjeta ocupada o sin memoria. Del
 /// motor es todo lo que dice o hace distinto de lo que espera Programator.
 pub fn es_del_motor(causa: CausaDelFallo) -> bool {
     match causa {
-        CausaDelFallo::PuertoOcupado | CausaDelFallo::NoQuedaListo | CausaDelFallo::NoArranca => {
-            false
-        }
+        CausaDelFallo::PuertoOcupado
+        | CausaDelFallo::NoVeLaTarjeta
+        | CausaDelFallo::NoQuedaListo
+        | CausaDelFallo::NoArranca => false,
         CausaDelFallo::OpcionRechazada
         | CausaDelFallo::ArquitecturaDesconocida
         | CausaDelFallo::PreTokenizadorDesconocido
@@ -410,6 +411,7 @@ mod pruebas {
         assert_eq!(veredicto(None), Veredicto::SinComprobar);
         for causa in [
             CausaDelFallo::PuertoOcupado,
+            CausaDelFallo::NoVeLaTarjeta,
             CausaDelFallo::NoQuedaListo,
             CausaDelFallo::NoArranca,
         ] {

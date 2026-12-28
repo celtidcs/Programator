@@ -9,33 +9,43 @@ use super::candidatos::MotivoDeDescarte;
 use super::config::MODELOS_POR_PROCEDENCIA_MAXIMO;
 use super::descarga::{Aviso, Descargado, SUFIJO_PARCIAL};
 use super::donde::Donde;
+use super::dudas::PorQue;
+use super::eleccion::{Eleccion, Motivo};
 use super::encargo::{CandidatoPedido, DeDondeSalen};
 use super::lista::NOMBRE_DE_LA_LISTA;
 use super::probados::NOMBRE_DE_LO_PROBADO;
 use super::proponer::PropuestaHecha;
 use super::propuesta::{Categoria, Excluida, ParaRetirar};
+use super::que_medir::{ComoSeMide, PorMedir};
 use super::redaccion::NOMBRE_DE_LAS_RETIRADAS;
 use super::reponer::{AvisoDeReposicion, MotivoSinReponer, Reposicion};
 use super::retirada::Retirada;
+use super::suplente::Respaldo;
 use super::tabla::redaccion::dia_y_hora;
 use super::tabla::{DeDonde, TablaHecha, NOMBRE_DE_LA_TABLA};
+use super::traer::PorQueSeQueda;
 use super::DECIMALES_DE_LA_NOTA;
 use crate::argumentos::{
-    OPCION_BANCO, OPCION_DIAGNOSTICO, OPCION_MODELO, OPCION_MODELOS, OPCION_RETIRAR_MODELO,
-    OPCION_REVISION_BUSCAR,
+    OPCION_BANCO, OPCION_BANCO_COMPROBAR, OPCION_DIAGNOSTICO, OPCION_MODELO, OPCION_MODELOS,
+    OPCION_REGISTRO_ANOTAR, OPCION_RETIRAR_MODELO, OPCION_REVISION_BUSCAR,
 };
 use crate::arranque::disponibles::{AvisoEnElCanal, PEDIDO_DE_BUSQUEDA};
 use crate::banco::resultados::{decimal, nombre_de_familia};
 use crate::concordancia::{cantidad, juntar_con_y, segun};
 use crate::config::{Config, NOMBRE_DEL_FICHERO_DE_CONFIGURACION};
 use crate::error::Error;
+use crate::ficheros::nombre_de;
 use crate::informe::en_gib;
 use crate::motor::fichero_de_modelo::con_extension;
 use crate::plataforma::NOMBRE_DEL_EJECUTABLE;
+use crate::registro::mensajes::como_se_vuelve_a_medir;
 use crate::registro::modelo::CodigoPuntuadoCon;
 
 /// Para decir en minutos lo que Hugging Face da en segundos.
 const SEGUNDOS_POR_MINUTO: u64 = 60;
+/// Cuántos ficheros de un modelo se nombran uno a uno al retirarlo; los demás se cuentan. Un modelo
+/// puede tener cientos de partes, y más de una decena no la va a leer nadie.
+const FICHEROS_QUE_SE_NOMBRAN: usize = 10;
 
 /// Lo que la tabla guardada dice de este equipo, para el recordatorio.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,7 +325,58 @@ pub fn aviso_de_descarga(aviso: &Aviso) -> String {
         Aviso::Avance { llevados, total } => {
             format!("⬇️ {} de {}", en_gib(*llevados), en_gib(*total))
         }
-        Aviso::CompruebaLaHuella => "🔎 Bajado entero. Comprobando la huella SHA-256…".into(),
+        Aviso::CompruebaLaHuella => "🔎 Fichero entero. Comprobando la huella SHA-256…".into(),
+        Aviso::Parte { nombre, puesto, de } => format!("📦 Parte {puesto} de {de}: «{nombre}»."),
+        Aviso::MiraLoQueHay { fichero } => format!(
+            "🔎 Ya hay un «{}» del mismo tamaño. Comprobando su huella SHA-256…",
+            fichero.display()
+        ),
+        Aviso::Movido { desde } => format!(
+            "↪️ Ya estaba bajado en «{}»: se ha movido a la carpeta de modelos.",
+            desde.display()
+        ),
+        Aviso::Compartido { con } => format!(
+            "🔗 Es el mismo fichero que «{}»: los dos nombres comparten el sitio en el disco y no se \
+             baja.",
+            con.display()
+        ),
+        Aviso::Copia { desde } => format!(
+            "📄 Es el mismo fichero que «{}»: se copia de ahí y no se baja.",
+            desde.display()
+        ),
+        Aviso::SinCerrojo { causa } => format!(
+            "⚠️ No se ha podido bloquear la carpeta de modelos ({causa}); se descarga igual, pero no \
+             lances otra descarga en ella hasta que termine esta."
+        ),
+        Aviso::ParcialAntiguo { parcial } => format!(
+            "🧹 «{}» es una descarga a medias de una versión anterior: ya no se usa y puedes borrarla.",
+            parcial.display()
+        ),
+        Aviso::NoSeMueve { ruta } => format!(
+            "📌 «{}» lo tiene abierto otro programa y no deja moverlo, así que el modelo se queda en esa \
+             carpeta. Si quieres que se ofrezca con los demás, cierra ese programa y vuelve a pedir la \
+             descarga: se moverá sin bajarse otra vez.",
+            ruta.display()
+        ),
+        Aviso::SeQuedaDondeEsta { por_que } => format!(
+            "📌 El modelo se queda en esa carpeta: {}.",
+            por_que_se_queda(por_que)
+        ),
+        Aviso::CopiaSobrante { copia } => format!(
+            "🧹 «{}» es una copia de lo que ya está en la carpeta de modelos: sobra y ocupa sitio en el \
+             disco. Puedes borrarla cuando ningún programa la tenga abierta.",
+            copia.display()
+        ),
+        Aviso::NoSeAprovecha { fichero, causa } => format!(
+            "⚠️ «{}» pesa lo mismo, pero no se ha podido comprobar si es el mismo fichero y no se \
+             aprovecha: {causa}.",
+            fichero.display()
+        ),
+        Aviso::ParcialSobrante { parcial } => format!(
+            "🧹 «{}» ya no hace falta y no se ha podido borrar, quizá porque lo tiene abierto otro \
+             programa. Puedes borrarlo tú.",
+            parcial.display()
+        ),
     }
 }
 
@@ -359,7 +420,7 @@ pub fn no_esta_en_la_lista(repositorio: &str, fichero: &str, lista: &Path) -> St
 /// Lo que no está en la lista del mes ni en la tabla de modelos no se descarga.
 pub fn tampoco_en_la_tabla(causa: &str, tabla: &Path) -> String {
     format!(
-        "{causa}. Tampoco está entero, con huella y con tamaño, en la tabla de modelos «{}»: \
+        "{causa}. Tampoco está completo, con huella y con tamaño, en la tabla de modelos «{}»: \
          pídela con «{NOMBRE_DEL_EJECUTABLE} {OPCION_MODELOS}» y copia de «{NOMBRE_DE_LA_TABLA}» \
          el repositorio y el fichero exactos",
         tabla.display()
@@ -383,6 +444,111 @@ pub fn ya_hay_otro(destino: &Path) -> String {
     )
 }
 
+/// Mientras se bajaba, alguien ha puesto otro fichero en el destino.
+pub fn aparecio_otro(destino: &Path, parcial: &Path) -> String {
+    format!(
+        "mientras se bajaba ha aparecido un «{}», y no se pisa. Lo bajado, ya comprobado, se queda en \
+         «{}»: quita el que sobre y vuelve a pedir la descarga",
+        destino.display(),
+        parcial.display()
+    )
+}
+
+/// Un fichero ya comprobado ha cambiado antes de terminar de traer el modelo.
+pub(crate) fn cambio_mientras_tanto(ruta: &Path) -> String {
+    format!(
+        "«{}» ha cambiado mientras se preparaba el modelo y ya no es el de la lista. No se toca: si no \
+         lo has cambiado tú, quítalo; después, vuelve a pedir la descarga",
+        ruta.display()
+    )
+}
+
+/// No deja de cambiar mientras se calcula su huella.
+pub(crate) fn no_deja_de_cambiar(ruta: &Path) -> String {
+    format!(
+        "«{}» cambia mientras se comprueba su huella, así que no se puede saber si es el de la lista. \
+         No se toca: cierra el programa que lo esté escribiendo y vuelve a pedir la descarga",
+        ruta.display()
+    )
+}
+
+/// En Windows, otro programa lo tiene abierto y no deja leerlo, o puede escribir en él.
+pub(crate) fn lo_tiene_abierto_otro(ruta: &Path) -> String {
+    format!(
+        "otro programa tiene abierto «{}» para escribir en él, o sin dejar que nadie más lo lea, y así \
+         no se puede comprobar. Ciérralo y vuelve a pedir la descarga",
+        ruta.display()
+    )
+}
+
+/// Lo mismo, de un fichero que no hace falta y que ya se ha nombrado.
+pub(crate) fn lo_tienen_abierto() -> String {
+    "otro programa lo tiene abierto para escribir en él, o sin dejar que nadie más lo lea".into()
+}
+
+/// En Windows, otro programa tiene abierto lo que se acaba de comprobar y no deja darle su nombre.
+pub(crate) fn no_deja_darle_su_nombre(parcial: &Path) -> String {
+    format!(
+        "«{}» está entero y comprobado, pero otro programa lo tiene abierto y no deja cambiarle el \
+         nombre: ciérralo y vuelve a pedir la descarga, que no bajará otra vez este fichero",
+        parcial.display()
+    )
+}
+
+/// El `.parcial` de una descarga es un enlace o una carpeta.
+pub fn no_es_un_fichero(ruta: &Path) -> String {
+    format!(
+        "«{}» no es un fichero normal, sino un enlace o una carpeta, y ahí se guarda lo que se va \
+         bajando. No se toca: quítalo a mano y vuelve a pedir la descarga",
+        ruta.display()
+    )
+}
+
+/// Otro Programator está descargando en la misma carpeta de modelos.
+pub fn otra_descarga_en_marcha(carpeta: &Path) -> String {
+    format!(
+        "otro Programator está descargando un modelo en «{}». Espera a que termine y vuelve a pedirlo",
+        carpeta.display()
+    )
+}
+
+/// Con lo que ya hay en la carpeta, el modelo no se usaría o dejaría sin usar otro.
+pub fn no_se_usaria(modelo: &str, por_que: &str) -> String {
+    format!(
+        "«{modelo}» no se descarga, porque choca con otro de la carpeta de modelos y uno de los dos \
+         quedaría sin usar: {por_que}. Quita el que sobre y vuelve a pedir la descarga"
+    )
+}
+
+/// A un modelo partido le faltan partes en su repositorio, o le sobran.
+pub fn partido_incompleto(fichero: &str, que_le_pasa: &str) -> String {
+    format!("«{fichero}» está partido y no se puede descargar: en su repositorio {que_le_pasa}")
+}
+
+/// Un modelo dice que está partido en más ficheros de los que se aceptan.
+pub fn demasiadas_partes(fichero: &str, tope: usize) -> String {
+    format!(
+        "«{fichero}» no se descarga: dice que está partido en más de {tope} ficheros, y ningún modelo \
+         lo está en tantos"
+    )
+}
+
+/// La huella, el peso o el nombre del conjunto no salen de sus partes.
+pub fn lista_que_no_cuadra(repositorio: &str, fichero: &str) -> String {
+    format!(
+        "«{fichero}» de «{repositorio}» no se descarga: en la lista, su huella, su tamaño o su nombre \
+         no cuadra con el de sus partes. Vuelve a pedir la lista"
+    )
+}
+
+/// El nombre no es el de un GGUF, o no tiene nada delante de la extensión.
+pub fn no_es_el_nombre_de_un_modelo(fichero: &str) -> String {
+    format!(
+        "«{}» no se descarga: no es el nombre de un modelo GGUF",
+        fichero.escape_debug()
+    )
+}
+
 /// La descarga se cortó; lo bajado se queda para seguir.
 pub fn descarga_cortada(llevados: u64, total: u64, parcial: &Path) -> String {
     format!(
@@ -390,6 +556,17 @@ pub fn descarga_cortada(llevados: u64, total: u64, parcial: &Path) -> String {
          descarga y seguirá desde ahí",
         en_gib(llevados),
         en_gib(total),
+        parcial.display()
+    )
+}
+
+/// Hay bajado tanto como tiene el servidor, y no llega a lo que dice la lista. Repetir la descarga
+/// daría siempre lo mismo.
+pub(crate) fn no_hay_mas_que_bajar(llevados: u64, total: u64, parcial: &Path) -> String {
+    format!(
+        "hay {llevados} bytes bajados de los {total} que dice la lista, y el servidor no tiene más: el \
+         fichero puede haber cambiado desde que se hizo la lista. Vuelve a pedir la lista y después \
+         la descarga; si se repite, borra «{}» y empieza de cero",
         parcial.display()
     )
 }
@@ -426,6 +603,15 @@ pub fn retirar_solo_un_nombre(fichero: &str) -> String {
     )
 }
 
+/// El cierre no borra un fichero que no es el que se midió: sus notas son las de otro.
+pub fn retirar_uno_que_no_se_midio(fichero: &str) -> String {
+    format!(
+        "«{fichero}» ha cambiado desde que se midió, así que sus notas son de otro fichero. No se \
+         ha borrado ni anotado nada. Pásale el banco al de ahora o, si no lo quieres, retíralo con \
+         «{NOMBRE_DEL_EJECUTABLE} {OPCION_RETIRAR_MODELO} {fichero}»"
+    )
+}
+
 pub fn retirar_solo_gguf(fichero: &str) -> String {
     format!("«{fichero}» no es un modelo: solo se retiran ficheros «.gguf»")
 }
@@ -437,15 +623,157 @@ pub fn retirar_el_modelo_en_uso(fichero: &str) -> String {
     )
 }
 
+/// El fichero es uno de los del modelo en uso, aunque se llame de otra manera.
+pub fn retirar_un_fichero_en_uso(ruta: &Path, del_modelo: &Path) -> String {
+    format!(
+        "«{}» es el mismo fichero que «{}», del modelo de «programator.toml», y no se retira. Antes \
+         de retirarlo, hay que cambiar «[motor] modelo»",
+        nombre_de(ruta),
+        nombre_de(del_modelo)
+    )
+}
+
+/// Otros ficheros de la carpeta son enlaces a lo que se iba a borrar: el enlace y a qué lleva.
+pub fn retirar_lo_enlazado(enlaces: &[(String, String)]) -> String {
+    let nombrados = enlaces
+        .iter()
+        .map(|(enlace, lleva_a)| format!("«{enlace}» (lleva a «{lleva_a}»)"));
+    format!(
+        "en la carpeta de modelos hay {} a lo que se iba a borrar, y {} de funcionar: {}. Retira \
+         antes el modelo del enlace, o cambia el enlace por una copia del fichero. No se ha borrado \
+         nada",
+        cantidad(enlaces.len(), "enlace", "enlaces"),
+        segun(enlaces.len(), "dejaría", "dejarían"),
+        los_primeros(nombrados)
+    )
+}
+
+/// Entre lo que se iba a borrar hay un fichero que no se llama como el modelo pedido.
+pub fn retirar_lo_que_no_se_pidio(pedido: &str, ajeno: &str) -> String {
+    format!(
+        "entre los ficheros que se iban a borrar para retirar «{pedido}» está «{ajeno}», que por su \
+         nombre es de otro modelo. No se ha borrado nada"
+    )
+}
+
+/// No se sabe si el fichero lo usa otro modelo.
+pub fn retirar_sin_poder_comprobar(ruta: &Path, causa: &std::io::Error) -> String {
+    format!(
+        "no se ha podido mirar «{}», así que no se sabe si lo que se iba a borrar lo usa otro modelo: \
+         {causa}. No se ha borrado nada",
+        ruta.display()
+    )
+}
+
+/// Lo que se iba a borrar pesa lo mismo que un fichero que se usa, y el disco no dice si son el mismo.
+pub fn retirar_lo_que_puede_ser_otro(ruta: &Path, usado: &Path) -> String {
+    format!(
+        "no se puede comprobar que «{}» no sea el mismo fichero que «{}», que lo usa el modelo de \
+         «{NOMBRE_DEL_FICHERO_DE_CONFIGURACION}» o es un enlace de la carpeta de modelos: pesan lo mismo \
+         y el disco no los distingue, como pasa al llegar a uno por la red o por otro montaje, y a veces \
+         con dos copias en discos distintos. Escribe la carpeta de modelos y «[motor] modelo» por el mismo \
+         camino o, si sabes que son dos copias, bórralo a mano. No se ha borrado nada",
+        nombre_de(ruta),
+        usado.display()
+    )
+}
+
+/// Antes de leer entero lo que se retira, que con un modelo grande tarda.
+pub fn va_a_leer_lo_que_se_retira(fichero: &str, bytes: u64) -> String {
+    format!(
+        "🔎 Comprobando la huella SHA-256 de «{fichero}» antes de retirarlo: hay que leer hasta {} y \
+         puede tardar.",
+        en_gib(bytes)
+    )
+}
+
+/// Antes de leer enteros aquellos por cuyas notas se va a cambiar o retirar un modelo.
+pub fn va_a_leer_lo_que_se_midio(fichero: &str, bytes: u64) -> String {
+    format!(
+        "🔎 Comprobando que «{fichero}» es el que se midió, antes de cambiar o retirar ningún modelo \
+         por sus notas: hay que leer {} y puede tardar.",
+        en_gib(bytes)
+    )
+}
+
+/// Al reponer: no se ha sacado del registro a ninguno por las notas de `nombre`.
+pub fn sin_retirar_por_sus_notas(nombre: &str, motivo: &str) -> String {
+    format!("no se ha sacado del registro ningún modelo por las notas de «{nombre}»: {motivo}")
+}
+
+/// Por qué no valen las notas de un modelo, detrás de su nombre.
+pub fn fichero_cambiado_desde_que_se_midio() -> String {
+    format!(
+        "su fichero no es el que se midió, porque ha cambiado o porque se usa otro con el mismo \
+         nombre, así que son de otro. Si quieres decidir con el de ahora, {}",
+        como_se_vuelve_a_medir()
+    )
+}
+
+pub fn fichero_sin_comprobar(fallo: &Error) -> String {
+    format!("no se ha podido comprobar que su fichero sea el que se midió: {fallo}")
+}
+
+/// En la carpeta está con otras mayúsculas, y el disco no dice si lo pedido lleva a ese fichero.
+pub fn retirar_sin_confirmar_el_nombre(pedido: &str, fichero: &str) -> String {
+    format!(
+        "en la carpeta de modelos está «{fichero}», que se parece a «{pedido}» salvo en las mayúsculas, \
+         y no se ha podido confirmar que el disco abra ese fichero con el nombre pedido. Escríbelo como \
+         está en la carpeta, o bórralo a mano. No se ha borrado nada"
+    )
+}
+
+/// Ningún fichero de la carpeta se llama así, y aun así el disco abre uno.
+pub fn retirar_lo_que_se_llama_de_otra_manera(pedido: &str) -> String {
+    format!(
+        "el disco abre un fichero con el nombre «{pedido}», pero en la carpeta de modelos está escrito \
+         de otra manera. Escríbelo como está en la carpeta, o bórralo a mano. No se ha borrado nada"
+    )
+}
+
 pub fn retirar_lo_que_no_esta(fichero: &str) -> String {
     format!("«{fichero}» no está en la carpeta de modelos: no hay nada que retirar")
 }
 
-/// El registro ya anota la retirada, pero el fichero no se dejó borrar.
-pub fn retirada_sin_borrar(ruta: &Path, anotadas: usize, causa: &std::io::Error) -> String {
+/// Hay varios modelos con el nombre pedido, y borrar el que no era no tiene arreglo.
+pub fn retirar_uno_de_varios(fichero: &str, los_que_hay: &[String]) -> String {
     format!(
-        "la retirada ya consta en el registro ({}), pero «{}» no se pudo borrar: {causa}. Bórralo \
-         a mano cuando no lo use nada",
+        "hay {} modelos que se llaman como «{fichero}»: {}. Di cuál con el nombre exacto de uno de \
+         sus ficheros, también en las mayúsculas. No se ha tocado nada",
+        los_que_hay.len(),
+        lista_entre_comillas(los_que_hay)
+    )
+}
+
+/// El registro ya anota la retirada, pero un fichero no se dejó borrar. De un partido pueden quedar
+/// más: se repite la orden con el que falló, que dice de qué partido es.
+pub fn retirada_sin_borrar(
+    ruta: &Path,
+    partido: bool,
+    borrados: &[String],
+    anotadas: usize,
+    causa: &std::io::Error,
+) -> String {
+    let que_hacer = if partido {
+        let fichero = nombre_de(ruta);
+        format!(
+            "Cuando no lo use nada, termina de borrar el modelo con «{NOMBRE_DEL_EJECUTABLE} \
+             {OPCION_RETIRAR_MODELO} {fichero}»"
+        )
+    } else {
+        "Bórralo a mano cuando no lo use nada".to_string()
+    };
+    let ya_borrados = if borrados.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Antes {} {}. ",
+            segun(borrados.len(), "se ha borrado", "se han borrado"),
+            ficheros_nombrados(borrados)
+        )
+    };
+    format!(
+        "la retirada ya consta en el registro ({}), pero «{}» no se pudo borrar: {causa}. {ya_borrados}{que_hacer}",
         cantidad(anotadas, "entrada", "entradas"),
         ruta.display()
     )
@@ -457,7 +785,30 @@ pub fn fallo_de_la_retirada(fallo: &Error) -> String {
     format!("🔴 {fallo}.")
 }
 
-/// Lo que dejó `--retirar-modelo`.
+fn ficheros_nombrados(ficheros: &[String]) -> String {
+    los_primeros(ficheros.iter().map(|fichero| format!("«{fichero}»")))
+}
+
+/// Los primeros [`FICHEROS_QUE_SE_NOMBRAN`], y cuántos más hay.
+fn los_primeros(mut ficheros: impl ExactSizeIterator<Item = String>) -> String {
+    let mut nombrados: Vec<String> = ficheros.by_ref().take(FICHEROS_QUE_SE_NOMBRAN).collect();
+    if ficheros.len() > 0 {
+        nombrados.push(format!("{} más", ficheros.len()));
+    }
+    juntar_con_y(nombrados)
+}
+
+/// El espacio que deja un modelo borrado. No se da por libre ya: si otro programa tiene abierto el
+/// fichero, el sistema lo guarda hasta que lo cierre, y no se sabe si alguno lo tiene.
+pub fn espacio_que_deja(bytes: u64) -> String {
+    format!(
+        "se liberan {} en cuanto ningún programa lo tenga abierto",
+        en_gib(bytes)
+    )
+}
+
+/// Lo que dejó `--retirar-modelo`. Nombra solo lo que se ha borrado: de un partido incompleto, cada
+/// fichero.
 pub fn retirada_hecha(retirada: &Retirada) -> String {
     let registro = if retirada.anotadas == 0 {
         "No tenía cifras en el registro, así que no había nada que anotar.".to_string()
@@ -468,17 +819,38 @@ pub fn retirada_hecha(retirada: &Retirada) -> String {
             retirada.motivo
         )
     };
-    if retirada.sin_fichero {
+    if retirada.borrados.is_empty() {
         return format!(
             "🗑️ Retirado «{}» del registro: su fichero ya no estaba en la carpeta de modelos, así \
              que no se ha borrado nada.\n{registro}",
             retirada.ruta.display()
         );
     }
+    let modelo = retirada.ruta.display();
+    let que = match (retirada.partido, retirada.completo) {
+        (false, _) => format!("Retirado «{modelo}»"),
+        (true, true) => format!(
+            "Retirado «{modelo}» y las demás partes del modelo ({} en total)",
+            cantidad(retirada.borrados.len(), "fichero", "ficheros")
+        ),
+        (true, false) => format!(
+            "Retirado lo que había del modelo de «{modelo}», que no estaba completo. {} {}",
+            segun(retirada.borrados.len(), "Se ha borrado", "Se han borrado"),
+            ficheros_nombrados(&retirada.borrados)
+        ),
+    };
+    let sin_liberar = if retirada.sin_liberar > 0 {
+        format!(
+            " Otros {} no se cuentan como libres: el mismo contenido tiene otro nombre en el disco, o no \
+             se ha podido comprobar.",
+            en_gib(retirada.sin_liberar)
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "🗑️ Retirado «{}»: se han liberado {}.\n{registro}",
-        retirada.ruta.display(),
-        en_gib(retirada.liberados)
+        "🗑️ {que}: {}.{sin_liberar}\n{registro}",
+        espacio_que_deja(retirada.liberados)
     )
 }
 
@@ -512,20 +884,60 @@ pub fn motivo_de_exclusion(excluida: &Excluida) -> String {
         .collect();
     format!(
         "«{}» se deja fuera: depende de encargos de código, y sus notas no se puntuaron igual \
-         ({}). Una nota puntuada ejecutando pruebas y otra leyendo con rúbrica no son \
-         comparables, ni lo es una de la que no se sabe cómo se puntuó, así que no entra en la \
-         comparación ni en la decisión",
+         ({}). No coinciden en {}, o no se sabe. Una nota puntuada ejecutando pruebas y otra leyendo \
+         con rúbrica no son comparables, ni lo es una de la que no se sabe cómo se puntuó, así que \
+         no entra en la comparación ni en la decisión",
         nombre_de_categoria(excluida.categoria),
-        formas.join("; ")
+        formas.join("; "),
+        juntar_con_y(excluida.encargos.clone())
     )
 }
 
 /// Por qué una propuesta no propone nada, cuando lo que deja fuera la deja sin datos.
 pub fn sin_datos_para_decidir() -> &'static str {
-    "**No se propone ninguna sustitución ni retirada.** Con las cifras de código fuera, no queda \
-     ninguna clase ni familia en la que comparar los modelos. Para poder decidir, pasa el banco a \
-     los modelos de forma que su código se puntúe igual: con las pruebas ocultas encendidas y los \
-     lenguajes instalados, o todos con la rúbrica."
+    "**No se propone ninguna sustitución ni retirada.** Con esas cifras fuera, no queda ninguna \
+     clase ni familia en la que comparar los modelos. Qué modelos hay que medir, y cómo, está en \
+     «Modelos sin decidir»."
+}
+
+/// Por qué un modelo no se ha comparado en unas categorías, que se nombran detrás de «en».
+pub fn motivo_de_duda(porque: PorQue) -> &'static str {
+    match porque {
+        PorQue::PuntuadoDeOtraForma => "el código no se puntuó igual a todos",
+        PorQue::DeOtrosEncargos => "su nota sale de otros encargos",
+        PorQue::SinNota => "no tiene nota, y otros sí,",
+    }
+}
+
+/// Qué hacer para poder decidir sobre los modelos que se quedan sin decidir.
+pub fn como_se_decide(por_medir: &[PorMedir]) -> String {
+    if por_medir.is_empty() {
+        return String::new();
+    }
+    let lineas: Vec<String> = por_medir
+        .iter()
+        .map(|m| format!("- `{}`: {}.", m.modelo, como_se_mide(&m.como)))
+        .collect();
+    format!(
+        "Basta con medir estos modelos para poder decidir:\n\n{}",
+        lineas.join("\n")
+    )
+}
+
+/// Cómo se mide un modelo para poder compararlo, sin repetir lo que ya vale.
+fn como_se_mide(como: &ComoSeMide) -> String {
+    match como {
+        ComoSeMide::ComprobandoSuTanda(tanda) => {
+            let tanda = tanda.display();
+            format!(
+                "no hace falta volver a pasarle el banco. Instala los lenguajes del banco que \
+                 falten, con las pruebas ocultas encendidas, comprueba otra vez su tanda \
+                 («{NOMBRE_DEL_EJECUTABLE} {OPCION_BANCO_COMPROBAR} \"{tanda}\"») y anótala \
+                 («{NOMBRE_DEL_EJECUTABLE} {OPCION_REGISTRO_ANOTAR} \"{tanda}\"»)"
+            )
+        }
+        ComoSeMide::PasandoElBanco => como_se_vuelve_a_medir(),
+    }
 }
 
 /// Lo que se dice de un modelo que solo tiene notas en categorías que no se comparan.
@@ -534,6 +946,32 @@ pub fn sin_comparar(nombre: &str) -> String {
         "- `{nombre}`: se queda sin decidir; todas sus notas son de categorías que no se \
          comparan.\n"
     )
+}
+
+/// Lo que se dice cuando falta el modelo por defecto y atiende otro. `None` si no lo suple nadie.
+pub fn mensaje_del_suplente(eleccion: &Eleccion) -> Option<String> {
+    let (Some(nombre), Motivo::Suplente { falta, respaldo }) = (&eleccion.modelo, &eleccion.motivo)
+    else {
+        return None;
+    };
+    let porque = match respaldo {
+        Respaldo::Gana => "es el que más clases y familias gana de los que hay",
+        Respaldo::SinComparar => suplente_provisional(),
+        Respaldo::SinNotas => {
+            "es provisional y no hay otro, porque no tiene ninguna nota que cuente; para saber si \
+             sirve, pásale el banco entero"
+        }
+    };
+    Some(format!(
+        "⚠️ Falta el fichero del modelo por defecto, «{falta}», y en su lugar atiende «{nombre}»: \
+         {porque}."
+    ))
+}
+
+/// Cómo se ha elegido a un suplente cuando no gana nadie.
+pub fn suplente_provisional() -> &'static str {
+    "es un sustituto provisional, porque sus notas no se han podido comparar con las de los demás; \
+     de los que hay, es el que tiene más encargos evaluados o, a igualdad, mejor media"
 }
 
 /// Por qué se propone retirar un modelo, dicho en una frase. Es también el motivo que anota la
@@ -572,9 +1010,10 @@ pub fn motivo_de_descarte(motivo: &MotivoDeDescarte) -> String {
                                                    «modelos»: mira el apartado de los modelos del \
                                                    registro que faltaban"
             .into(),
-        MotivoDeDescarte::Partido { partes } => format!(
-            "partido en {partes} ficheros: el motor y el lector GGUF trabajan hoy con uno solo"
-        ),
+        MotivoDeDescarte::PartidoIncompleto { que_le_pasa } => {
+            format!("está partido y no se puede usar: en su repositorio {que_le_pasa}")
+        }
+        MotivoDeDescarte::PartidoSinDetalle { partes } => partido_sin_detalle(*partes),
         MotivoDeDescarte::SinCuantizacion => {
             "no tiene ningún fichero de las cuantizaciones de «[revision] cuantizaciones»".into()
         }
@@ -582,6 +1021,19 @@ pub fn motivo_de_descarte(motivo: &MotivoDeDescarte) -> String {
             no_evaluado_porque_el_motor_no_lo_carga(aviso)
         }
     }
+}
+
+/// De un partido que guardó una versión anterior no se sabe si están todas sus partes.
+pub fn partido_sin_detalle(partes: usize) -> String {
+    format!(
+        "partido en {partes} ficheros, y la tabla guardada, de una versión anterior, no dice cuáles: \
+         pídela otra vez con «{NOMBRE_DEL_EJECUTABLE} {OPCION_MODELOS}»"
+    )
+}
+
+/// Una tabla cambiada a mano junta partes de modelos distintos.
+pub fn partes_que_no_son_de_un_modelo() -> String {
+    "sus partes no son de un mismo modelo".to_string()
 }
 
 /// Lo que se anota de un modelo que el motor instalado no carga: no se evalúa ni se descarga.
@@ -892,7 +1344,8 @@ fn sin_origen_al_arrancar(nombre: &str, carpeta_de_modelos: &str) -> String {
     let fichero = con_extension(nombre);
     format!(
         "De «{nombre}» no se sabe de qué repositorio salió, así que la revisión no puede bajarlo: \
-         si lo tienes, déjalo en «{carpeta_de_modelos}» con el nombre «{fichero}», o retíralo del \
+         si lo tienes, déjalo en «{carpeta_de_modelos}» con el nombre «{fichero}» (o, si está partido \
+         en varios ficheros, con «{nombre}» delante del número de cada parte), o retíralo del \
          registro con «{NOMBRE_DEL_EJECUTABLE} {OPCION_RETIRAR_MODELO} {fichero}»."
     )
 }
@@ -913,6 +1366,18 @@ pub fn revision_sin_identidad(permitidas: &[String]) -> String {
          <tu identidad>». Solo pueden pedirla {}",
         lista_entre_comillas(permitidas)
     )
+}
+
+/// Por qué no vale la tanda de un candidato que no llegó a término. `anotada` es la tanda con que ya
+/// estaba en el registro.
+pub fn tanda_sin_terminar(fallo: &Error, anotada: Option<&str>) -> String {
+    match anotada {
+        Some(anotada) => format!(
+            "{fallo}\n{}",
+            crate::registro::mensajes::conserva_lo_anotado(anotada)
+        ),
+        None => fallo.to_string(),
+    }
 }
 
 /// El motivo que se anota en el registro a un modelo que faltaba y no gana nada.
@@ -947,6 +1412,53 @@ pub fn motivo_sin_reponer(motivo: &MotivoSinReponer) -> String {
             "su nombre del registro no vale como fichero de «modelos» ({motivo}): saldría de la \
              carpeta o no valdría igual en todos los sistemas"
         ),
+        MotivoSinReponer::SeQuedaDondeEsta(queda) => format!(
+            "ya está entero en «{}», donde lo dejó una versión anterior, y no se mueve porque {}",
+            queda.ruta.display(),
+            por_que_se_queda(&queda.por_que)
+        ),
+    }
+}
+
+/// Dos rutas que pueden llevar al mismo fichero, y una es la que se usa.
+fn puede_ser_el_que_se_usa(fichero: &Path, usado: &Path) -> String {
+    format!(
+        "«{}» pesa lo mismo que «{}», que se usa, y el disco no deja comprobar si son el mismo fichero, así \
+         que moverlo podría dejar sin él a quien lo usa",
+        fichero.display(),
+        usado.display()
+    )
+}
+
+/// Qué fichero de un modelo no se puede mover de donde está, y qué lo impide.
+fn por_que_se_queda(por_que: &PorQueSeQueda) -> String {
+    match por_que {
+        PorQueSeQueda::LoBuscaLaConfiguracion { fichero } => format!(
+            "«{NOMBRE_DEL_FICHERO_DE_CONFIGURACION}» usa «{}» ahí",
+            fichero.display()
+        ),
+        PorQueSeQueda::LeLlevaUnEnlace { fichero, enlace } => format!(
+            "«{enlace}», de la carpeta de modelos, es un enlace que lleva a «{}» y dejaría de \
+             funcionar",
+            fichero.display()
+        ),
+        PorQueSeQueda::PuedeSerElQueSeUsa { fichero, usado } => {
+            puede_ser_el_que_se_usa(fichero, usado)
+        }
+        PorQueSeQueda::NoSeSabe { fichero, causa } => format!(
+            "no se ha podido mirar «{}», y sin eso no se sabe si algo lo usa ahí: {causa}",
+            fichero.display()
+        ),
+        PorQueSeQueda::LoTieneAbiertoOtro { fichero } => format!(
+            "otro programa tiene abierto «{}» y no deja moverlo",
+            fichero.display()
+        ),
+        PorQueSeQueda::AbiertoYSinEnlaces { fichero, causa } => format!(
+            "otro programa lo tiene abierto y no deja moverlo, y «{}» tampoco se puede compartir con un \
+             enlace: {causa}. Cuando se cierre ese programa, la próxima búsqueda lo moverá sin bajarlo \
+             otra vez",
+            fichero.display()
+        ),
     }
 }
 
@@ -954,15 +1466,20 @@ pub fn motivo_sin_reponer(motivo: &MotivoSinReponer) -> String {
 pub fn aviso_de_reposicion(aviso: &AvisoDeReposicion) -> String {
     match aviso {
         AvisoDeReposicion::Empieza {
+            nombre, bytes: 0, ..
+        } => format!("📥 Reponiendo «{nombre}» con lo que ya hay en el disco, sin bajar nada."),
+        AvisoDeReposicion::Empieza {
             nombre,
             repositorio,
             bytes,
         } => format!(
-            "📥 Reponiendo «{}» desde «{repositorio}» ({}).",
-            con_extension(nombre),
+            "📥 Reponiendo «{nombre}» desde «{repositorio}» ({}).",
             en_gib(*bytes)
         ),
         AvisoDeReposicion::Descarga(aviso) => aviso_de_descarga(aviso),
+        AvisoDeReposicion::Comprueba { fichero, bytes } => {
+            va_a_leer_lo_que_se_midio(fichero, *bytes)
+        }
     }
 }
 
@@ -1101,6 +1618,7 @@ pub(crate) fn retiradas_que_no_se_entienden(causa: &dyn std::fmt::Display) -> St
 mod pruebas {
     use super::*;
     use crate::revision::tabla::Resumen;
+    use crate::revision::traer::SeQueda;
 
     #[test]
     fn t13_el_recordatorio_dice_como_pedir_la_tabla_y_cuantos_caben() {
@@ -1255,6 +1773,7 @@ También puedes dejar tú un modelo"
                 repositorio: "r/m".into(),
                 fichero: "m.gguf".into(),
                 tamano: None,
+                partes: None,
             }),
         }
     }
@@ -1356,7 +1875,8 @@ También puedes dejar tú un modelo"
             parrafos[2],
             format!(
                 "De «sin» no se sabe de qué repositorio salió, así que la revisión no puede \
-                 bajarlo: si lo tienes, déjalo en «modelos» con el nombre «sin.gguf», o retíralo \
+                 bajarlo: si lo tienes, déjalo en «modelos» con el nombre «sin.gguf» (o, si está \
+                 partido en varios ficheros, con «sin» delante del número de cada parte), o retíralo \
                  del registro con «{NOMBRE_DEL_EJECUTABLE} --retirar-modelo sin.gguf»."
             )
         );
@@ -1538,6 +2058,85 @@ También puedes dejar tú un modelo"
                 "1,0 GiB de 2,0 GiB",
             ),
             (Aviso::CompruebaLaHuella, "huella"),
+            (
+                Aviso::Parte {
+                    nombre: "m-00002-of-00003.gguf".into(),
+                    puesto: 2,
+                    de: 3,
+                },
+                "Parte 2 de 3: «m-00002-of-00003.gguf»",
+            ),
+            (
+                Aviso::MiraLoQueHay {
+                    fichero: "m.gguf".into(),
+                },
+                "Ya hay un «m.gguf»",
+            ),
+            (
+                Aviso::Movido {
+                    desde: "Q4/m.gguf".into(),
+                },
+                "«Q4/m.gguf»: se ha movido",
+            ),
+            (
+                Aviso::Compartido {
+                    con: "o.gguf".into(),
+                },
+                "comparten",
+            ),
+            (
+                Aviso::Copia {
+                    desde: "o.gguf".into(),
+                },
+                "se copia",
+            ),
+            (
+                Aviso::SinCerrojo {
+                    causa: "no admitido".into(),
+                },
+                "(no admitido); se descarga igual",
+            ),
+            (
+                Aviso::ParcialAntiguo {
+                    parcial: "Q4/m.gguf.parcial".into(),
+                },
+                "«Q4/m.gguf.parcial» es una descarga a medias",
+            ),
+            (
+                Aviso::NoSeMueve {
+                    ruta: "Q4/m.gguf".into(),
+                },
+                "«Q4/m.gguf» lo tiene abierto otro programa",
+            ),
+            (
+                Aviso::NoSeAprovecha {
+                    fichero: "o.gguf".into(),
+                    causa: "está abierto".into(),
+                },
+                "«o.gguf» pesa lo mismo, pero no se ha podido comprobar si es el mismo fichero y no se \
+                 aprovecha: está abierto.",
+            ),
+            (
+                Aviso::SeQuedaDondeEsta {
+                    por_que: PorQueSeQueda::PuedeSerElQueSeUsa {
+                        fichero: "Q4/m.gguf".into(),
+                        usado: "uso.gguf".into(),
+                    },
+                },
+                "se queda en esa carpeta: «Q4/m.gguf» pesa lo mismo que «uso.gguf»",
+            ),
+            (
+                Aviso::CopiaSobrante {
+                    copia: "Q4/m.gguf".into(),
+                },
+                "«Q4/m.gguf» es una copia de lo que ya está en la carpeta de modelos: sobra",
+            ),
+            (
+                Aviso::ParcialSobrante {
+                    parcial: "m.gguf.parcial".into(),
+                },
+                "«m.gguf.parcial» ya no hace falta",
+            ),
         ];
         for (aviso, clave) in casos {
             let texto = aviso_de_descarga(&aviso);
@@ -1547,6 +2146,12 @@ También puedes dejar tú un modelo"
 
     #[test]
     fn cada_motivo_sin_reponer_dice_el_suyo() {
+        let se_queda = |por_que| {
+            MotivoSinReponer::SeQuedaDondeEsta(SeQueda {
+                ruta: "Q4/m1".into(),
+                por_que,
+            })
+        };
         let casos = [
             (MotivoSinReponer::SinOrigen, "de dónde salió"),
             (
@@ -1565,6 +2170,47 @@ También puedes dejar tú un modelo"
                 MotivoSinReponer::NombreNoValido("lleva un tramo «..»".into()),
                 "no vale como fichero de «modelos» (lleva un tramo «..»)",
             ),
+            (
+                se_queda(PorQueSeQueda::LoBuscaLaConfiguracion {
+                    fichero: "m2".into(),
+                }),
+                "ya está entero en «Q4/m1», donde lo dejó una versión anterior, y no se mueve porque \
+                 «programator.toml» usa «m2» ahí",
+            ),
+            (
+                se_queda(PorQueSeQueda::LeLlevaUnEnlace {
+                    fichero: "m2".into(),
+                    enlace: "e.gguf".into(),
+                }),
+                "porque «e.gguf», de la carpeta de modelos, es un enlace que lleva a «m2»",
+            ),
+            (
+                se_queda(PorQueSeQueda::PuedeSerElQueSeUsa {
+                    fichero: "m2".into(),
+                    usado: "uso".into(),
+                }),
+                "no se mueve porque «m2» pesa lo mismo que «uso», que se usa",
+            ),
+            (
+                se_queda(PorQueSeQueda::NoSeSabe {
+                    fichero: "m2".into(),
+                    causa: "sin permiso".into(),
+                }),
+                "no se ha podido mirar «m2», y sin eso no se sabe si algo lo usa ahí: sin permiso",
+            ),
+            (
+                se_queda(PorQueSeQueda::LoTieneAbiertoOtro {
+                    fichero: "m2".into(),
+                }),
+                "porque otro programa tiene abierto «m2»",
+            ),
+            (
+                se_queda(PorQueSeQueda::AbiertoYSinEnlaces {
+                    fichero: "m2".into(),
+                    causa: "no admitido".into(),
+                }),
+                "«m2» tampoco se puede compartir con un enlace: no admitido",
+            ),
         ];
         for (motivo, clave) in casos {
             let texto = motivo_sin_reponer(&motivo);
@@ -1580,9 +2226,15 @@ También puedes dejar tú un modelo"
             bytes: 2 * 1024 * 1024 * 1024,
         });
         assert!(
-            texto.contains("«m-Q4_K_M.gguf» desde «alguien/M-GGUF» (2,0 GiB)"),
+            texto.contains("«m-Q4_K_M» desde «alguien/M-GGUF» (2,0 GiB)"),
             "{texto}"
         );
+        let sin_bajar = aviso_de_reposicion(&AvisoDeReposicion::Empieza {
+            nombre: "m-Q4_K_M".into(),
+            repositorio: "alguien/M-GGUF".into(),
+            bytes: 0,
+        });
+        assert!(sin_bajar.contains("sin bajar nada"), "{sin_bajar}");
         let avance = AvisoDeReposicion::Descarga(Aviso::CompruebaLaHuella);
         assert_eq!(
             aviso_de_reposicion(&avance),
@@ -1594,12 +2246,14 @@ También puedes dejar tú un modelo"
     fn la_retirada_por_ausencia_empieza_por_lo_que_faltaba_y_sigue_en_mayuscula() {
         let retirar = ParaRetirar {
             nombre: "b".into(),
+            huella_sha256: "huella".into(),
             mejor_nota: 2.0,
             en: Categoria::Familia(crate::banco::ficha::Familia::Uso),
             le_gana: crate::revision::propuesta::Vencedor {
                 nombre: "a".into(),
                 nota: 4.0,
             },
+            le_ganan: vec!["a".into()],
         };
         assert_eq!(
             motivo_de_retirada_por_ausencia(&retirar),
@@ -1660,12 +2314,14 @@ También puedes dejar tú un modelo"
         use crate::revision::propuesta::Vencedor;
         let texto = motivo_de_retirada(&ParaRetirar {
             nombre: "flojo".into(),
+            huella_sha256: "huella".into(),
             mejor_nota: 2.5,
             en: Categoria::Familia(crate::banco::ficha::Familia::Uso),
             le_gana: Vencedor {
                 nombre: "fuerte".into(),
                 nota: 3.0,
             },
+            le_ganan: vec!["fuerte".into()],
         });
         assert_eq!(
             texto,
@@ -1686,7 +2342,10 @@ También puedes dejar tú un modelo"
             anotadas: 2,
             motivo: "no gana nada".into(),
             liberados: 14 * gib,
-            sin_fichero: false,
+            partido: false,
+            completo: true,
+            borrados: vec!["m.gguf".into()],
+            sin_liberar: 0,
         });
         assert!(
             con.contains("14,0 GiB") && con.contains("en 2 entradas"),
@@ -1698,7 +2357,10 @@ También puedes dejar tú un modelo"
             anotadas: 0,
             motivo: RETIRADO_POR_ORDEN.into(),
             liberados: gib,
-            sin_fichero: false,
+            partido: false,
+            completo: true,
+            borrados: vec!["m.gguf".into()],
+            sin_liberar: 0,
         });
         assert!(sin.contains("No tenía cifras en el registro"), "{sin}");
         assert!(!RETIRADO_POR_ORDEN.contains("Director"));
@@ -1709,7 +2371,10 @@ También puedes dejar tú un modelo"
             anotadas: 1,
             motivo: "no gana nada".into(),
             liberados: gib,
-            sin_fichero: false,
+            partido: false,
+            completo: true,
+            borrados: vec!["m.gguf".into()],
+            sin_liberar: 0,
         });
         assert!(una.contains("en 1 entrada,"), "{una}");
         let sin_fichero = retirada_hecha(&Retirada {
@@ -1717,7 +2382,10 @@ También puedes dejar tú un modelo"
             anotadas: 1,
             motivo: "no gana nada".into(),
             liberados: 0,
-            sin_fichero: true,
+            partido: false,
+            completo: false,
+            borrados: Vec::new(),
+            sin_liberar: 0,
         });
         assert!(
             sin_fichero.starts_with(
@@ -1728,10 +2396,82 @@ También puedes dejar tú un modelo"
         );
         let sin_borrar = retirada_sin_borrar(
             Path::new("modelos/m.gguf"),
+            false,
+            &[],
             1,
             &std::io::Error::other("en uso"),
         );
         assert!(sin_borrar.contains("(1 entrada)"), "{sin_borrar}");
+        assert!(sin_borrar.contains("Bórralo a mano"), "{sin_borrar}");
+    }
+
+    #[test]
+    fn la_retirada_de_un_partido_dice_cuantos_ficheros_y_lo_que_sigue_ocupado() {
+        let gib = 1024 * 1024 * 1024;
+        let texto = retirada_hecha(&Retirada {
+            ruta: PathBuf::from("modelos/m-00001-of-00003.gguf"),
+            partido: true,
+            completo: true,
+            borrados: (1..=3)
+                .map(|n| format!("m-0000{n}-of-00003.gguf"))
+                .collect(),
+            anotadas: 1,
+            motivo: "no gana nada".into(),
+            liberados: 4 * gib,
+            sin_liberar: 2 * gib,
+        });
+        assert!(
+            texto.starts_with(
+                "🗑️ Retirado «modelos/m-00001-of-00003.gguf» y las demás partes del modelo (3 \
+                 ficheros en total): se liberan 4,0 GiB en cuanto ningún programa lo tenga abierto. Otros 2,0 GiB no se cuentan como libres"
+            ),
+            "{texto}"
+        );
+        // Al repetir, con el fichero que falló: por el nombre del modelo podría haber otro.
+        let sin_borrar = retirada_sin_borrar(
+            Path::new("modelos/m-00002-of-00003.gguf"),
+            true,
+            &["m-00001-of-00003.gguf".to_string()],
+            1,
+            &std::io::Error::other("en uso"),
+        );
+        assert!(
+            sin_borrar.contains("Antes se ha borrado «m-00001-of-00003.gguf». ")
+                && sin_borrar.ends_with("--retirar-modelo m-00002-of-00003.gguf»"),
+            "{sin_borrar}"
+        );
+    }
+
+    /// De uno incompleto se nombra lo que se ha borrado, y no la primera parte si no estaba.
+    #[test]
+    fn la_retirada_de_un_incompleto_nombra_solo_lo_que_se_ha_borrado() {
+        let con = |borrados: Vec<String>| {
+            retirada_hecha(&Retirada {
+                ruta: PathBuf::from("modelos/m-00001-of-00003.gguf"),
+                partido: true,
+                completo: false,
+                borrados,
+                anotadas: 0,
+                motivo: "no gana nada".into(),
+                liberados: 0,
+                sin_liberar: 0,
+            })
+        };
+        let uno = con(vec!["m-00003-of-00003.gguf".into()]);
+        assert!(
+            uno.starts_with(
+                "🗑️ Retirado lo que había del modelo de «modelos/m-00001-of-00003.gguf», que no \
+                 estaba completo. Se ha borrado «m-00003-of-00003.gguf»: se liberan"
+            ),
+            "{uno}"
+        );
+        let muchos = con((0..FICHEROS_QUE_SE_NOMBRAN + 2)
+            .map(|n| format!("p{n}"))
+            .collect());
+        assert!(
+            muchos.contains("«p9» y 2 más") && !muchos.contains("«p10»"),
+            "{muchos}"
+        );
     }
 
     #[test]
@@ -1780,7 +2520,10 @@ También puedes dejar tú un modelo"
             },
             MotivoDeDescarte::YaRegistrado,
             MotivoDeDescarte::RegistradoSinFichero,
-            MotivoDeDescarte::Partido { partes: 3 },
+            MotivoDeDescarte::PartidoIncompleto {
+                que_le_pasa: "falta la parte 2 de 2".into(),
+            },
+            MotivoDeDescarte::PartidoSinDetalle { partes: 4 },
             MotivoDeDescarte::SinCuantizacion,
         ];
         let claves = [
@@ -1789,7 +2532,8 @@ También puedes dejar tú un modelo"
             "fecha",
             "registro",
             "falta su fichero",
-            "3 ficheros",
+            "falta la parte 2 de 2",
+            "--modelos",
             "cuantizaciones",
         ];
         for (motivo, clave) in motivos.iter().zip(claves) {

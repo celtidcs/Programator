@@ -4,6 +4,7 @@
 pub mod aviso_al_autor;
 pub mod binario;
 pub mod cabida;
+pub mod carpeta_de_modelos;
 pub mod clave;
 pub mod compatibilidad;
 pub mod compilacion;
@@ -23,9 +24,12 @@ pub mod gguf;
 pub mod hardware;
 pub mod llama;
 pub mod mensajes;
+pub mod modelo_entero;
+pub mod partes;
 pub mod proceso;
 pub mod puesta_al_dia;
 pub mod soltar;
+pub mod tarjeta_del_motor;
 pub mod tipos_tensor;
 pub mod topes;
 pub mod ventana;
@@ -45,6 +49,11 @@ pub(crate) const ANFITRION_LOCAL: &str = "127.0.0.1";
 pub(crate) const RUTA_SALUD: &str = "/health";
 pub(crate) const RUTA_PROPIEDADES: &str = "/props";
 pub(crate) const RUTA_CONVERSACION: &str = "/v1/chat/completions";
+
+/// La ruta que dice si queda sitio para otra petición: con `fail_on_no_slot=1` contesta 503 si no
+/// lo hay. Viene activada de fábrica y se quita con `--no-slots` («GET `/slots`», en
+/// https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/README.md).
+pub(crate) const RUTA_SITIO_LIBRE: &str = "/slots?fail_on_no_slot=1";
 
 /// La dirección base del motor en `puerto`, siempre en `ANFITRION_LOCAL`.
 pub(crate) fn url_local(puerto: u16) -> String {
@@ -135,26 +144,43 @@ pub enum Respuesta {
     Cortada(String),
 }
 
-/// Lo que vigila una respuesta mientras se genera: si han cancelado el encargo, y cada cuánto se
-/// mira.
+/// Por qué hay que cortar una respuesta que el motor todavía está escribiendo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MotivoParaCortar {
+    /// Cancelaron el encargo; lleva quién.
+    Cancelado(String),
+    /// Se acabó el tiempo máximo del encargo.
+    FueraDePlazo,
+}
+
+impl From<MotivoParaCortar> for crate::error::Error {
+    fn from(motivo: MotivoParaCortar) -> Self {
+        match motivo {
+            MotivoParaCortar::Cancelado(quien) => Self::MotorCancelado(quien),
+            MotivoParaCortar::FueraDePlazo => Self::MotorFueraDePlazo,
+        }
+    }
+}
+
+/// Lo que vigila una respuesta mientras se genera: si hay que cortarla, y cada cuánto se mira.
 #[derive(Clone, Copy)]
 pub struct Vigilancia<'a> {
-    /// Quién canceló el encargo, si alguien lo hizo.
-    pub cancelada: &'a dyn Fn() -> Option<String>,
+    /// Por qué hay que cortarla ya, si hay que hacerlo.
+    pub cortar: &'a dyn Fn() -> Option<MotivoParaCortar>,
     /// `[ciclo] mirar_cancelacion_cada_ms`.
     pub mirar_cada: std::time::Duration,
 }
 
-/// La comprobación de una vigilancia que no espera cancelaciones.
-fn nadie_cancela() -> Option<String> {
+/// La comprobación de una vigilancia que no corta.
+fn nada_la_corta() -> Option<MotivoParaCortar> {
     None
 }
 
 impl Vigilancia<'static> {
-    /// Una vigilancia que nunca corta: la de quien no tiene nada que cancelar.
+    /// Una vigilancia que nunca corta: la de quien no tiene por qué cortar.
     pub fn ninguna() -> Self {
         Self {
-            cancelada: &nadie_cancela,
+            cortar: &nada_la_corta,
             mirar_cada: std::time::Duration::from_millis(
                 crate::config::MIRAR_CANCELACION_POR_DEFECTO_MS,
             ),
@@ -189,9 +215,9 @@ impl Rechazo {
 pub trait Motor {
     fn responder(&mut self, conversacion: &[Mensaje]) -> Resultado<Respuesta>;
 
-    /// Como `responder`, pero cortando la respuesta en curso si `vigilancia` dice que cancelaron
-    /// el encargo: entonces devuelve `Error::MotorCancelado`. Por defecto no corta, y la
-    /// cancelación solo se ve entre una llamada y la siguiente.
+    /// Como `responder`, pero cortando la respuesta en curso si lo dice `vigilancia`: devuelve
+    /// `Error::MotorCancelado` si cancelaron el encargo y `Error::MotorFueraDePlazo` si se acabó su
+    /// tiempo. Por defecto no corta, y las dos cosas solo se ven entre una llamada y la siguiente.
     fn responder_vigilando(
         &mut self,
         conversacion: &[Mensaje],
@@ -207,6 +233,19 @@ pub trait Motor {
     /// (GPU ocupada por otros procesos) o si el motor ha caído definitivamente.
     fn comprobar_salud(&mut self) -> proceso::EstadoServidor {
         proceso::EstadoServidor::Listo
+    }
+
+    /// Si sigue habiendo alguien en el puerto del motor cuando `comprobar_salud` dice que no está
+    /// disponible: un motor muy cargado puede no contestar a tiempo sin haberse cerrado. Por
+    /// defecto, no: el que no habla por un puerto y no está disponible, no está.
+    fn sigue_escuchando(&mut self) -> bool {
+        false
+    }
+
+    /// Si el motor sigue con una petición anterior y no puede empezar otra todavía. Por defecto, no:
+    /// un motor que no lo sabe decir no hace esperar a nadie.
+    fn ocupado(&mut self) -> bool {
+        false
     }
 
     /// Tokens y tiempos de la última respuesta, si el motor los cuenta. Por defecto, `None`: un
@@ -230,7 +269,14 @@ pub trait Motor {
     /// el consumo del banco, el que registra la conversación) tiene que reenviarla, y si el rasgo
     /// diera `Ok(None)` por defecto, olvidar el reenvío pasaría a estimar sin ningún aviso. Así el
     /// compilador obliga a cada motor a decidir qué contesta.
-    fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>>;
+    ///
+    /// Se deja de contar si lo dice `vigilancia`, con los mismos errores que
+    /// `responder_vigilando`: un motor colgado tampoco contesta a esto.
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[Mensaje],
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Option<u32>>;
 }
 
 pub use consumo::Consumo;

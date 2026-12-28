@@ -25,7 +25,7 @@ impl EnCpu {
     /// calcular.
     pub fn sin_calcular(reparto: &RepartoDeMemoria) -> Self {
         EnCpu {
-            expertos: fijas_o_cero(reparto.expertos_en_cpu),
+            expertos: fijas_o_cero(reparto.expertos()),
             ffn: fijas_o_cero(reparto.ffn_en_cpu),
         }
     }
@@ -69,14 +69,18 @@ pub(super) fn pesos_en_la_tarjeta(pesos: &PesoDelModelo, en_cpu: EnCpu) -> PesoD
 /// Resuelve `"auto"`: el menor número de capas que, mandando esa parte a la CPU, deja el modelo
 /// entero en la tarjeta. Si ninguno lo consigue, todas, que es lo que más memoria libera. Un modelo
 /// sin tensores de esa clase da cero: no hay nada que mover. Con los dos en `"auto"` se resuelven
-/// primero los expertos y después las FFN, con los expertos ya resueltos.
+/// primero los expertos y después las FFN, con los expertos ya resueltos. Un número de expertos
+/// escrito para un modelo que no los tiene también da cero: `--n-cpu-moe` no movería nada.
 pub(super) fn resolver(
     reparto: &RepartoDeMemoria,
     pesos: &PesoDelModelo,
     decidir: impl Fn(&PesoDelModelo) -> Encaje,
 ) -> EnCpu {
     let mut en_cpu = EnCpu::sin_calcular(reparto);
-    if reparto.expertos_en_cpu == CapasEnCpu::Auto {
+    if !hay_de(pesos, ClaseDeTensor::Experto) {
+        en_cpu.expertos = 0;
+    }
+    if reparto.expertos() == CapasEnCpu::Auto {
         let base = en_cpu;
         en_cpu.expertos = menor_que_cabe(pesos, ClaseDeTensor::Experto, &decidir, move |n| EnCpu {
             expertos: n,
@@ -93,13 +97,17 @@ pub(super) fn resolver(
     en_cpu
 }
 
+fn hay_de(pesos: &PesoDelModelo, clase: ClaseDeTensor) -> bool {
+    pesos.tensores.iter().any(|tensor| tensor.clase() == clase)
+}
+
 fn menor_que_cabe(
     pesos: &PesoDelModelo,
     clase: ClaseDeTensor,
     decidir: &impl Fn(&PesoDelModelo) -> Encaje,
     con: impl Fn(u32) -> EnCpu,
 ) -> u32 {
-    if !pesos.tensores.iter().any(|t| t.clase() == clase) {
+    if !hay_de(pesos, clase) {
         return 0;
     }
     let total = u32::try_from(pesos.por_capa.len()).unwrap_or(u32::MAX);
@@ -190,7 +198,7 @@ mod pruebas {
         // 3 × 110 + 5 = 335. Con 135 de presupuesto hay que quitar 200: dos capas de expertos.
         let pesos = tres_capas("ffn_gate_exps");
         let reparto = RepartoDeMemoria {
-            expertos_en_cpu: CapasEnCpu::Auto,
+            expertos_en_cpu: Some(CapasEnCpu::Auto),
             ..Default::default()
         };
         let en_cpu = resolver(&reparto, &pesos, con_presupuesto(135));
@@ -212,7 +220,7 @@ mod pruebas {
         let pesos = tres_capas("ffn_up");
         let reparto = RepartoDeMemoria {
             ffn_en_cpu: CapasEnCpu::Auto,
-            expertos_en_cpu: CapasEnCpu::Auto,
+            expertos_en_cpu: Some(CapasEnCpu::Auto),
             ..Default::default()
         };
         let en_cpu = resolver(&reparto, &pesos, con_presupuesto(235));
@@ -249,7 +257,7 @@ mod pruebas {
         };
         let reparto = RepartoDeMemoria {
             ffn_en_cpu: CapasEnCpu::Auto,
-            expertos_en_cpu: CapasEnCpu::Auto,
+            expertos_en_cpu: Some(CapasEnCpu::Auto),
             ..Default::default()
         };
         // Sin ningún experto cabe 185 como mucho: con 135 van los tres a la CPU, y queda 60 por

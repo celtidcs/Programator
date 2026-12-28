@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 
 use super::resultados::DatosDeTanda;
+use crate::motor::mensajes::reparto_para_comparar;
 
 /// Una pasada, por encargo y semilla.
 pub type ClaveDePasada = (String, i64);
@@ -44,6 +45,7 @@ pub enum Campo {
     Temperatura,
     TiempoMaximo,
     CapasEnGpu,
+    Reparto,
     AjustesDelMotor,
     Tarjeta,
 }
@@ -69,6 +71,9 @@ pub enum EstadoDePasada {
     SoloEnB,
     /// Alguna de las dos no dejó conversación.
     SinConversacion,
+    /// Lo guardado coincide, pero el tiempo máximo cortó alguna de las dos: lo que el modelo estaba
+    /// escribiendo no se guarda, y no se puede saber si era lo mismo.
+    CortadaSinComparar,
 }
 
 /// El resultado de una pasada.
@@ -102,11 +107,25 @@ impl Veredicto {
                 .all(|p| p.estado == EstadoDePasada::Identica)
     }
 
+    /// Las dos tandas son comparables y nada las distingue, pero hay pasadas cortadas por el tiempo
+    /// máximo: no se puede decir ni que sean repetición ni que no lo sean.
+    pub fn queda_en_duda_por_las_cortadas(&self) -> bool {
+        self.diferencias.is_empty()
+            && !self.faltan_ajustes_del_motor
+            && self.cortadas_sin_comparar() > 0
+            && self.identicas() + self.cortadas_sin_comparar() == self.pasadas.len()
+    }
+
     pub fn identicas(&self) -> usize {
-        self.pasadas
-            .iter()
-            .filter(|p| p.estado == EstadoDePasada::Identica)
-            .count()
+        self.cuantas(&EstadoDePasada::Identica)
+    }
+
+    pub fn cortadas_sin_comparar(&self) -> usize {
+        self.cuantas(&EstadoDePasada::CortadaSinComparar)
+    }
+
+    fn cuantas(&self, estado: &EstadoDePasada) -> usize {
+        self.pasadas.iter().filter(|p| p.estado == *estado).count()
     }
 }
 
@@ -120,11 +139,17 @@ pub fn comparar(a: &TandaParaComparar, b: &TandaParaComparar) -> Veredicto {
         .into_iter()
         .map(|clave| {
             let (en_a, en_b) = (a.pasadas.get(clave), b.pasadas.get(clave));
+            let cortada_por_tiempo = [en_a, en_b].iter().flatten().any(|p| !p.a_tiempo);
             ComparacionDePasada {
                 encargo: clave.0.clone(),
                 semilla: clave.1,
-                estado: estado_de_pasada(en_a, en_b),
-                cortada_por_tiempo: [en_a, en_b].iter().flatten().any(|p| !p.a_tiempo),
+                estado: match estado_de_pasada(en_a, en_b) {
+                    EstadoDePasada::Identica if cortada_por_tiempo => {
+                        EstadoDePasada::CortadaSinComparar
+                    }
+                    estado => estado,
+                },
+                cortada_por_tiempo,
             }
         })
         .collect();
@@ -218,6 +243,11 @@ fn diferencias(a: &DatosDeTanda, b: &DatosDeTanda) -> Vec<Diferencia> {
             opcional(a.capas_en_gpu),
             opcional(b.capas_en_gpu),
         ),
+        (
+            Campo::Reparto,
+            reparto_para_comparar(&a.reparto.clone().unwrap_or_default()),
+            reparto_para_comparar(&b.reparto.clone().unwrap_or_default()),
+        ),
     ];
     let mut diferencias: Vec<Diferencia> = pares
         .into_iter()
@@ -263,6 +293,7 @@ fn opcional(valor: Option<u32>) -> String {
 mod pruebas {
     use super::*;
     use crate::banco::resultados::AjustesDelMotor;
+    use crate::motor::encaje::RepartoMedido;
 
     fn datos() -> DatosDeTanda {
         DatosDeTanda {
@@ -275,8 +306,12 @@ mod pruebas {
             temperatura: 0.2,
             margen_lineas: 2,
             tiempo_maximo_encargo_segundos: 900,
+            tamano: None,
+            pasadas_pedidas: None,
+            pasadas_segun_el_banco: None,
             maquina_de_comprobacion: None,
             capas_en_gpu: Some(34),
+            reparto: None,
             vram_ocupada_mib: Some(14_000),
             vram_calculada_mib: None,
             vram_libre_antes_mib: None,
@@ -381,6 +416,35 @@ mod pruebas {
                 campo: Campo::CapasEnGpu,
                 en_a: "34".into(),
                 en_b: "35".into()
+            }]
+        );
+    }
+
+    /// Otro reparto entre la tarjeta y la CPU hace las tandas no comparables; una tanda de antes,
+    /// que no lo guarda, se midió sin nada en la RAM.
+    #[test]
+    fn otro_reparto_hace_las_tandas_no_comparables() {
+        let a = tanda(&[("E01", 42, Some(CONVERSACION), true)]);
+        let mut b = a.clone();
+        b.datos.reparto = Some(RepartoMedido::default());
+        assert!(comparar(&a, &b).es_repeticion());
+        b.datos.reparto = Some(RepartoMedido {
+            expertos_en_cpu: 12,
+            ffn_en_cpu: 1,
+            cache_en_cpu: true,
+            tensores_en_cpu: vec!["output".into()],
+            cache_k: Some("q4_0".into()),
+            cache_v: Some("f16".into()),
+        });
+        assert_eq!(
+            comparar(&a, &b).diferencias,
+            vec![Diferencia {
+                campo: Campo::Reparto,
+                en_a: "nada en la RAM".into(),
+                en_b: "los expertos de las 12 primeras capas, la FFN de la primera capa, la caché \
+                       y los tensores output en la RAM, la caché de claves en q4_0, la caché de \
+                       valores en f16"
+                    .into()
             }]
         );
     }
@@ -502,5 +566,43 @@ mod pruebas {
         let b = tanda(&[("E01", 42, Some(CONVERSACION), false)]);
 
         assert!(comparar(&a, &b).pasadas[0].cortada_por_tiempo);
+    }
+
+    /// Lo que el modelo estaba escribiendo al cortarlo no se guarda: que lo guardado coincida no
+    /// dice que las dos respuestas fueran la misma.
+    #[test]
+    fn dos_pasadas_cortadas_por_el_tiempo_no_son_repeticion() {
+        let a = tanda(&[
+            ("E01", 42, Some(CONVERSACION), true),
+            ("U01", 42, Some(CONVERSACION), false),
+        ]);
+
+        let veredicto = comparar(&a, &a.clone());
+
+        assert!(!veredicto.es_repeticion(), "{veredicto:?}");
+        assert!(veredicto.queda_en_duda_por_las_cortadas(), "{veredicto:?}");
+        assert_eq!(veredicto.identicas(), 1);
+        assert_eq!(
+            veredicto.pasadas[1].estado,
+            EstadoDePasada::CortadaSinComparar
+        );
+    }
+
+    /// Una diferencia de verdad no queda en duda porque otra pasada se cortara.
+    #[test]
+    fn una_diferencia_pesa_mas_que_una_pasada_cortada() {
+        let a = tanda(&[
+            ("E01", 42, Some(CONVERSACION), true),
+            ("U01", 42, Some(CONVERSACION), false),
+        ]);
+        let b = tanda(&[
+            ("E01", 42, Some("otra"), true),
+            ("U01", 42, Some(CONVERSACION), false),
+        ]);
+        let mut con_otras_capas = a.clone();
+        con_otras_capas.datos.capas_en_gpu = Some(35);
+
+        assert!(!comparar(&a, &b).queda_en_duda_por_las_cortadas());
+        assert!(!comparar(&a, &con_otras_capas).queda_en_duda_por_las_cortadas());
     }
 }

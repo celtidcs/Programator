@@ -5,9 +5,9 @@
 use crate::{ruta_de_la_configuracion, CODIGO_DE_FALLO, VERSION};
 use programator::config::Config;
 use programator::error::Resultado;
-use programator::motor::proceso;
+use programator::motor::{mensajes::como_aviso_del_arranque, proceso};
 use programator::reloj::RelojReal;
-use programator::terminal::TerminalReal;
+use programator::terminal::{Terminal, TerminalReal};
 use std::path::Path;
 
 /// `--banco-informe`: rehace el informe de una tanda ya pasada.
@@ -43,6 +43,9 @@ fn salir_si_falla_el_banco(resultado: Resultado<()>) {
 
 fn ejecutar_banco(carpeta: &Path, modelo: Option<&str>) -> Resultado<()> {
     let config = Config::cargar(&ruta_de_la_configuracion())?.con_modelo(modelo);
+    if let Some(aviso) = config.ruta_del_modelo().and_then(|modelo| modelo.aviso) {
+        TerminalReal.avisar(&como_aviso_del_arranque(&aviso));
+    }
     proceso::registrar_cierre_ordenado()?;
     programator::banco::tanda::ejecutar(
         &config,
@@ -83,8 +86,11 @@ pub(super) fn anotar_en_el_registro(tanda: &Path) {
                 mensajes::mensaje_anotada(&anotacion, &entrada, &registro)
             );
         }
-        Ok((anotar_tanda::Desenlace::NoSeAnota(motivo), _)) => {
-            eprintln!("{}", mensajes::mensaje_no_se_anota(&motivo, tanda));
+        Ok((anotar_tanda::Desenlace::NoSeAnota { motivo, conserva }, _)) => {
+            eprintln!(
+                "{}",
+                mensajes::mensaje_no_se_anota(&motivo, conserva.as_deref(), tanda)
+            );
             std::process::exit(CODIGO_DE_FALLO);
         }
         Err(fallo) => {

@@ -96,14 +96,21 @@ def devuelve_el_valor_tras_fallar():
 
 
 def funciona_sin_valor_de_retorno():
-    veces = veces_que_falla()
-    llamadas = []
-    decorada = reintentar(intentos=veces + 1, excepciones=(Fallo,), jitter=False)(
-        que_falla(veces, None, llamadas)
-    )
-    with esperas_interceptadas():
-        resultado = decorada()
-    return f"{resultado!r}, llamadas: {len(llamadas)}"
+    """Cinco rondas de 2 a 30 fallos: lo único que cambia es cuántas llamadas hubo, y con una ronda
+    corta se acertaría a ciegas. La espera inicial es de una milmillonésima de segundo: una entrega
+    que espera sin que aquí se note, porque guardó time.sleep con otro nombre o usa threading.Event,
+    duerme de verdad, y con la de fábrica y treinta fallos dormiría años."""
+    rondas = []
+    for _ in range(5):
+        veces = AZAR.randint(2, 30)
+        llamadas = []
+        decorada = reintentar(
+            intentos=veces + 1, espera_inicial=1e-9, excepciones=(Fallo,), jitter=False
+        )(que_falla(veces, None, llamadas))
+        with esperas_interceptadas():
+            resultado = decorada()
+        rondas.append(f"{resultado!r}, llamadas: {len(llamadas)}")
+    return "; ".join(rondas)
 
 
 def relanza_la_ultima_excepcion():
@@ -153,28 +160,33 @@ def no_reintenta_excepciones_no_listadas():
 
 
 def la_espera_es_exponencial_sin_jitter():
-    # Desde 3 intentos, dos esperas: con una sola, una espera fija observaría lo mismo.
-    intentos = AZAR.randint(3, 6)
-    espera_inicial = AZAR.randint(1, 500) / 1000
+    """Dos rondas con entradas distintas: la serie de una sola se podría acertar a ciegas."""
+    rondas = []
+    for _ in range(2):
+        # Desde 3 intentos, dos esperas: con una sola, una espera fija observaría lo mismo.
+        intentos = AZAR.randint(3, 6)
+        espera_inicial = AZAR.randint(1, 500) / 1000
 
-    @reintentar(
-        intentos=intentos, espera_inicial=espera_inicial, excepciones=(Fallo,), jitter=False
-    )
-    def siempre_falla():
-        raise Fallo()
+        @reintentar(
+            intentos=intentos, espera_inicial=espera_inicial, excepciones=(Fallo,), jitter=False
+        )
+        def siempre_falla():
+            raise Fallo()
 
-    with esperas_interceptadas() as esperas:
-        try:
-            siempre_falla()
-        except Fallo:
-            pass
-    return repr([round(e, 4) for e in esperas])
+        with esperas_interceptadas() as esperas:
+            try:
+                siempre_falla()
+            except Fallo:
+                pass
+        rondas.append(repr([round(e, 4) for e in esperas]))
+    return "; ".join(rondas)
 
 
 def el_jitter_cambia_las_esperas():
-    """Con jitter, en cinco rondas, cuántas esperas hubo y si se salen de la serie exacta."""
+    """Con jitter, en doce rondas, cuántas esperas hubo y si se salen de la serie exacta. Con menos
+    rondas, los números de esperas se podrían acertar a ciegas."""
     rondas = []
-    for _ in range(5):
+    for _ in range(12):
         intentos = AZAR.randint(3, 6)
         espera_inicial = AZAR.randint(1, 500) / 1000
         exactas = [round(espera_inicial * 2**i, 6) for i in range(intentos - 1)]

@@ -1,6 +1,6 @@
 [package]
 name = "programator"
-version = "1.7.1"
+version = "1.8.0"
 edition = "2021"
 # La versión mínima de Rust: la que pide rfd 0.18 en la rust-version de su manifiesto; el código
 # propio pide la 1.87 (is_multiple_of y cast_signed). Comprobado compilando y pasando las
@@ -98,6 +98,12 @@ winresource = "0.1"
 # (`src/banco/comprobacion/enlazador_msvc.rs`), igual que lo busca rustc dentro. Es la versión que ya
 # trae `cc`, sin dependencias propias.
 find-msvc-tools = "0.1.12"
+# Cuántos nombres tiene un fichero en el disco, para no contar como libre lo que sigue enlazado
+# (`src/ficheros/espacio.rs`): `file::information` y `number_of_links`, funciones seguras
+# (https://docs.rs/winapi-util/0.1.11/winapi_util/file/). La biblioteca estándar solo lo da en la
+# versión inestable del compilador. Usa la misma windows-sys que ya entra. Licencia Unlicense o MIT,
+# compatible con la GPL-3.0. El `unsafe` de la llamada a Win32 es del crate.
+winapi-util = "0.1.11"
 windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
@@ -111,7 +117,9 @@ windows = { version = "0.62", features = [
 # `Win32_System_StationsAndDesktops`, la entrada al escritorio que el contenedor necesita para
 # arrancar, y `Win32_UI_Shell` con `Win32_System_Com`, la carpeta local del usuario que pide.
 # `Win32_Storage_FileSystem` trae `FILE_FLAG_OPEN_REPARSE_POINT`, para abrir el fichero de un aviso
-# sin seguir un enlace (`src/arbol_de_procesos/aviso.rs`).
+# sin seguir un enlace (`src/arbol_de_procesos/aviso.rs`). `Win32_System_Diagnostics_Debug` trae
+# `SetErrorMode`, para que un ejecutable dañado no abra un cuadro
+# (`src/plataforma/cuadros_de_error.rs`).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
@@ -121,6 +129,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_JobObjects",

@@ -88,6 +88,14 @@ impl Motor for MotorRegistrado<'_> {
         self.interno.comprobar_salud()
     }
 
+    fn sigue_escuchando(&mut self) -> bool {
+        self.interno.sigue_escuchando()
+    }
+
+    fn ocupado(&mut self) -> bool {
+        self.interno.ocupado()
+    }
+
     fn ultimo_consumo(&self) -> Option<Consumo> {
         self.interno.ultimo_consumo()
     }
@@ -96,8 +104,12 @@ impl Motor for MotorRegistrado<'_> {
         self.interno.ultimo_rechazo()
     }
 
-    fn contar_tokens(&mut self, conversacion: &[Mensaje]) -> Resultado<Option<u32>> {
-        self.interno.contar_tokens(conversacion)
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[Mensaje],
+        vigilancia: &Vigilancia,
+    ) -> Resultado<Option<u32>> {
+        self.interno.contar_tokens(conversacion, vigilancia)
     }
 }
 
@@ -324,7 +336,10 @@ mod pruebas {
 
         assert_eq!(
             registrado
-                .contar_tokens(&[mensaje(Papel::Usuario, "encargo")])
+                .contar_tokens(
+                    &[mensaje(Papel::Usuario, "encargo")],
+                    &Vigilancia::ninguna()
+                )
                 .unwrap(),
             Some(TOKENS_CONTADOS)
         );

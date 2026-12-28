@@ -37,6 +37,12 @@ pub enum Error {
     #[error("configuración inválida: {0}")]
     ConfiguracionDelMotor(String),
 
+    /// El motor no llega a empezar: su fichero está dañado o es de otro equipo, o le falta una de
+    /// sus bibliotecas. No es un fallo de la configuración, así que no se lee como tal; el texto ya
+    /// dice cómo reponerlo.
+    #[error("{0}")]
+    MotorQueNoEmpieza(String),
+
     #[error("ruta fuera del ámbito permitido: «{0}»")]
     FueraDeAmbito(PathBuf),
 
@@ -63,11 +69,21 @@ pub enum Error {
     #[error("respuesta cortada: {0} canceló el encargo")]
     MotorCancelado(String),
 
+    /// Se cortó la respuesta del motor a mitad porque se acabó el tiempo máximo del encargo.
+    #[error("respuesta cortada: se acabó el tiempo máximo del encargo")]
+    MotorFueraDePlazo,
+
     #[error("propuesta de poda descartada: {0}")]
     PodaInvalida(String),
 
     #[error("cabecera GGUF inválida en «{ruta}»: {causa}")]
-    GgufInvalido { ruta: PathBuf, causa: String },
+    GgufInvalido {
+        ruta: PathBuf,
+        causa: String,
+        /// El fichero acaba antes de lo que dice su propia cabecera: es una copia a medias, y no un
+        /// formato que Programator no entienda.
+        cortado: bool,
+    },
 
     #[error("banco de modelos: {0}")]
     Banco(String),

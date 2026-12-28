@@ -2,7 +2,7 @@
 
 use super::filas::DondeCabe;
 use super::filtros::{ClaseDeLicencia, NotaDeTarea};
-use super::lista::{ListaDeModelos, MuestreoGuardado};
+use super::lista::{EnFicheros, ListaDeModelos, MuestreoGuardado};
 use super::medido::Medido;
 use super::{DeDonde, Equipo, FilaDeLaTabla};
 use crate::banco::resultados::decimal;
@@ -11,6 +11,7 @@ use crate::motor::compilacion::NumeroDeCompilacion;
 use crate::motor::encaje::{trato_de_la_memoria, TratoDeLaMemoria};
 use crate::revision::config::ConfigRevision;
 use crate::revision::lista::enlace_del_repositorio;
+use crate::revision::mensajes::partido_sin_detalle;
 use crate::revision::motor_del_equipo::Reconocimiento;
 use crate::revision::{BYTES_POR_MIB, DECIMALES_DE_LA_NOTA, LARGO_DE_LA_FECHA};
 use crate::unidades::en_gib;
@@ -108,14 +109,24 @@ fn lo_que_cabe(equipo: &Equipo) -> String {
             .to_string();
     };
     let tarjeta = equipo.tarjeta.as_deref().unwrap_or(SIN_DATO);
-    let ram = match equipo.tope_de_ram_mib {
-        Some(tope) => format!(
+    let ram = match (equipo.tope_de_ram_mib, equipo.para_los_expertos_mib) {
+        (Some(tope), _) => format!(
             "y, con parte en la RAM, hasta {} más (el tope de RAM de `[motor]`)",
             mib(tope)
         ),
-        None => "; sin `[motor] ram_maxima_mib` no hay tope de RAM, y lo que no cabe en la \
+        (None, Some(para_los_expertos)) => format!(
+            "; un modelo de mezcla de expertos puede dejar hasta {} en la RAM (la del equipo menos \
+             `[motor] reserva_ram_mib`); sin `[motor] ram_maxima_mib` no hay tope de RAM, y todo lo \
+             demás que no cabe en la tarjeta sale como «en parte en la RAM», también un modelo de \
+             expertos si Hugging Face no deja claro que lo es: el reparto exacto se calcula al \
+             arrancarlo",
+            mib(para_los_expertos)
+        ),
+        (None, None) => {
+            "; sin `[motor] ram_maxima_mib` no hay tope de RAM, y lo que no cabe en la \
                  tarjeta sale como «en parte en la RAM»"
-            .to_string(),
+                .to_string()
+        }
     };
     format!(
         "Tarjeta: {tarjeta}. Cabe entero un fichero de hasta {} (la VRAM menos el margen de \
@@ -229,10 +240,22 @@ fn fila_de_la_tabla(fila: &FilaDeLaTabla, config: &ConfigRevision) -> String {
 
 /// Lo que dice la celda «Dónde cabe».
 pub fn donde(fila: &FilaDeLaTabla) -> String {
-    if let Some(partes) = fila.fichero.partes {
-        return format!("partido en {partes} ficheros: no se usa");
+    match fila.fichero.en_ficheros() {
+        EnFicheros::Uno => donde_cabe(fila.donde),
+        EnFicheros::Partido(partes) => format!(
+            "{}; partido en {} ficheros",
+            donde_cabe(fila.donde),
+            partes.len()
+        ),
+        EnFicheros::Incompleto(que_le_pasa) => {
+            format!("no se puede usar: está partido y {que_le_pasa}")
+        }
+        EnFicheros::SinDetalle(partes) => partido_sin_detalle(partes),
     }
-    match fila.donde {
+}
+
+fn donde_cabe(donde: Option<DondeCabe>) -> String {
+    match donde {
         None => SIN_DATO.to_string(),
         Some(DondeCabe::EnteroEnLaTarjeta) => "entero en la tarjeta".to_string(),
         Some(DondeCabe::ConRam { en_ram_mib }) => format!("con {} en la RAM", mib(en_ram_mib)),
@@ -378,7 +401,8 @@ pub(crate) fn dia_y_hora(hecha_el: &str) -> String {
 #[cfg(test)]
 mod pruebas {
     use super::*;
-    use crate::revision::tabla::lista::pruebas::{fichero, modelo};
+    use crate::revision::tabla::lista::pruebas::{fichero, modelo, partido};
+    use crate::revision::tabla::lista::PartesGuardadas;
 
     fn fila<'a>(
         modelo: &'a super::super::lista::ModeloGuardado,
@@ -499,12 +523,50 @@ mod pruebas {
         assert_eq!(decir(None), "?");
     }
 
+    /// La cabecera de la tabla dice cuánta RAM cuenta para los modelos de expertos, solo si la hay.
     #[test]
-    fn t4_un_fichero_partido_dice_que_no_se_usa() {
-        let mut partido = fichero("b-00001-of-00003.gguf", None, Some(1));
-        partido.partes = Some(3);
-        let m = modelo("a/b", vec![partido]);
-        assert_eq!(donde(&fila(&m, None)), "partido en 3 ficheros: no se usa");
+    fn lo_que_cabe_dice_la_ram_que_cuenta_para_los_expertos() {
+        let equipo = |tope, para_los_expertos_mib| Equipo {
+            tarjeta: Some("inventada".into()),
+            en_la_tarjeta_mib: Some(8 * 1024),
+            tope_de_ram_mib: tope,
+            para_los_expertos_mib,
+        };
+        let texto = lo_que_cabe(&equipo(None, Some(12 * 1024)));
+        assert!(
+            texto.contains("un modelo de mezcla de expertos puede dejar hasta 12,0 GiB en la RAM"),
+            "{texto}"
+        );
+        assert!(texto.contains("todo lo demás que no cabe"), "{texto}");
+        assert!(
+            texto.contains("también un modelo de expertos si Hugging Face no deja claro que lo es"),
+            "{texto}"
+        );
+        for otro in [equipo(None, None), equipo(Some(1024), Some(12 * 1024))] {
+            let texto = lo_que_cabe(&otro);
+            assert!(!texto.contains("expertos"), "{texto}");
+        }
+    }
+
+    #[test]
+    fn t4_un_modelo_partido_dice_donde_cabe_o_por_que_no_se_sabe() {
+        let dice = |fichero, cabe| donde(&fila(&modelo("a/b", vec![fichero]), cabe));
+        let completo = partido(&["b-00001-of-00002.gguf", "b-00002-of-00002.gguf"]);
+        assert_eq!(
+            dice(completo, Some(DondeCabe::EnteroEnLaTarjeta)),
+            "entero en la tarjeta; partido en 2 ficheros"
+        );
+        assert_eq!(
+            dice(partido(&["b-00001-of-00002.gguf"]), None),
+            "no se puede usar: está partido y falta la parte 2 de 2"
+        );
+        let mut antiguo = fichero("b-00001-of-00003.gguf", None, Some(1));
+        antiguo.partes = Some(PartesGuardadas::SinDetalle(3));
+        let texto = dice(antiguo, None);
+        assert!(
+            texto.contains("partido en 3 ficheros") && texto.contains("--modelos»"),
+            "{texto}"
+        );
     }
 
     #[test]
@@ -523,6 +585,7 @@ mod pruebas {
     fn t7_lo_medido_dice_sus_tres_notas_y_su_velocidad() {
         let m = Medido {
             nombre: "x".into(),
+            huella_sha256: "h".into(),
             oficio: Some(4.25),
             criterio: None,
             uso: Some(3.0),

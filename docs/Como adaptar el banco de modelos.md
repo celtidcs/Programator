@@ -416,6 +416,11 @@ Quitar un encargo
 Borra su carpeta de encargos/ o muévela fuera. El banco pasa lo que encuentre en encargos/. Las tandas ya guardadas no cambian: cada una conserva lo que se pasó.
 
 
+Cambiar un encargo
+
+Programator reconoce un encargo por su nombre. Si cambias el enunciado o las pruebas de uno sin cambiarle el nombre, no lo nota: vuelve a medir todos los modelos antes de cerrar una revisión, o ponle otro nombre. El nombre es el id de su ficha, no el de su carpeta.
+
+
 Comprobar tus pruebas con la referencia
 
 Antes de fiarte de un encargo nuevo, copia su carpeta pruebas/ a una carpeta aparte, coloca ahí tu referencia donde diga colocar_en y lanza a mano, con bash, cada orden de la ficha. Todas deben terminar con 0. Con un nombre de prueba inventado debe terminar con otro código. En las que llevan {semilla}, pon en su lugar varios números distintos: con la misma semilla tienen que escribir siempre lo mismo, y con otra, por lo general, otra cosa; si escriben lo mismo para cualquier semilla, lo esperado se puede adivinar y esa comprobación no sirve.
@@ -431,6 +436,8 @@ La segunda hace lo mismo con otro modelo, sin tocar programator.toml.
 
 programator --banco <carpeta> --modelo <fichero.gguf>
 
+Si el modelo está partido en varios ficheros, vale el de cualquiera de sus partes: el banco lo mide como un solo modelo, y la tanda lleva su nombre sin el número de la parte.
+
 La tercera repite solo las pruebas ocultas de una tanda ya pasada, sin cargar el modelo. Sirve, por ejemplo, después de instalar un lenguaje que faltaba. Usa las fichas y el banco.toml de ahora.
 
 programator --banco-comprobar <carpeta de la tanda>
@@ -445,7 +452,7 @@ programator --banco-comparar <tanda A> <tanda B>
 
 Sobre una misma carpeta del banco solo puede haber una tanda en marcha, sea de --banco, de --banco-comprobar o de la revisión de modelos: antes de comprobar, la tanda borra lo que quedó de la comprobación de las demás, y a una tanda viva le borraría lo que está comprobando. Al empezar, Programator toma un cerrojo del sistema, y si otra tanda lo tiene, la nueva no empieza, no toca nada y lo dice. En Linux el cerrojo es de la propia carpeta del banco; en Windows, del fichero .cerrojo-de-tanda de esa carpeta, que mientras la tanda está en marcha no se puede borrar ni renombrar. Así, borrar ficheros del banco con una tanda en marcha, por ejemplo con una limpieza, no deja empezar otra a la vez. Lo único que no protege es borrar o renombrar la carpeta entera del banco mientras una tanda la está usando: no lo hagas. El cerrojo lo suelta el sistema cuando termina el proceso que lo tiene, también si se corta con Ctrl+C o se mata, así que no hay que borrar nada a mano; en Windows el fichero puede quedarse en la carpeta sin que estorbe. Si quieres pasar dos tandas a la vez, usa dos carpetas del banco.
 
-Cada tanda deja una carpeta en resultados/ con cinco cosas. El fichero informe.md es para leerlo: tiene una fila por encargo, con su nota y, en «Detalle», el motivo de cada «no evaluado». El fichero resultados.toml tiene todas las cifras, para otros programas. El fichero pasadas.toml guarda lo que se pasó con el modelo, y es lo que usa --banco-comprobar para repetir las pruebas ocultas. La carpeta rubricas/ guarda las fichas que quedan por puntuar. La carpeta trabajo/ guarda lo que pasó en cada encargo, con la entrega del modelo en trabajo/<encargo>-semilla-<n>/.gestor/candidatos/programator/.
+Cada tanda deja una carpeta en resultados/ con cinco cosas. El fichero informe.md es para leerlo: tiene una fila por encargo, con su nota y, en «Detalle», las comprobaciones superadas, cuántas semillas llevan un 0 porque su código no compiló o no se entregó a tiempo, y el motivo de cada «no evaluado». El fichero resultados.toml tiene todas las cifras, para otros programas. El fichero pasadas.toml guarda lo que se pasó con el modelo, y es lo que usa --banco-comprobar para repetir las pruebas ocultas. La carpeta rubricas/ guarda las fichas que quedan por puntuar. La carpeta trabajo/ guarda lo que pasó en cada encargo, con la entrega del modelo en trabajo/<encargo>-semilla-<n>/.gestor/candidatos/programator/.
 
 
 ¿Se puede comprobar la configuración sin cargar el modelo?

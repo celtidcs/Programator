@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::mensajes;
 use crate::error::{Error, Resultado};
@@ -35,10 +35,13 @@ pub struct DetalleDeRepositorio {
 }
 
 /// Un fichero de un repositorio. Los pequeños, como el README, no van por LFS y no traen huella.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Es también cada parte de un modelo partido en `modelos.toml` y `candidatos.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FicheroDelRepositorio {
     pub nombre: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tamano: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub huella_sha256: Option<String>,
 }
 

@@ -7,16 +7,17 @@ use std::path::PathBuf;
 
 use super::buscar::BusquedaHecha;
 use super::cerrar::{Cerrado, Desenlace, EnUsoAusente, Regla};
+use super::comparables::texto::ni_se_retira_ni_se_sustituye;
 use super::mensajes;
 use super::probados::{Estado, Probado};
 use super::probar::Prueba;
+use super::redaccion::NOMBRE_DE_LA_PROPUESTA;
 use super::reponer::Reposicion;
 use super::tabla::TablaHecha;
 use crate::banco::tanda::{CARPETA_DE_RUBRICAS, FICHERO_DE_MOTIVOS};
 use crate::concordancia::{cantidad, segun};
 use crate::error::Error;
 use crate::informe::en_gib;
-use crate::motor::fichero_de_modelo::con_extension;
 
 /// Las rúbricas que faltan de cada tanda.
 pub type Pendientes = Vec<(PathBuf, Vec<PathBuf>)>;
@@ -24,7 +25,7 @@ pub type Pendientes = Vec<(PathBuf, Vec<PathBuf>)>;
 /// Lo que se publica de `modelos:`.
 pub fn tabla(hecha: &TablaHecha) -> String {
     format!(
-        "## Tabla de modelos\n\n{}\n\nPara probar uno, quien esté en `[revision] \
+        "## Tabla de modelos\n\n{}\n\nSi se quiere probar uno, quien esté en `[revision] \
          identidades_que_ordenan` pide «modelos: probar <repositorio> <fichero>».",
         mensajes::tabla_hecha(hecha)
     )
@@ -49,16 +50,21 @@ fn reposicion(reposicion: &Reposicion) -> String {
     for repuesto in &reposicion.repuestos {
         let _ = writeln!(
             texto,
-            "- repuesto: «{}» ({}, huella comprobada)",
-            con_extension(&repuesto.nombre),
-            en_gib(repuesto.bytes)
+            "- repuesto: «{}» ({}{}, huella comprobada)",
+            repuesto.nombre,
+            en_gib(repuesto.bytes),
+            if repuesto.se_bajo {
+                ""
+            } else {
+                ", sin bajar nada"
+            }
         );
     }
     for sin in &reposicion.sin_reponer {
         let _ = writeln!(
             texto,
             "- sin reponer: «{}»: {}",
-            con_extension(&sin.nombre),
+            sin.nombre,
             mensajes::motivo_sin_reponer(&sin.motivo)
         );
     }
@@ -73,6 +79,10 @@ fn reposicion(reposicion: &Reposicion) -> String {
             texto,
             "- sin decidir: «{nombre}»: falta y no se sabe si es útil"
         );
+    }
+    for (nombre, motivo) in &reposicion.no_son_los_medidos {
+        let aviso = mensajes::sin_retirar_por_sus_notas(nombre, motivo);
+        let _ = writeln!(texto, "- ⚠️ {aviso}.");
     }
     texto + "\n"
 }
@@ -200,15 +210,53 @@ fn regla_aplicada(regla: &Regla) -> String {
         }
         (None, None) => {}
     }
-    texto.push_str(&en_uso_ausente(regla.en_uso_ausente.as_ref()));
+    texto.push_str(&en_uso_ausente(
+        regla.en_uso_ausente.as_ref(),
+        regla.sustituto_provisional,
+    ));
+    if let Some(nombre) = &regla.en_uso_en_otra_carpeta {
+        let _ = writeln!(
+            texto,
+            "⚠️ El modelo por defecto, «{nombre}», sigue atendiendo, pero está en otra carpeta y no en \
+             «modelos»: no se ha comparado con los demás, y por eso no se cambia. Si quieres que \
+             cuente en la revisión, pásalo a «modelos» y ponlo así en [motor] modelo."
+        );
+    }
+    if let Some(nombre) = &regla.suplente_sin_notas {
+        let _ = writeln!(
+            texto,
+            "⚠️ De los que hay, solo queda «{nombre}», que no tiene ninguna nota que cuente: su tanda \
+             pudo cortarse porque tumba el motor. Atiende mientras no haya otro, pero no se pone por \
+             defecto. Si quieres ponerlo, antes pásale el banco entero, puntúa sus rúbricas y anota \
+             la tanda."
+        );
+    }
+    if !regla.sin_decidir.is_empty() {
+        let _ = writeln!(
+            texto,
+            "⚖️ Sin decidir: {}. De cada uno, {}; el porqué está en «{NOMBRE_DE_LA_PROPUESTA}», en \
+             la carpeta del mes.",
+            lista(&regla.sin_decidir),
+            ni_se_retira_ni_se_sustituye()
+        );
+        if !regla.por_medir.is_empty() {
+            let _ = writeln!(texto, "\n{}\n", mensajes::como_se_decide(&regla.por_medir));
+        }
+    }
+    for (nombre, motivo) in &regla.no_son_los_medidos {
+        let _ = writeln!(
+            texto,
+            "⚠️ No se ha cambiado ni retirado ningún modelo por las notas de «{nombre}»: {motivo}."
+        );
+    }
     if regla.retirados.is_empty() {
         texto.push_str("No se retira ninguno.\n");
     }
     for (nombre, liberados) in &regla.retirados {
         let _ = writeln!(
             texto,
-            "🗑️ Retirado «{nombre}»: se han liberado {}.",
-            en_gib(*liberados)
+            "🗑️ Retirado «{nombre}»: {}.",
+            mensajes::espacio_que_deja(*liberados)
         );
     }
     for (nombre, motivo) in &regla.sin_retirar {
@@ -223,8 +271,20 @@ fn regla_aplicada(regla: &Regla) -> String {
 }
 
 /// El modelo por defecto que falta en la carpeta de modelos y no se pudo reponer.
-fn en_uso_ausente(ausente: Option<&EnUsoAusente>) -> String {
+fn en_uso_ausente(ausente: Option<&EnUsoAusente>, provisional: bool) -> String {
     match ausente {
+        Some(EnUsoAusente {
+            nombre,
+            sustituto: Some(nuevo),
+        }) if provisional => format!(
+            "🔁 Modelo por defecto cambiado: el fichero de «{nombre}» falta en «modelos» y no se \
+             pudo reponer, así que lo sustituye «{nuevo}»: {}. Por eso esta vez no se retira \
+             ninguno. «{nombre}» sigue en el registro: si recuperas su fichero, déjalo en «modelos» \
+             y vuelve a ponerlo en [motor] modelo. Si quieres elegir de verdad, mide los modelos \
+             que se dicen más abajo, en «Sin decidir». El siguiente encargo ya se atiende con \
+             «{nuevo}».\n",
+            mensajes::suplente_provisional()
+        ),
         Some(EnUsoAusente {
             nombre,
             sustituto: Some(nuevo),
@@ -239,7 +299,7 @@ fn en_uso_ausente(ausente: Option<&EnUsoAusente>) -> String {
             sustituto: None,
         }) => format!(
             "⚠️ El fichero del modelo por defecto, «{nombre}», falta en «modelos» y no se pudo \
-             reponer, y ningún otro gana nada para sustituirlo. Pide «revisión: buscar» para \
+             reponer, y no hay otro con notas que valgan para sustituirlo. Pide «revisión: buscar» para \
              reponerlo, o déjalo a mano en «modelos».\n"
         ),
         None => String::new(),
@@ -296,6 +356,7 @@ pub fn fallido(pedido: &str, fallo: &Error) -> String {
 mod pruebas {
     use super::*;
     use crate::revision::encargo::CandidatoPedido;
+    use crate::revision::que_medir::{ComoSeMide, PorMedir};
 
     /// «Puntúa esta rúbrica» con una sola, no «estas 1 rúbricas».
     #[test]
@@ -380,6 +441,124 @@ mod pruebas {
     }
 
     #[test]
+    fn el_cierre_nombra_a_los_que_no_se_han_podido_comparar() {
+        let con = |sin_decidir| {
+            cierre(&Cerrado {
+                comprobadas_ahora: Vec::new(),
+                sin_comprobar: Vec::new(),
+                desenlace: Desenlace::Aplicada(Box::new(Regla {
+                    sin_decidir,
+                    ..Regla::default()
+                })),
+            })
+        };
+        let texto = con(vec!["corto".into(), "antiguo".into()]);
+        assert!(
+            texto.contains(
+                "⚖️ Sin decidir: «corto», «antiguo». De cada uno, no se retira ni se cambia"
+            ),
+            "{texto}"
+        );
+        assert!(texto.contains(NOMBRE_DE_LA_PROPUESTA), "{texto}");
+        assert!(!con(Vec::new()).contains("Sin decidir"));
+    }
+
+    /// El cierre dice a quién hay que medir y cómo, y del que está en otra carpeta no dice que falte.
+    #[test]
+    fn el_cierre_dice_a_quien_medir_y_que_el_modelo_esta_en_otra_carpeta() {
+        let texto = cierre(&Cerrado {
+            comprobadas_ahora: Vec::new(),
+            sin_comprobar: Vec::new(),
+            desenlace: Desenlace::Aplicada(Box::new(Regla {
+                sin_decidir: vec!["b".into(), "c".into()],
+                por_medir: vec![PorMedir {
+                    modelo: "b".into(),
+                    como: ComoSeMide::PasandoElBanco,
+                }],
+                en_uso_en_otra_carpeta: Some("a".into()),
+                ..Regla::default()
+            })),
+        });
+        assert!(
+            texto.contains("para poder decidir:\n\n- `b`: pásale el banco"),
+            "{texto}"
+        );
+        assert!(!texto.contains("- `c`"), "{texto}");
+        assert!(
+            texto.contains("«a», sigue atendiendo, pero está en otra carpeta"),
+            "{texto}"
+        );
+        assert!(!texto.to_lowercase().contains("falta"), "{texto}");
+    }
+
+    #[test]
+    fn el_cierre_dice_que_fichero_ha_cambiado_y_que_hay_que_medirlo() {
+        let texto = cierre(&Cerrado {
+            comprobadas_ahora: Vec::new(),
+            sin_comprobar: Vec::new(),
+            desenlace: Desenlace::Aplicada(Box::new(Regla {
+                no_son_los_medidos: vec![(
+                    "b".into(),
+                    mensajes::fichero_cambiado_desde_que_se_midio(),
+                )],
+                ..Regla::default()
+            })),
+        });
+        for esperado in [
+            "por las notas de «b»: su fichero no es el que se midió",
+            "pásale el banco",
+            "No se retira ninguno.",
+        ] {
+            assert!(texto.contains(esperado), "{esperado}: {texto}");
+        }
+        // El canal escribe en minúscula cada «Para»: aquí dejaría una frase sin mayúscula.
+        assert_eq!(crate::protocolo::respuesta::neutralizar_para(&texto), texto);
+    }
+
+    #[test]
+    fn el_cierre_dice_que_el_sustituto_es_provisional_y_que_no_se_retira_a_nadie() {
+        let texto = cierre(&Cerrado {
+            comprobadas_ahora: Vec::new(),
+            sin_comprobar: Vec::new(),
+            desenlace: Desenlace::Aplicada(Box::new(Regla {
+                en_uso_ausente: Some(EnUsoAusente {
+                    nombre: "devstral".into(),
+                    sustituto: Some("nuevo".into()),
+                }),
+                sustituto_provisional: true,
+                ..Regla::default()
+            })),
+        });
+        for esperado in [
+            "lo sustituye «nuevo»: es un sustituto provisional",
+            "no se han podido comparar",
+            "esta vez no se retira ninguno",
+        ] {
+            assert!(texto.contains(esperado), "{esperado}: {texto}");
+        }
+        assert!(!texto.contains("el que más gana"), "{texto}");
+    }
+
+    #[test]
+    fn el_cierre_dice_por_que_no_pone_por_defecto_al_que_no_tiene_notas() {
+        let texto = cierre(&Cerrado {
+            comprobadas_ahora: Vec::new(),
+            sin_comprobar: Vec::new(),
+            desenlace: Desenlace::Aplicada(Box::new(Regla {
+                en_uso_ausente: Some(EnUsoAusente {
+                    nombre: "devstral".into(),
+                    sustituto: None,
+                }),
+                suplente_sin_notas: Some("cortado".into()),
+                ..Regla::default()
+            })),
+        });
+        for esperado in ["«cortado»", "no se pone por defecto", "pásale el banco"] {
+            assert!(texto.contains(esperado), "{esperado}: {texto}");
+        }
+    }
+
+    #[test]
     fn el_cierre_nombra_los_ausentes_y_el_modelo_por_defecto_que_falta() {
         let con = |en_uso_ausente| {
             cierre(&Cerrado {
@@ -415,7 +594,7 @@ mod pruebas {
             sustituto: None,
         }));
         assert!(
-            sin_sustituto.contains("ningún otro gana nada para sustituirlo"),
+            sin_sustituto.contains("no hay otro con notas que valgan para sustituirlo"),
             "{sin_sustituto}"
         );
         let sin_ausentes = cierre(&Cerrado {
@@ -444,6 +623,32 @@ mod pruebas {
         assert!(texto.contains("el intérprete no responde"), "{texto}");
     }
 
+    /// El canal pasa a minúscula cada «Para» suelto de lo que publica Programator, y la frase que
+    /// empezaba por él queda sin mayúscula. Se mira el código de los módulos que componen esos textos, y
+    /// no cada uno por su lado: así cuenta también el que se añada.
+    #[test]
+    fn ningun_texto_de_estos_modulos_lleva_un_para_que_el_canal_cambie() {
+        for (modulo, codigo) in [
+            ("publicacion.rs", include_str!("publicacion.rs")),
+            ("mensajes.rs", include_str!("mensajes.rs")),
+            ("tabla/redaccion.rs", include_str!("tabla/redaccion.rs")),
+            (
+                "preparacion/mensajes.rs",
+                include_str!("../arnes/preparacion/mensajes.rs"),
+            ),
+        ] {
+            let sin_pruebas = codigo.split("\nmod pruebas").next().unwrap_or_default();
+            assert!(sin_pruebas.len() < codigo.len(), "{modulo}");
+            let lineas = sin_pruebas.lines();
+            for linea in lineas.filter(|l| !l.trim_start().starts_with("//")) {
+                // Tras un salto de línea escrito, «Para» también empieza palabra.
+                let linea = linea.replace("\\n", " ");
+                let en_el_canal = crate::protocolo::respuesta::neutralizar_para(&linea);
+                assert_eq!(en_el_canal, linea, "{modulo}");
+            }
+        }
+    }
+
     fn busqueda_con(reposicion: Reposicion) -> String {
         busqueda(&BusquedaHecha {
             carpeta: PathBuf::from("revisiones/2026-11"),
@@ -470,6 +675,7 @@ mod pruebas {
                 nombre: "JackOD-9B-Coder-CD-Q4_K_M".into(),
                 repositorio: "r/JackOD-GGUF".into(),
                 bytes: 5 * 1024 * 1024 * 1024,
+                se_bajo: true,
             }],
             sin_reponer: vec![SinReponer {
                 nombre: "X".into(),
@@ -477,16 +683,18 @@ mod pruebas {
             }],
             fuera_del_registro: vec!["devstral-small-2-24b-Q4_K_M".into()],
             sin_decidir: vec!["Y".into()],
+            no_son_los_medidos: vec![("Z".into(), "ha cambiado".into())],
             ..Reposicion::default()
         });
         let bloque = con_ausentes.find("Reposición:\n").unwrap();
         let candidatos = con_ausentes.find("candidatos").unwrap();
         assert!(bloque < candidatos, "{con_ausentes}");
         for linea in [
-            "- repuesto: «JackOD-9B-Coder-CD-Q4_K_M.gguf» (5,0 GiB, huella comprobada)\n",
-            "- sin reponer: «X.gguf»: no se sabe de dónde salió",
+            "- repuesto: «JackOD-9B-Coder-CD-Q4_K_M» (5,0 GiB, huella comprobada)\n",
+            "- sin reponer: «X»: no se sabe de dónde salió",
             "- fuera del registro: «devstral-small-2-24b-Q4_K_M»: falta y no gana nada\n",
             "- sin decidir: «Y»: falta y no se sabe si es útil\n",
+            "ningún modelo por las notas de «Z»: ha cambiado.\n",
         ] {
             assert!(con_ausentes.contains(linea), "{linea}\n{con_ausentes}");
         }

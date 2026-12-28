@@ -6,7 +6,9 @@
 
 use crate::banco::puntuacion::NOTA_MAXIMA;
 use crate::banco::resultados::{FilaDeDesempeno, FILAS_DE_DESEMPENO};
-use crate::config::{CapasGpu, MotorConfig};
+use crate::config::{CapasEnCpu, CapasGpu, MotorConfig};
+use crate::motor::encaje::{EnCpu, RepartoMedido};
+use crate::motor::mensajes::inciso_del_reparto;
 
 use super::mensajes::{texto_de_cifra, SIN_MEDIR};
 use super::modelo::{EntradaDeModelo, NotaDeClase, Registro};
@@ -14,15 +16,17 @@ use super::modelo::{EntradaDeModelo, NotaDeClase, Registro};
 /// El título de la sección, el mismo con cifras que sin ellas.
 const TITULO: &str = "## En qué acierta y en qué no, medido";
 
-/// La entrada de un modelo, por su nombre. Si se midió en varias tarjetas, la más reciente: la
-/// fecha del banco («2026-11-12 12:19») se ordena bien como texto. Las retiradas no cuentan: la
-/// guía deja de ofrecer un modelo retirado.
-pub fn entrada_del_modelo<'a>(registro: &'a Registro, nombre: &str) -> Option<&'a EntradaDeModelo> {
+/// La entrada de un modelo, por su nombre y los bytes del fichero con que se carga, `pesa`. Si hay
+/// varias, también de otras tarjetas, la da [`Registro::la_del_fichero`]. Las de otro que pesa otra cosa
+/// no son sus cifras, y las retiradas no cuentan: la guía deja de ofrecer un modelo retirado.
+pub fn entrada_del_modelo<'a>(
+    registro: &'a Registro,
+    nombre: &str,
+    pesa: Option<u64>,
+) -> Option<&'a EntradaDeModelo> {
     registro
-        .modelo
-        .iter()
-        .filter(|entrada| entrada.nombre == nombre && entrada.retirado_el.is_none())
-        .max_by(|a, b| a.medido_el.cmp(&b.medido_el))
+        .la_del_fichero(nombre, None, pesa)
+        .filter(|entrada| entrada.retirado_el.is_none())
 }
 
 /// La sección de la guía para el modelo configurado.
@@ -70,10 +74,14 @@ fn con_cifras(entrada: &EntradaDeModelo, motor: &MotorConfig) -> String {
     };
     let mut texto = format!(
         "{TITULO}\n\nLo midió el banco de modelos de Programator el {fecha}, con {}, en {}, {capas} \
-         capas en la GPU y {} tokens de contexto (tanda «{}»). Las notas van **de 0 a \
+         capas en la GPU{} y {} tokens de contexto (tanda «{}»). Las notas van **de 0 a \
          {NOTA_MAXIMA}**.{aviso_sin_medir}\n\n\
          | Clase de encargo | Nota (sobre {NOTA_MAXIMA}) | Inventados | Fecha |\n|---|---|---|---|\n",
-        entrada.nombre, entrada.tarjeta, entrada.contexto, entrada.tanda,
+        entrada.nombre,
+        entrada.tarjeta,
+        inciso_del_reparto(&entrada.reparto_medido()),
+        entrada.contexto,
+        entrada.tanda,
     );
     for (clase, nota) in &filas {
         texto.push_str(&format!(
@@ -130,16 +138,20 @@ fn nota_que_no_cuenta_por_clase(nombres: &[&str]) -> String {
 const TITULO_POR_CLASE: &str = "## Qué modelo atiende cada clase de encargo";
 /// Lo que dice la tabla de una clase en la que ningún modelo aprobado tiene nota.
 const SIN_NOTAS: &str = "ninguno tiene nota";
+/// Lo que lleva detrás una nota que no se ha podido comparar con las del que atiende la clase.
+const SIN_COMPARAR: &str = ", sin comparar";
 /// Quién atiende una clase sin ganador.
 const EL_DE_POR_DEFECTO: &str = "el modelo por defecto";
 
 /// La tabla de la guía con los modelos aprobados en cada clase y el que la atiende. `aprobado`
 /// dice si una entrada cuenta (esta tarjeta, con su fichero); las retiradas no cuentan nunca.
-/// `ganador_de` es la misma elección que hace el ciclo para un encargo de esa clase.
+/// `ganador_de` es la misma elección que hace el ciclo para un encargo de esa clase; `se_compara`
+/// dice si la nota de un modelo, por su nombre, se ha podido comparar en ella.
 pub fn componer_modelos_por_clase(
     registro: &Registro,
     aprobado: impl Fn(&EntradaDeModelo) -> bool,
     ganador_de: impl Fn(FilaDeDesempeno) -> Option<String>,
+    se_compara: impl Fn(FilaDeDesempeno, &str) -> bool,
 ) -> String {
     let aprobados = mas_recientes(
         registro
@@ -149,8 +161,9 @@ pub fn componer_modelos_por_clase(
     );
     let mut texto = format!(
         "{TITULO_POR_CLASE}\n\nCon una línea `Clase:` en el encargo, Programator carga el modelo \
-         que mejor hace esa clase según el banco. Sin ella, o si ningún modelo tiene nota en esa \
-         clase, lo atiende {EL_DE_POR_DEFECTO}. Las notas van de 0 a {NOTA_MAXIMA}.\n\n\
+         que mejor hace esa clase según el banco. Sin ella, o si ningún modelo tiene en \
+         esa clase una nota que se pueda comparar, lo atiende {EL_DE_POR_DEFECTO}. Las notas van \
+         de 0 a {NOTA_MAXIMA}.\n\n\
          | Se escribe | Clase de encargo | Modelos medidos (nota) | Lo atiende |\n\
          |---|---|---|---|\n"
     );
@@ -159,8 +172,13 @@ pub fn componer_modelos_por_clase(
             .iter()
             .filter_map(|entrada| {
                 let nota = entrada.clase.iter().find(|c| c.clase == fila)?.nota?;
+                let aparte = if se_compara(fila, &entrada.nombre) {
+                    ""
+                } else {
+                    SIN_COMPARAR
+                };
                 Some(format!(
-                    "{} ({})",
+                    "{} ({}{aparte})",
                     entrada.nombre,
                     texto_de_cifra(Some(nota))
                 ))
@@ -214,18 +232,24 @@ fn dia(medido_el: &str) -> &str {
     medido_el.split_whitespace().next().unwrap_or(medido_el)
 }
 
-/// Si Programator está configurado con otras capas u otro contexto que los medidos, la velocidad
-/// será otra, y las respuestas también pueden cambiar. Con capas automáticas no se puede saber de
-/// antemano cuántas habrá, así que solo se compara el contexto.
+/// Si Programator está configurado con otras capas, otro reparto u otro contexto que los medidos, la
+/// velocidad será otra, y las respuestas también pueden cambiar. Lo que está en automático no se puede
+/// saber de antemano, así que no se compara.
 fn aviso_de_otra_configuracion(entrada: &EntradaDeModelo, motor: &MotorConfig) -> Option<String> {
     let otras_capas = match motor.capas_gpu {
         CapasGpu::Fijas(capas) => entrada.capas_en_gpu != Some(capas),
         CapasGpu::Auto => false,
     };
+    let otro_reparto = reparto_escrito(motor).filter(|r| *r != entrada.reparto_medido());
+    let en_la_ram = match &otro_reparto {
+        Some(reparto) if *reparto == RepartoMedido::default() => ", sin nada en la RAM,".into(),
+        Some(reparto) => format!("{},", inciso_del_reparto(reparto)),
+        None => String::new(),
+    };
     let otro_contexto = motor.contexto != entrada.contexto;
-    (otras_capas || otro_contexto).then(|| {
+    (otras_capas || otro_reparto.is_some() || otro_contexto).then(|| {
         format!(
-            "**Ojo:** ahora Programator está configurado con {} y {} tokens de contexto, no como se \
+            "**Ojo:** ahora Programator está configurado con {}{en_la_ram} y {} tokens de contexto, no como se \
              midió. La velocidad será otra, y las respuestas también pueden cambiar.",
             match motor.capas_gpu {
                 CapasGpu::Fijas(capas) => format!("{capas} capas en la GPU"),
@@ -236,10 +260,57 @@ fn aviso_de_otra_configuracion(entrada: &EntradaDeModelo, motor: &MotorConfig) -
     })
 }
 
+/// Lo que la configuración deja en la RAM, si no hay nada en automático.
+fn reparto_escrito(motor: &MotorConfig) -> Option<RepartoMedido> {
+    let en_auto = [motor.reparto.expertos(), motor.reparto.ffn_en_cpu].contains(&CapasEnCpu::Auto);
+    (!en_auto).then(|| RepartoMedido::de(motor, EnCpu::sin_calcular(&motor.reparto)))
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
+
+    #[test]
+    fn la_tabla_por_clase_dice_que_nota_no_se_ha_podido_comparar() {
+        let mut a = entrada_de_ejemplo();
+        a.retirado_el = None;
+        a.nombre = "a".into();
+        for clase in &mut a.clase {
+            clase.nota = Some(3.0);
+        }
+        let mut b = a.clone();
+        b.nombre = "b".into();
+        let registro = Registro { modelo: vec![a, b] };
+        let tabla = componer_modelos_por_clase(
+            &registro,
+            |_| true,
+            |_| Some("a".into()),
+            |_, nombre| nombre == "a",
+        );
+        assert!(
+            tabla.contains("| a (3), b (3, sin comparar) | **a** |"),
+            "{tabla}"
+        );
+    }
+
+    /// La guía dice con cuántos expertos en la RAM se midió, si los hubo.
+    #[test]
+    fn la_guia_dice_los_expertos_que_estaban_en_la_ram_al_medir() {
+        let ajustes = motor(CapasGpu::Auto, 32768);
+        let mut entrada = entrada_de_ejemplo();
+        let sin_reparto = con_cifras(&entrada, &ajustes);
+        assert!(!sin_reparto.contains("expertos"), "{sin_reparto}");
+        entrada.reparto = Some(crate::motor::encaje::RepartoMedido {
+            expertos_en_cpu: 12,
+            ..Default::default()
+        });
+        let con_reparto = con_cifras(&entrada, &ajustes);
+        assert!(
+            con_reparto.contains("los expertos de las 12 primeras capas en la RAM"),
+            "{con_reparto}"
+        );
+    }
 
     fn motor(capas: CapasGpu, contexto: u32) -> MotorConfig {
         let mut config: crate::config::Config = toml::from_str(
@@ -346,6 +417,35 @@ mod pruebas {
         );
     }
 
+    /// Con las mismas capas y otros expertos en la RAM, tampoco está como se midió. En automático no
+    /// se sabe cuántos habrá y no se dice nada.
+    #[test]
+    fn la_guia_avisa_si_los_expertos_no_van_donde_se_midio() {
+        let mut entrada = entrada_de_ejemplo();
+        entrada.reparto = Some(RepartoMedido {
+            expertos_en_cpu: 12,
+            ..RepartoMedido::default()
+        });
+        let con = |expertos: Option<CapasEnCpu>| {
+            let mut motor = motor(CapasGpu::Auto, 32768);
+            motor.reparto.expertos_en_cpu = expertos;
+            componer_desempeno(&entrada.nombre, Some(&entrada), &motor)
+        };
+        for igual in [None, Some(CapasEnCpu::Auto), Some(CapasEnCpu::Fijas(12))] {
+            assert!(!con(igual).contains("Ojo"), "{igual:?}");
+        }
+        let sin_ninguno = con(Some(CapasEnCpu::Fijas(0)));
+        assert!(
+            sin_ninguno.contains("las capas en automático, sin nada en la RAM, y 32768 tokens"),
+            "{sin_ninguno}"
+        );
+        let menos = con(Some(CapasEnCpu::Fijas(3)));
+        assert!(
+            menos.contains("con los expertos de las 3 primeras capas en la RAM, y 32768 tokens"),
+            "{menos}"
+        );
+    }
+
     #[test]
     fn sin_entrada_dice_que_no_esta_medido_y_no_da_cifras() {
         let texto = componer_desempeno("otro-modelo", None, &como_se_midio());
@@ -367,10 +467,10 @@ mod pruebas {
             modelo: vec![vieja.clone(), nueva, otro],
         };
 
-        let elegida = entrada_del_modelo(&registro, &vieja.nombre).unwrap();
+        let elegida = entrada_del_modelo(&registro, &vieja.nombre, None).unwrap();
 
         assert_eq!(elegida.tarjeta, "otra tarjeta");
-        assert!(entrada_del_modelo(&registro, "no-esta").is_none());
+        assert!(entrada_del_modelo(&registro, "no-esta", None).is_none());
     }
 
     #[test]
@@ -381,7 +481,7 @@ mod pruebas {
             modelo: vec![retirada.clone()],
         };
 
-        assert!(entrada_del_modelo(&registro, &retirada.nombre).is_none());
+        assert!(entrada_del_modelo(&registro, &retirada.nombre, None).is_none());
     }
 
     /// La fila de la tabla por clase de `fila`, entera.
@@ -413,6 +513,7 @@ mod pruebas {
             &registro,
             |_| true,
             |fila| (fila == FilaDeDesempeno::FuncionAcotada).then(|| uno.nombre.clone()),
+            |_, _| true,
         );
 
         let acotada = fila_de(&tabla, FilaDeDesempeno::FuncionAcotada);
@@ -435,7 +536,7 @@ mod pruebas {
             modelo: vec![entrada_de_ejemplo()],
         };
 
-        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None);
+        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None, |_, _| true);
 
         let diagnostico = fila_de(&tabla, FilaDeDesempeno::Diagnostico);
         assert!(diagnostico.contains(SIN_NOTAS), "{diagnostico}");
@@ -459,6 +560,7 @@ mod pruebas {
             &registro,
             |entrada| entrada.nombre != "sin-fichero",
             |_| None,
+            |_, _| true,
         );
 
         let acotada = fila_de(&tabla, FilaDeDesempeno::FuncionAcotada);
@@ -476,7 +578,7 @@ mod pruebas {
             modelo: vec![nueva, vieja],
         };
 
-        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None);
+        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None, |_, _| true);
 
         let acotada = fila_de(&tabla, FilaDeDesempeno::FuncionAcotada);
         assert!(
@@ -576,6 +678,7 @@ mod pruebas {
             &registro,
             |entrada| entrada.nombre != "viejo-sin-fichero",
             |_| None,
+            |_, _| true,
         );
 
         let nota = tabla
@@ -592,7 +695,7 @@ mod pruebas {
             modelo: vec![con_fichero_limpio("nuevo", "1.4.0")],
         };
 
-        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None);
+        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None, |_, _| true);
 
         assert!(!tabla.contains(POR_QUE_NO_CUENTA), "{tabla}");
     }
@@ -605,7 +708,7 @@ mod pruebas {
         cero.clase[0].nota = Some(0.0);
         let registro = Registro { modelo: vec![cero] };
 
-        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None);
+        let tabla = componer_modelos_por_clase(&registro, |_| true, |_| None, |_, _| true);
 
         let cabecera = tabla
             .lines()
@@ -622,7 +725,8 @@ mod pruebas {
 
     #[test]
     fn la_tabla_tiene_una_fila_por_clase_con_su_nombre_corto() {
-        let tabla = componer_modelos_por_clase(&Registro::default(), |_| true, |_| None);
+        let tabla =
+            componer_modelos_por_clase(&Registro::default(), |_| true, |_| None, |_, _| true);
         for fila in FILAS_DE_DESEMPENO {
             fila_de(&tabla, fila);
         }

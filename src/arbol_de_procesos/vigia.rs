@@ -82,7 +82,11 @@ pub struct OrdenNueva {
 /// ([`vigilar_las_ordenes_con`]), con su aviso; si no, el programa tal cual. Los argumentos de la
 /// orden se añaden después, como a cualquier `Command`. El error es que no se pudo preparar el
 /// aviso: la orden no se lanza.
+///
+/// Antes quita los cuadros de error de Windows, que dejarían colgado el lanzamiento
+/// (`plataforma::cuadros_de_error`).
 pub fn orden_nueva(programa: &str) -> Result<OrdenNueva, String> {
+    crate::plataforma::cuadros_de_error::quitar();
     #[cfg(target_os = "linux")]
     if let Some(vigia) = EJECUTABLE_DEL_VIGIA.get() {
         let aviso = Aviso::nuevo()?;

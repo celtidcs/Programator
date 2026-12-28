@@ -316,7 +316,7 @@ mod pruebas {
             cache_v: Some("q4_0".into()),
             cache_en_cpu: true,
             modo_de_carga: ModoDeCarga::MmapMlock,
-            expertos_en_cpu: CapasEnCpu::Fijas(3),
+            expertos_en_cpu: Some(CapasEnCpu::Fijas(3)),
             ffn_en_cpu: CapasEnCpu::Fijas(5),
             tensores_en_cpu: vec!["blk\\.0\\.attn_q".into(), "output".into()],
         };
@@ -429,7 +429,7 @@ mod pruebas {
         // Como `--n-gpu-layers`: "auto" lo resuelve el encaje y la línea solo transcribe. Cero es no
         // mandar nada.
         let mut config = config_de_prueba();
-        config.reparto.expertos_en_cpu = CapasEnCpu::Auto;
+        config.reparto.expertos_en_cpu = Some(CapasEnCpu::Auto);
         config.reparto.ffn_en_cpu = CapasEnCpu::Fijas(7);
         let sin_nada = linea_de_arranque(
             &config,

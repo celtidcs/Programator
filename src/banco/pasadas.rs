@@ -9,12 +9,12 @@
 //! Lo que ya está en la carpeta de trabajo de cada pasada (la respuesta en el canal y las entregas)
 //! no se copia aquí: se vuelve a leer de allí con [`Recogida::de_la_carpeta`], igual que al pasarla.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::ejecucion::{carpeta_del_encargo, ConsumoAcumulado, Recogida};
+use super::ejecucion::{carpeta_de_la_pasada, ConsumoAcumulado, Recogida};
 use super::ficha::Encargo;
 use super::mensajes;
 use super::resultados::DatosDeTanda;
@@ -52,6 +52,10 @@ pub struct PasadaGuardada {
     /// pasada se vuelven a buscar en su carpeta.
     #[serde(default)]
     pub entregas: Vec<String>,
+    /// El motivo de cada vez que el motor se cayó con ella. Falta en las demás y en las tandas de
+    /// antes de la 1.8.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caidas: Vec<String>,
 }
 
 impl PasadaGuardada {
@@ -75,7 +79,18 @@ impl PasadaGuardada {
                 .iter()
                 .filter_map(|r| r.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .collect(),
+            caidas: recogida.caidas.clone(),
         }
+    }
+
+    /// La carpeta de trabajo en que quedó, dentro de la de todos los encargos de la tanda.
+    pub fn carpeta(&self, carpeta_de_trabajo: &Path) -> PathBuf {
+        carpeta_de_la_pasada(
+            carpeta_de_trabajo,
+            &self.encargo,
+            self.semilla,
+            self.caidas.len(),
+        )
     }
 
     fn consumo(&self) -> ConsumoAcumulado {
@@ -136,8 +151,7 @@ pub fn recuperar<'a>(
                 .iter()
                 .find(|e| e.ficha.id == guardada.encargo)
                 .ok_or_else(|| Error::Banco(mensajes::pasada_sin_encargo(&guardada.encargo)))?;
-            let carpeta =
-                carpeta_del_encargo(carpeta_de_trabajo, &encargo.ficha.id, guardada.semilla);
+            let carpeta = guardada.carpeta(carpeta_de_trabajo);
             if !carpeta.is_dir() {
                 return Err(Error::Banco(mensajes::falta_carpeta_de_pasada(&carpeta)));
             }
@@ -149,13 +163,16 @@ pub fn recuperar<'a>(
                     guardada.segundos,
                 ))
             })?;
-            let recogida = Recogida::de_la_carpeta(
-                &carpeta,
-                agente,
-                guardada.a_tiempo,
-                guardada.consumo(),
-                duracion,
-            )?;
+            let recogida = Recogida {
+                caidas: guardada.caidas.clone(),
+                ..Recogida::de_la_carpeta(
+                    &carpeta,
+                    agente,
+                    guardada.a_tiempo,
+                    guardada.consumo(),
+                    duracion,
+                )?
+            };
             Ok(Pasado {
                 encargo,
                 semilla: guardada.semilla,

@@ -4,20 +4,26 @@
 //! De dónde salen los bytes es un [`Fuente`]: HTTP con `ureq` en producción y una de mentira en
 //! las pruebas. El espacio libre llega como una función, para que las pruebas digan cuánto hay.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::catalogo::AGENTE;
 use super::mensajes;
+use super::traer::PorQueSeQueda;
 use crate::error::{Error, Resultado};
-use crate::ficheros;
+use crate::ficheros::{self, Enlazar, Sello};
 
 /// Lo que se añade al nombre del fichero mientras se descarga.
 pub(crate) const SUFIJO_PARCIAL: &str = ".parcial";
 use crate::ficheros::TAMANO_DEL_TROZO;
 /// La respuesta HTTP de un trozo pedido con `Range`.
 const ESTADO_CONTENIDO_PARCIAL: u16 = 206;
+/// La de un `Range` que empieza donde el fichero ya se ha acabado.
+const ESTADO_RANGO_IMPOSIBLE: u16 = 416;
+/// Cuántas veces se lee un fichero que cambia mientras se calcula su huella: la segunda, por si ya ha
+/// terminado de cambiar o solo le habían tocado la fecha. En lo normal basta con una.
+const LECTURAS_MAXIMAS: usize = 2;
 
 /// De dónde se descarga.
 pub trait Fuente {
@@ -51,6 +57,58 @@ pub enum Aviso {
         total: u64,
     },
     CompruebaLaHuella,
+    /// Empieza una de las partes de un modelo partido.
+    Parte {
+        nombre: String,
+        puesto: usize,
+        de: usize,
+    },
+    /// Se va a calcular la huella de un fichero que ya estaba, que en uno grande tarda.
+    MiraLoQueHay {
+        fichero: PathBuf,
+    },
+    /// Estaba en la subcarpeta de una versión anterior y se ha movido.
+    Movido {
+        desde: PathBuf,
+    },
+    /// Otro modelo ya tenía ese fichero: los dos comparten el mismo contenido del disco.
+    Compartido {
+        con: PathBuf,
+    },
+    /// Otro modelo ya tenía ese fichero y se va a copiar.
+    Copia {
+        desde: PathBuf,
+    },
+    /// No se pudo tomar el cerrojo de la carpeta de modelos, y no porque lo tenga otro.
+    SinCerrojo {
+        causa: String,
+    },
+    /// Una versión anterior dejó una descarga a medias en la subcarpeta del repositorio.
+    ParcialAntiguo {
+        parcial: PathBuf,
+    },
+    /// En Windows, otro programa lo tiene abierto y no deja moverlo: el modelo se queda donde está.
+    NoSeMueve {
+        ruta: PathBuf,
+    },
+    /// Algo lo usa, o lo puede usar, donde está: el modelo no se mueve.
+    SeQuedaDondeEsta {
+        por_que: PorQueSeQueda,
+    },
+    /// El fichero ya está en la carpeta de modelos y sigue también, como otro igual, en la subcarpeta de
+    /// una versión anterior.
+    CopiaSobrante {
+        copia: PathBuf,
+    },
+    /// Podría ser el mismo fichero, pero no se ha podido leer entero.
+    NoSeAprovecha {
+        fichero: PathBuf,
+        causa: String,
+    },
+    /// Una descarga a medias que ya no hace falta y no se ha podido borrar.
+    ParcialSobrante {
+        parcial: PathBuf,
+    },
 }
 
 /// Una descarga.
@@ -66,6 +124,8 @@ pub struct Descarga<'a> {
     /// Cada cuántos bytes se dice el avance.
     pub avisar_cada: u64,
     pub espacio_libre: &'a dyn Fn(&Path) -> Resultado<u64>,
+    /// Pone al fichero otro nombre, sin copiarlo.
+    pub enlazar: Enlazar<'a>,
 }
 
 /// Una descarga terminada y comprobada.
@@ -79,9 +139,19 @@ pub struct Descargado {
 /// Descarga, reanudando lo que haya, y se queda con el fichero solo si su huella es la esperada.
 /// Si se corta, el `.parcial` se queda para la siguiente vez; si la huella no cuadra, se borra.
 pub fn descargar(descarga: &Descarga, avisar: &mut dyn FnMut(Aviso)) -> Resultado<Descargado> {
+    descargar_con_sello(descarga, avisar).map(|(hecha, _)| hecha)
+}
+
+/// Lo de [`descargar`], con el sello del fichero en su sitio: mientras siga igual, su huella es la
+/// que se acaba de comprobar.
+pub(super) fn descargar_con_sello(
+    descarga: &Descarga,
+    avisar: &mut dyn FnMut(Aviso),
+) -> Resultado<(Descargado, Sello)> {
     let carpeta = descarga.destino.parent().unwrap_or(Path::new(""));
     ficheros::crear_carpeta(carpeta)?;
     let parcial = ruta_parcial(descarga.destino);
+    comprobar_que_no_es_un_enlace(&parcial)?;
     let mut desde = tamano_de(&parcial);
     if desde > descarga.tamano {
         ficheros::borrar_fichero_si_existe(&parcial)?;
@@ -99,6 +169,13 @@ pub fn descargar(descarga: &Descarga, avisar: &mut dyn FnMut(Aviso)) -> Resultad
         }
         bajados = copiar(apertura.lector, &parcial, desde, descarga, avisar)?;
         let llevados = desde.saturating_add(bajados);
+        if desde > 0 && bajados == 0 {
+            return Err(Error::Revision(mensajes::no_hay_mas_que_bajar(
+                llevados,
+                descarga.tamano,
+                &parcial,
+            )));
+        }
         if llevados < descarga.tamano {
             return Err(Error::Revision(mensajes::descarga_cortada(
                 llevados,
@@ -108,18 +185,125 @@ pub fn descargar(descarga: &Descarga, avisar: &mut dyn FnMut(Aviso)) -> Resultad
         }
     }
     avisar(Aviso::CompruebaLaHuella);
-    let huella = ficheros::huella_sha256(&parcial)?;
+    // Un parcial que ya estaba entero no lo ha escrito esta descarga.
+    let tomar = if bajados > 0 {
+        Sello::de_lo_recien_escrito
+    } else {
+        Sello::de
+    };
+    let (huella, comprobado) = huella_con_sello(&parcial, tomar, ficheros::huella_sha256)?;
     if !huella.eq_ignore_ascii_case(descarga.huella_sha256) {
+        comprobado.soltar();
         ficheros::borrar_fichero_si_existe(&parcial)?;
         return Err(Error::Revision(mensajes::huella_distinta(
             descarga.huella_sha256,
             &huella,
         )));
     }
-    ficheros::renombrar(&parcial, descarga.destino)?;
-    Ok(Descargado {
+    let puesto = poner_en_su_sitio(
+        &parcial,
+        descarga.destino,
+        &Comprobado {
+            huella: descarga.huella_sha256,
+            sello: comprobado,
+        },
+        descarga.enlazar,
+    )
+    .map_err(|fallo| match fallo {
+        Error::Escritura { causa, .. } if ficheros::lo_tiene_ocupado_otro(&causa) => {
+            Error::Revision(mensajes::no_deja_darle_su_nombre(&parcial))
+        }
+        otro => otro,
+    })?;
+    let hecha = Descargado {
         ruta: descarga.destino.to_path_buf(),
         bajados,
+    };
+    Ok((hecha, puesto))
+}
+
+/// Un fichero del que se ha comprobado la huella, con el sello que tenía al empezar a calcularla.
+pub(super) struct Comprobado<'a> {
+    pub huella: &'a str,
+    pub sello: Sello,
+}
+
+/// Le pone a `origen` el nombre `destino`, sin pisar lo que haya, y comprueba que lo que queda en
+/// `destino` es lo comprobado. Si no lo es, lo devuelve a `origen` y falla.
+pub(super) fn poner_en_su_sitio(
+    origen: &Path,
+    destino: &Path,
+    comprobado: &Comprobado,
+    enlazar: Enlazar,
+) -> Resultado<Sello> {
+    ficheros::mover_sin_pisar(origen, destino, enlazar)
+        .map_err(|causa| al_colocar(origen, destino, causa))?;
+    lo_que_ha_quedado(destino, comprobado).inspect_err(|_| {
+        // Si tampoco se puede devolver, el fallo que se cuenta es el primero.
+        let _ = ficheros::mover_sin_pisar(destino, origen, enlazar);
+    })
+}
+
+/// El fallo de poner `origen` en `destino`: que ha aparecido otro, o lo que diga el sistema.
+pub(super) fn al_colocar(origen: &Path, destino: &Path, causa: std::io::Error) -> Error {
+    if causa.kind() == std::io::ErrorKind::AlreadyExists {
+        return Error::Revision(mensajes::aparecio_otro(destino, origen));
+    }
+    Error::Escritura {
+        ruta: destino.to_path_buf(),
+        causa,
+    }
+}
+
+/// El sello de lo que hay en `destino`, recién puesto, si es lo que se comprobó. Solo se vuelve a leer
+/// si el sello no lo demuestra.
+pub(super) fn lo_que_ha_quedado(destino: &Path, comprobado: &Comprobado) -> Resultado<Sello> {
+    let ahora = sello(destino, Sello::de_lo_recien_escrito)?;
+    if comprobado.sello.sigue_igual_tras_moverlo(&ahora) {
+        return Ok(ahora);
+    }
+    exigir_la_huella(destino, comprobado.huella)
+}
+
+/// La huella de un fichero, con el sello de antes de empezar a leerlo. Un cambio durante la lectura no
+/// tiene por qué verse en la huella, si es en lo ya leído: entonces se lee otra vez.
+pub(super) fn huella_con_sello(
+    ruta: &Path,
+    tomar: fn(&Path) -> std::io::Result<Sello>,
+    calcular: impl Fn(&Path) -> Resultado<String>,
+) -> Resultado<(String, Sello)> {
+    ficheros::mandar_al_disco(ruta);
+    for _ in 0..LECTURAS_MAXIMAS {
+        let antes = sello(ruta, tomar)?;
+        let huella = calcular(ruta)?;
+        if !antes.ha_cambiado(&sello(ruta, tomar)?) {
+            return Ok((huella, antes));
+        }
+    }
+    Err(Error::Revision(mensajes::no_deja_de_cambiar(ruta)))
+}
+
+/// Vuelve a leer `ruta` y falla si su huella ya no es la que se comprobó.
+pub(super) fn exigir_la_huella(ruta: &Path, huella: &str) -> Resultado<Sello> {
+    let (la_de_ahora, sello) = huella_con_sello(ruta, Sello::de, ficheros::huella_sha256)?;
+    if la_de_ahora.eq_ignore_ascii_case(huella) {
+        return Ok(sello);
+    }
+    Err(Error::Revision(mensajes::cambio_mientras_tanto(ruta)))
+}
+
+pub(super) fn sello(
+    ruta: &Path,
+    tomar: impl Fn(&Path) -> std::io::Result<Sello>,
+) -> Resultado<Sello> {
+    tomar(ruta).map_err(|causa| {
+        if ficheros::lo_tiene_ocupado_otro(&causa) {
+            return Error::Revision(mensajes::lo_tiene_abierto_otro(ruta));
+        }
+        Error::Lectura {
+            ruta: ruta.to_path_buf(),
+            causa,
+        }
     })
 }
 
@@ -128,6 +312,14 @@ pub fn ruta_parcial(destino: &Path) -> PathBuf {
     let mut nombre = destino.as_os_str().to_owned();
     nombre.push(SUFIJO_PARCIAL);
     PathBuf::from(nombre)
+}
+
+/// Un `.parcial` que es un enlace se escribiría fuera de la carpeta, encima de lo que haya allí.
+pub(super) fn comprobar_que_no_es_un_enlace(ruta: &Path) -> Resultado<()> {
+    match std::fs::symlink_metadata(ruta) {
+        Ok(datos) if !datos.is_file() => Err(Error::Revision(mensajes::no_es_un_fichero(ruta))),
+        _ => Ok(()),
+    }
 }
 
 /// Lo que ya pesa un fichero; 0 si no existe.
@@ -249,9 +441,17 @@ impl Fuente for FuenteHttp {
         if desde > 0 {
             peticion = peticion.header("Range", &format!("bytes={desde}-"));
         }
-        let respuesta = peticion
-            .call()
-            .map_err(|causa| Error::Revision(mensajes::descarga_sin_empezar(&self.url, &causa)))?;
+        let respuesta = match peticion.call() {
+            Err(ureq::Error::StatusCode(ESTADO_RANGO_IMPOSIBLE)) if desde > 0 => {
+                return Ok(Apertura {
+                    reanuda: true,
+                    lector: Box::new(std::io::empty()),
+                });
+            }
+            contestado => contestado.map_err(|causa| {
+                Error::Revision(mensajes::descarga_sin_empezar(&self.url, &causa))
+            })?,
+        };
         Ok(Apertura {
             reanuda: respuesta.status().as_u16() == ESTADO_CONTENIDO_PARCIAL,
             lector: Box::new(respuesta.into_body().into_reader()),
@@ -275,6 +475,41 @@ impl Fuente for FuenteHttp {
     }
 }
 
+/// Una copia de otro fichero del disco, con las mismas comprobaciones que una descarga.
+pub(super) struct FuenteDeFichero {
+    ruta: PathBuf,
+}
+
+impl FuenteDeFichero {
+    pub fn nueva(ruta: PathBuf) -> Self {
+        Self { ruta }
+    }
+
+    fn desde(&self, desde: u64) -> Resultado<std::fs::File> {
+        let abierto = std::fs::File::open(&self.ruta).and_then(|mut fichero| {
+            fichero.seek(SeekFrom::Start(desde))?;
+            Ok(fichero)
+        });
+        abierto.map_err(|causa| Error::Lectura {
+            ruta: self.ruta.clone(),
+            causa,
+        })
+    }
+}
+
+impl Fuente for FuenteDeFichero {
+    fn abrir(&self, desde: u64) -> Resultado<Apertura> {
+        Ok(Apertura {
+            reanuda: true,
+            lector: Box::new(self.desde(desde)?),
+        })
+    }
+
+    fn principio(&self, bytes: u64) -> Resultado<Box<dyn Read>> {
+        Ok(Box::new(self.desde(0)?.take(bytes)))
+    }
+}
+
 /// La dirección de un fichero de un repositorio, con cada tramo del repositorio y del fichero
 /// codificado para la URL: un nombre con `?`, `#` o un espacio pediría otra cosa.
 pub fn url_del_fichero(sitio: &str, repositorio: &str, fichero: &str) -> String {
@@ -285,6 +520,12 @@ pub fn url_del_fichero(sitio: &str, repositorio: &str, fichero: &str) -> String 
         ruta_del_repositorio(repositorio),
         ruta_del_repositorio(fichero)
     )
+}
+
+/// Pone a `origen` el nombre `destino`, sin copiarlo. Falla si el disco no lo admite o si `destino` ya
+/// existe.
+pub fn enlazar(origen: &Path, destino: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(origen, destino)
 }
 
 /// El espacio libre de verdad, del disco donde está `carpeta`.
@@ -385,10 +626,47 @@ mod pruebas {
             margen_disco: 0,
             avisar_cada: 1024,
             espacio_libre: espacio,
+            enlazar: &enlazar,
         }
     }
 
     fn sin_avisos(_: Aviso) {}
+
+    /// Alguien escribe en lo que ya se ha leído y devuelve la fecha. En Linux se nota y se lee otra
+    /// vez; en Windows no le deja el sistema.
+    #[test]
+    fn un_cambio_mientras_se_calcula_la_huella_no_pasa_por_bueno() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let ruta = carpeta.path().join("m.gguf");
+        let escribir_con_su_fecha = |contenido: &str| {
+            let fichero = std::fs::File::options().write(true).open(&ruta)?;
+            let fecha = fichero.metadata()?.modified()?;
+            std::fs::write(&ruta, contenido)?;
+            fichero.set_modified(fecha)
+        };
+        for siempre in [false, true] {
+            std::fs::write(&ruta, "bueno").unwrap();
+            // La fecha del cambio avanza a saltos de unos milisegundos.
+            std::thread::sleep(Duration::from_millis(50));
+            let lecturas = std::cell::Cell::new(0);
+            let calculada = huella_con_sello(&ruta, Sello::de, |ruta| {
+                let leida = ficheros::huella_sha256(ruta);
+                lecturas.set(lecturas.get() + 1);
+                if siempre || lecturas.get() == 1 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let escrito = escribir_con_su_fecha(&format!("malo{}", lecturas.get()));
+                    assert_eq!(escrito.is_ok(), cfg!(unix), "{escrito:?}");
+                }
+                leida
+            });
+            let ahora = ficheros::huella_sha256(&ruta).unwrap();
+            match calculada {
+                Ok((huella, _)) => assert_eq!(huella, ahora),
+                Err(fallo) => assert!(siempre && fallo.to_string().contains("cambia mientras")),
+            }
+            assert_eq!(lecturas.get(), if cfg!(unix) { 2 } else { 1 });
+        }
+    }
 
     #[test]
     fn con_la_huella_buena_se_queda_con_su_nombre() {
@@ -560,6 +838,75 @@ mod pruebas {
             fallo.contains(&format!("({necesita} bytes)")) && fallo.contains("(5 bytes)"),
             "{fallo}"
         );
+    }
+
+    /// Lo que baja más el margen, al byte: con uno menos no se empieza.
+    #[test]
+    fn el_margen_de_disco_cuenta_hasta_el_ultimo_byte() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let destino = carpeta.path().join("m.gguf");
+        let fuente = FuenteFalsa::nueva();
+        let buena = huella(CONTENIDO);
+        let necesita = CONTENIDO.len() as u64 + 100;
+        for (libre, cabe) in [(necesita - 1, false), (necesita, true)] {
+            let hay = |_: &Path| -> Resultado<u64> { Ok(libre) };
+            let mut con_margen = descarga(&fuente, &destino, &buena, &hay);
+            con_margen.margen_disco = 100;
+            assert_eq!(descargar(&con_margen, &mut sin_avisos).is_ok(), cabe);
+        }
+    }
+
+    /// La lista dice más de lo que tiene el servidor: repetir no puede dar otra cosa, y se dice qué
+    /// hacer en vez de pedir que se repita.
+    #[test]
+    fn si_ya_esta_bajado_todo_lo_que_hay_y_falta_se_dice_que_hacer() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let destino = carpeta.path().join("m.gguf");
+        let fuente = FuenteFalsa::nueva();
+        let buena = huella(CONTENIDO);
+        let mut de_mas = descarga(&fuente, &destino, &buena, &sobra_espacio);
+        de_mas.tamano += 5;
+        let fallo = || {
+            let fallo = descargar(&de_mas, &mut sin_avisos).unwrap_err();
+            fallo.to_string()
+        };
+        assert!(fallo().contains("se cortó"));
+        let repetida = fallo();
+        assert!(
+            repetida.contains("el servidor no tiene más") && repetida.contains("m.gguf.parcial"),
+            "{repetida}"
+        );
+        assert!(ruta_parcial(&destino).exists());
+    }
+
+    /// Un servidor contesta 416 al pedirle desde donde el fichero ya se ha acabado.
+    #[test]
+    fn por_http_un_416_es_que_no_hay_mas() {
+        let contestar_416 = || {
+            let escucha = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/m.gguf", escucha.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut conexion, _) = escucha.accept().unwrap();
+                let mut lector = BufReader::new(conexion.try_clone().unwrap());
+                let mut linea = String::new();
+                while lector.read_line(&mut linea).unwrap() > 2 {
+                    linea.clear();
+                }
+                conexion
+                    .write_all(
+                        b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\
+                          Connection: close\r\n\r\n",
+                    )
+                    .unwrap();
+            });
+            url
+        };
+        assert_eq!(
+            leer_todo(http(contestar_416()).abrir(10).unwrap()),
+            b"".to_vec()
+        );
+        // Sin haber pedido un trozo, es un fallo como otro cualquiera.
+        assert!(http(contestar_416()).abrir(0).is_err());
     }
 
     #[test]

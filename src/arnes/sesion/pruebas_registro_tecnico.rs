@@ -302,7 +302,11 @@ impl Motor for MotorQueRechazaLaCuenta {
         self.doble.responder(conversacion)
     }
 
-    fn contar_tokens(&mut self, _conversacion: &[Mensaje]) -> crate::error::Resultado<Option<u32>> {
+    fn contar_tokens(
+        &mut self,
+        _conversacion: &[Mensaje],
+        _: &crate::motor::Vigilancia,
+    ) -> crate::error::Resultado<Option<u32>> {
         self.cuenta_rechazada = true;
         Err(crate::error::Error::MotorSinRespuesta(
             "la cuenta se rechazó".to_string(),

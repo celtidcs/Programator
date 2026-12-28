@@ -46,11 +46,12 @@ Si la respuesta trae el bloque «Reposición:», míralo antes de elegir:
 
 - **sin reponer**: no se pudo bajar, y dice por qué. Si es porque no se sabe de dónde salió, o
   porque el repositorio ya no tiene el fichero o lo ha cambiado, la revisión no lo puede arreglar:
-  cuéntalo en el informe a quien usa Programator (puede dejar el fichero a mano en `modelos/` o retirarlo con
-  `--retirar-modelo`). Si es un fallo de red o de disco, vuelve a pedir `revisión: buscar` más
-  tarde;
+  cuéntalo en el informe a quien usa Programator (puede dejar el fichero a mano en `modelos/`, todos
+  si está partido, o retirarlo con `--retirar-modelo`). Si es un fallo de red o de disco, vuelve a
+  pedir `revisión: buscar` más tarde;
 - **sin decidir**: faltan y no tienen cifras que se comparen; ni se reponen ni se retiran. Dilo en
-  el informe.
+  el informe. Si es porque ha cambiado el fichero de otro modelo por cuyas notas se retirarían, la
+  respuesta dice cuál es y cómo medirlo.
 
 ## 2. Elegir qué se prueba
 
@@ -74,6 +75,9 @@ Para Programator:
 revisión: probar
 <repositorio> <fichero>
 ```
+
+Un modelo partido en varios ficheros (`…-00001-of-00003.gguf`) es un solo candidato: pide el
+fichero de su primera parte, que es el que da `candidatos.toml`, y se descargan todas.
 
 Por cada uno, Programator lo descarga (o lo encuentra ya descargado, con su huella comprobada),
 suelta su motor, pasa el banco y comprueba la tanda en este mismo equipo, con las pruebas ocultas
@@ -108,23 +112,36 @@ Pide `revisión: cerrar`. Programator:
 4. aplica la regla: en cada una de las nueve características (las seis clases de encargo y las
    tres familias) gana un modelo, con el desempate de siempre (inventados, velocidad, tamaño). **Se
    queda todo el que gane alguna; se retira el que no gane ninguna**: se anota en el registro con
-   sus cifras y su motivo, y se borra su fichero;
+   sus cifras y su motivo, y se borra su fichero, o todas sus partes. Si el fichero ha cambiado
+   desde que se midió, no se borra ni se anota, y lo dice: mide el de ahora o pregunta si sobra. Si
+   el que ha cambiado es el modelo por defecto, el que lo sustituiría o uno de los que ganan, no
+   cambia ni retira nada por sus notas y dice cuál es: mídelo y vuelve a pedir el cierre. Para
+   comprobarlo lee esos ficheros enteros, y puede tardar. El
+   que no se haya podido comparar en alguna no se retira: sale en «Modelos sin decidir» de
+   `propuesta.md`, con el motivo;
 5. si el modelo por defecto (`[motor] modelo`) no gana ninguna y hay quien lo sustituya, cambia
    `programator.toml` al sustituto, conservando los comentarios, y retira el viejo;
 6. si el modelo por defecto falta en `modelos/` y no se pudo reponer, cambia `programator.toml` al
    presente que más gana; el que faltaba sigue en el registro, para reponerlo en la siguiente
-   revisión;
+   revisión. Si no gana nadie, porque las notas no se pueden comparar, pone uno provisional, lo
+   dice y no retira ninguno. Si no falta, sino que está en otra carpeta y en la de modelos no hay
+   otro con su nombre, no lo compara ni lo cambia.
+   Si el único que queda solo tiene notas de una tanda cortada, no cambia el modelo y pide medirlo.
+   Cuéntalo en el informe;
 7. saca del registro los modelos que faltan y que las tandas nuevas dejan sin ganar nada, y nombra
    los útiles que siguen faltando.
 
 Las cifras que dependen de encargos de código (la familia de oficio, la de uso y la clase de la
-función acotada) solo se comparan entre modelos cuyo código se puntuó igual: todos ejecutando las
-pruebas ocultas, o todos leyéndolo con la rúbrica. Si uno se puntuó de una forma y otro de la otra,
-o de alguno no se sabe (tandas de antes del 13/11/2026, o mezcladas), esas cifras **se dejan fuera**
-de la comparación y de la regla, y `propuesta.md` dice cuáles y por qué en «Cifras que no se
-comparan». Si sin ellas no queda nada que comparar, no se retira ni se sustituye nada, y la
-propuesta lo dice. Cuéntalo en el informe: para decidir esas cifras hay que volver a pasar el banco
-de forma que el código se puntúe igual.
+función acotada) solo se comparan entre modelos cuyo código se puntuó igual, encargo a encargo:
+ejecutando las pruebas ocultas o leyéndolo con la rúbrica. El que se puntuó de otra forma, o del que
+no se sabe, se queda fuera y los demás se comparan. Si es el modelo por defecto, o no hay dos que se
+puedan comparar, esas cifras **se dejan fuera** de la comparación y de la regla, y `propuesta.md` dice
+cuáles y por qué en «Cifras que no se comparan». Tampoco se comparan las notas que salen de otros encargos (un banco más corto, un
+lenguaje sin instalar): esos modelos se quedan fuera, ni ganan ni se retiran, y `propuesta.md` dice
+qué les falta en «Modelos que se quedan fuera de la comparación». Si sin unas ni otras no queda nada
+que comparar, no se retira ni se sustituye nada, y la propuesta lo dice. Cuéntalo en el informe: para
+decidir, mide los modelos que nombra la respuesta (también están en «Modelos sin decidir» de
+`propuesta.md`), como dice de cada uno. Los demás no hace falta medirlos otra vez.
 
 Publica qué se queda, qué se retiró y si cambió el modelo por defecto. La propuesta con todas las
 cifras queda en `revisiones/AAAA-MM/propuesta.md`.
@@ -158,4 +175,4 @@ Programator conserva las órdenes de terminal que hacen cada paso, para usarlas 
 `--revision-buscar`, `--descargar-modelo <repositorio> <fichero>`, `--banco banco --modelo
 "<fichero>"`, `--banco-comprobar`, `--banco-informe`,
 `--registro-anotar`, `--revision-proponer` y `--retirar-modelo <fichero>`. Las explica
-`programator --ayuda`.
+`programator --ayuda`. De un modelo partido, `<fichero>` es el de su primera parte.

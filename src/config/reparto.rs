@@ -3,8 +3,8 @@
 //! 25/11/2026 en `common/arg.cpp` de b10993, el 07/12/2026 en el de b12977 y el 16/12/2026 en el
 //! de b13368 (https://raw.githubusercontent.com/ggml-org/llama.cpp/b13368/common/arg.cpp).
 //!
-//! Todas valen por defecto lo que hacía la 1.1.0, que no pasaba ninguna de estas opciones: con los
-//! valores por defecto la línea de arranque no cambia.
+//! Todas menos `expertos_en_cpu` valen por defecto lo que hacía la 1.1.0, que no pasaba ninguna de
+//! estas opciones. `expertos_en_cpu` vale [`EXPERTOS_EN_CPU_DE_FABRICA`].
 
 use serde::Deserialize;
 
@@ -16,6 +16,10 @@ pub enum CapasEnCpu {
     /// Las capas 0 a N-1 dejan esa parte en la CPU. Con 0, ninguna.
     Fijas(u32),
 }
+
+/// Lo que vale `expertos_en_cpu` si no se escribe. Es el único sitio donde se decide: con
+/// `CapasEnCpu::Fijas(0)` no se reparte ningún experto si no se pide, como hasta la 1.7.1.
+pub const EXPERTOS_EN_CPU_DE_FABRICA: CapasEnCpu = CapasEnCpu::Auto;
 
 impl Default for CapasEnCpu {
     fn default() -> Self {
@@ -117,8 +121,8 @@ fn leer_capas<'de, D: serde::Deserializer<'de>>(d: D, clave: &str) -> Result<Cap
     Ok(super::auto_o_numero::leer(d, clave, "capas")?.map_or(CapasEnCpu::Auto, CapasEnCpu::Fijas))
 }
 
-fn leer_expertos<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CapasEnCpu, D::Error> {
-    leer_capas(d, "expertos_en_cpu")
+fn leer_expertos<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<CapasEnCpu>, D::Error> {
+    leer_capas(d, "expertos_en_cpu").map(Some)
 }
 
 fn leer_ffn<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CapasEnCpu, D::Error> {
@@ -141,15 +145,29 @@ pub struct RepartoDeMemoria {
     #[serde(default)]
     pub modo_de_carga: ModoDeCarga,
     /// Capas cuyos expertos se quedan en la CPU (`--n-cpu-moe`). Solo sirve a los modelos de
-    /// mezcla de expertos.
+    /// mezcla de expertos. `None` si no se escribió; lo que vale entonces lo da
+    /// [`RepartoDeMemoria::expertos`].
     #[serde(default, deserialize_with = "leer_expertos")]
-    pub expertos_en_cpu: CapasEnCpu,
+    pub expertos_en_cpu: Option<CapasEnCpu>,
     /// Capas cuya FFN se queda en la CPU (`--n-cpu-ffn`). Para los modelos densos, como Devstral.
     #[serde(default, deserialize_with = "leer_ffn")]
     pub ffn_en_cpu: CapasEnCpu,
     /// Patrones de tensores que van a la CPU (`--override-tensor <patrón>=CPU`).
     #[serde(default, deserialize_with = "leer_patrones")]
     pub tensores_en_cpu: Vec<String>,
+}
+
+impl RepartoDeMemoria {
+    /// Los expertos que van a la CPU: los que se escribieron o, si no, los de fábrica.
+    pub fn expertos(&self) -> CapasEnCpu {
+        self.expertos_en_cpu.unwrap_or(EXPERTOS_EN_CPU_DE_FABRICA)
+    }
+
+    /// Si `expertos_en_cpu = "auto"` está escrito. Quien lo escribió no pierde ningún modelo que
+    /// ya cargaba; el de fábrica nunca pasa de la RAM que el equipo puede dar.
+    pub fn auto_escrito(&self) -> bool {
+        self.expertos_en_cpu == Some(CapasEnCpu::Auto)
+    }
 }
 
 #[cfg(test)]
@@ -161,14 +179,35 @@ mod pruebas {
     }
 
     #[test]
-    fn sin_nada_escrito_todo_vale_lo_de_la_version_anterior() {
+    fn sin_nada_escrito_los_expertos_van_en_auto_y_lo_demas_como_siempre() {
         let reparto = leer("").unwrap();
         assert_eq!(reparto, RepartoDeMemoria::default());
-        assert_eq!(reparto.expertos_en_cpu, CapasEnCpu::Fijas(0));
+        assert_eq!(reparto.expertos(), CapasEnCpu::Auto);
+        assert!(!reparto.auto_escrito());
         assert_eq!(reparto.ffn_en_cpu, CapasEnCpu::Fijas(0));
         assert_eq!(reparto.modo_de_carga, ModoDeCarga::Auto);
         assert!(!reparto.cache_en_cpu);
         assert!(reparto.tensores_en_cpu.is_empty());
+    }
+
+    /// El `"auto"` escrito reparte como el de fábrica, pero se sabe cuál de los dos es.
+    #[test]
+    fn el_auto_escrito_se_distingue_del_de_fabrica() {
+        let escrito = leer("expertos_en_cpu = \"auto\"").unwrap();
+        assert_eq!(escrito.expertos_en_cpu, Some(CapasEnCpu::Auto));
+        assert_eq!(leer("").unwrap().expertos_en_cpu, None);
+        assert_eq!(leer("").unwrap().expertos(), EXPERTOS_EN_CPU_DE_FABRICA);
+    }
+
+    /// Un número escrito manda sobre la fábrica, también el cero.
+    #[test]
+    fn un_numero_de_expertos_escrito_se_respeta() {
+        for n in [0, 12] {
+            assert_eq!(
+                leer(&format!("expertos_en_cpu = {n}")).unwrap().expertos(),
+                CapasEnCpu::Fijas(n)
+            );
+        }
     }
 
     #[test]
@@ -183,7 +222,8 @@ mod pruebas {
         assert_eq!(reparto.cache_v.as_deref(), Some("q4_0"));
         assert!(reparto.cache_en_cpu);
         assert_eq!(reparto.modo_de_carga, ModoDeCarga::MmapMlock);
-        assert_eq!(reparto.expertos_en_cpu, CapasEnCpu::Auto);
+        assert_eq!(reparto.expertos_en_cpu, Some(CapasEnCpu::Auto));
+        assert!(reparto.auto_escrito());
         assert_eq!(reparto.ffn_en_cpu, CapasEnCpu::Fijas(6));
         assert_eq!(
             reparto.tensores_en_cpu,

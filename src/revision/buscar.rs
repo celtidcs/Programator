@@ -16,24 +16,25 @@ use std::path::{Path, PathBuf};
 use crate::calendario::FechaHora;
 
 use super::candidatos::{
-    cabe_en_la_tarjeta_mib, clasificar_la_tabla, detalle_de, huellas_del_registro, Clasificacion,
-    Criterios, LaTarjeta,
+    clasificar_la_tabla, detalle_de, huellas_del_registro, Clasificacion, Criterios,
 };
 use super::catalogo::{CatalogoDeModelos, DetalleDeRepositorio};
 use super::config::ConfigRevision;
 use super::descarga::Fuente;
+use super::donde_se_cargan::DondeSeCargan;
 use super::lista::{self, EntradaDeLaLista, ListaDeCandidatos, NOMBRE_DE_LA_LISTA};
 use super::motor_del_equipo::MotorDelEquipo;
-use super::proponer::ficheros_con_tamano;
 use super::reponer::{self, AvisoDeReposicion, Reposicion};
 use super::tabla::lista::{ListaDeModelos, ModeloGuardado};
 use super::tabla::{self, DeDonde, CARPETA_DE_LA_TABLA};
 use super::{informe, mes, traer, BYTES_POR_MIB, FORMATO_DEL_DIA};
 use crate::error::{Error, Resultado};
 use crate::ficheros;
-use crate::motor::fichero_de_modelo;
+use crate::motor::carpeta_de_modelos::{como_los_abre, ficheros_con_tamano, modelos_con_tamano};
 use crate::motor::hardware::Gpu;
-use crate::registro::modelo::{self, Registro};
+use crate::motor::partes::nombre_del_modelo;
+use crate::registro::con_sus_tandas::leer_con_las_tandas;
+use crate::registro::modelo::Registro;
 
 /// La lista de candidatos para leerla.
 pub const NOMBRE_DEL_INFORME: &str = "candidatos.md";
@@ -51,7 +52,11 @@ pub struct Entorno<'a> {
     pub vram_maxima_mib: Option<u64>,
     /// El tope de RAM que vale en este equipo, en MiB (`motor::topes::tope_de_ram`).
     pub ram_mib: Option<u64>,
+    /// Lo que cuenta de este equipo para la tabla de la que salen los candidatos.
+    pub equipo: tabla::Equipo,
     pub ruta_del_registro: PathBuf,
+    /// Las tandas del banco, para completar las entradas del registro que no dicen de qué salen.
+    pub carpeta_de_las_tandas: PathBuf,
     pub carpeta_de_revisiones: PathBuf,
     pub carpeta_de_modelos: PathBuf,
     pub ahora: FechaHora,
@@ -69,6 +74,11 @@ pub struct ParaReponer<'a> {
     pub avisar_cada_mib: u64,
     /// El nombre, sin extensión, del modelo de la configuración.
     pub modelo_en_uso: Option<String>,
+    /// Si falta su fichero también fuera de la carpeta de modelos.
+    pub falta_el_modelo_en_uso: bool,
+    /// Los ficheros con que se carga.
+    pub ficheros_en_uso: Vec<PathBuf>,
+    pub se_cargan: DondeSeCargan,
 }
 
 /// Lo que dejó una búsqueda.
@@ -107,9 +117,9 @@ pub fn buscar(
     avisar: &mut dyn FnMut(AvisoDeReposicion),
 ) -> Resultado<BusquedaHecha> {
     let tarjeta = la_tarjeta(entorno)?;
-    let consultas = consultar(config, entorno, tarjeta)?;
+    let consultas = consultar(config, entorno)?;
     let reposicion = reponer_lo_que_falta(entorno, tarjeta, &consultas, avisar)?;
-    let registro = modelo::leer(&entorno.ruta_del_registro)?;
+    let registro = leer_con_las_tandas(&entorno.ruta_del_registro, &entorno.carpeta_de_las_tandas)?;
     clasificar_y_escribir(config, entorno, &registro, &consultas, reposicion)
 }
 
@@ -130,12 +140,18 @@ fn reponer_lo_que_falta(
                 avisar_cada_mib: para.avisar_cada_mib,
                 fuente_de: para.fuente_de,
                 espacio_libre: para.espacio_libre,
+                enlazar: &super::descarga::enlazar,
+                ficheros_en_uso: para.ficheros_en_uso.clone(),
+                ficha: &crate::ficheros::ficha,
+                tomar_el_turno: &traer::tomar_el_turno,
             },
             catalogo: entorno.catalogo,
             detalles: &consultas.detalles,
             tarjeta: &tarjeta.nombre,
             modelo_en_uso: para.modelo_en_uso.as_deref(),
+            se_cargan: &para.se_cargan,
             ruta_del_registro: &entorno.ruta_del_registro,
+            carpeta_de_las_tandas: &entorno.carpeta_de_las_tandas,
             dia: &dia,
         },
         avisar,
@@ -159,9 +175,17 @@ fn clasificar_y_escribir(
     reposicion: Reposicion,
 ) -> Resultado<BusquedaHecha> {
     let tarjeta = la_tarjeta(entorno)?;
-    let en_modelos = ficheros_con_tamano(&entorno.carpeta_de_modelos)?;
-    let huellas = huellas_del_registro(registro, &en_modelos);
+    let en_modelos = modelos_con_tamano(&entorno.carpeta_de_modelos)?;
+    let se_cargan = &entorno.para_reponer.se_cargan;
+    let huellas = huellas_del_registro(registro, &se_cargan.y_el_configurado(en_modelos));
     let sin_medir = ficheros_sin_medir(&entorno.carpeta_de_modelos, registro)?;
+    let ficheros = ficheros_con_tamano(&entorno.carpeta_de_modelos)?;
+    let lo_abre = como_los_abre(&entorno.carpeta_de_modelos, &ficheros);
+    // El nombre con que se carga un modelo puede no ser justo el que tiene en el disco.
+    let abren_el_mismo = |uno: &str, otro: &str| {
+        let mut nombres = ficheros.iter().map(|(fichero, _)| fichero);
+        nombres.any(|fichero| lo_abre(uno, fichero) && lo_abre(otro, fichero))
+    };
     let criterios = Criterios {
         config,
         vram_mib: tarjeta.vram_total / BYTES_POR_MIB,
@@ -170,6 +194,7 @@ fn clasificar_y_escribir(
         ram_mib: entorno.ram_mib,
         huellas: &huellas,
         ficheros_en_modelos: &sin_medir,
+        abren_el_mismo: &abren_el_mismo,
         hoy: entorno.ahora.date(),
         motor: entorno.motor,
     };
@@ -187,38 +212,15 @@ fn clasificar_y_escribir(
 
 /// La tabla de modelos, como con `--modelos`, y de ella los repositorios que pasan el filtro de
 /// `busquedas`. Sin tabla, el fallo dice que no se ha escrito nada.
-fn consultar(config: &ConfigRevision, entorno: &Entorno, tarjeta: &Gpu) -> Resultado<Consultas> {
-    let registro = modelo::leer(&entorno.ruta_del_registro)?;
+fn consultar(config: &ConfigRevision, entorno: &Entorno) -> Resultado<Consultas> {
+    let registro = leer_con_las_tandas(&entorno.ruta_del_registro, &entorno.carpeta_de_las_tandas)?;
     let en_modelos = if entorno.carpeta_de_modelos.is_dir() {
-        ficheros_con_tamano(&entorno.carpeta_de_modelos)?
+        modelos_con_tamano(&entorno.carpeta_de_modelos)?
     } else {
         Vec::new()
     };
-    let equipo = tabla::Equipo {
-        tarjeta: Some(tarjeta.nombre.clone()),
-        en_la_tarjeta_mib: Some(cabe_en_la_tarjeta_mib(&LaTarjeta {
-            vram_mib: tarjeta.vram_total / BYTES_POR_MIB,
-            margen_vram_mib: entorno.margen_vram_mib,
-            vram_maxima_mib: entorno.vram_maxima_mib,
-            reserva_mib: config.reserva_mib,
-        })),
-        tope_de_ram_mib: entorno.ram_mib,
-    };
-    let hecha = tabla::pedir(
-        config,
-        &tabla::Entorno {
-            catalogo: entorno.catalogo,
-            carpeta_de_revisiones: entorno.carpeta_de_revisiones.clone(),
-            registro: &registro,
-            equipo,
-            en_modelos,
-            carpeta_de_modelos: entorno.carpeta_de_modelos.clone(),
-            modelo_en_uso: entorno.para_reponer.modelo_en_uso.clone(),
-            ahora: entorno.ahora,
-            motor: entorno.motor,
-        },
-    )
-    .map_err(|fallo| en_la_consulta(&super::mensajes::la_tabla_de_modelos(), fallo))?;
+    let hecha = tabla::pedir(config, &entorno_de_la_tabla(entorno, &registro, en_modelos))
+        .map_err(|fallo| en_la_consulta(&super::mensajes::la_tabla_de_modelos(), fallo))?;
     let modelos = filtrar(&hecha.lista.modelos, &config.busquedas);
     Ok(Consultas {
         detalles: modelos.iter().map(detalle_de).collect(),
@@ -226,6 +228,25 @@ fn consultar(config: &ConfigRevision, entorno: &Entorno, tarjeta: &Gpu) -> Resul
         tabla: hecha.lista,
         de_donde: hecha.de_donde,
     })
+}
+
+fn entorno_de_la_tabla<'a>(
+    entorno: &'a Entorno,
+    registro: &'a Registro,
+    en_modelos: Vec<(String, u64)>,
+) -> tabla::Entorno<'a> {
+    tabla::Entorno {
+        catalogo: entorno.catalogo,
+        carpeta_de_revisiones: entorno.carpeta_de_revisiones.clone(),
+        registro,
+        equipo: entorno.equipo.clone(),
+        en_modelos,
+        se_cargan: entorno.para_reponer.se_cargan.clone(),
+        modelo_en_uso: entorno.para_reponer.modelo_en_uso.clone(),
+        falta_el_modelo_en_uso: entorno.para_reponer.falta_el_modelo_en_uso,
+        ahora: entorno.ahora,
+        motor: entorno.motor,
+    }
 }
 
 /// Los repositorios cuyo `id` contiene alguno de los textos de `busquedas`, sin distinguir
@@ -251,20 +272,19 @@ fn en_la_consulta(cual: &str, fallo: Error) -> Error {
     Error::Revision(super::mensajes::consulta_fallida_sin_escribir(cual, &causa))
 }
 
-/// Los GGUF de `modelos/` cuyo nombre no está en el registro. Sin carpeta, ninguno.
+/// El fichero con que se carga cada modelo de `modelos/` que no está en el registro: ni su nombre, ni
+/// uno que se llame igual y del que no conste que pesa otra cosa. Sin carpeta, ninguno.
 fn ficheros_sin_medir(carpeta: &Path, registro: &Registro) -> Resultado<BTreeSet<String>> {
-    if !carpeta.is_dir() {
-        return Ok(BTreeSet::new());
-    }
-    let medidos: BTreeSet<&str> = registro.modelo.iter().map(|e| e.nombre.as_str()).collect();
-    Ok(ficheros::entradas(carpeta)?
+    let esta_medido = |nombre: &str, pesa: u64| {
+        let mut medidos = registro.modelo.iter();
+        medidos.any(|e| e.nombre == nombre && !e.pesa_otra_cosa(Some(pesa)))
+    };
+    Ok(modelos_con_tamano(carpeta)?
         .into_iter()
-        .filter(|ruta| fichero_de_modelo::es_ruta_gguf(ruta))
-        .filter(|ruta| {
-            fichero_de_modelo::nombre_de_modelo(ruta)
-                .is_some_and(|nombre| !medidos.contains(nombre.as_str()))
+        .filter(|(fichero, pesa)| {
+            nombre_del_modelo(fichero).is_some_and(|n| !esta_medido(n, *pesa))
         })
-        .filter_map(|ruta| Some(ruta.file_name()?.to_string_lossy().into_owned()))
+        .map(|(fichero, _)| fichero)
         .collect())
 }
 
@@ -352,7 +372,7 @@ mod pruebas {
     use super::*;
     use crate::banco::resultados::{FilaDeDesempeno, FILAS_DE_DESEMPENO};
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
-    use crate::registro::modelo::{CodigoPuntuadoCon, EntradaDeModelo, NotaDeClase};
+    use crate::registro::modelo::{self, CodigoPuntuadoCon, EntradaDeModelo, NotaDeClase};
     use crate::revision::catalogo::{
         leer_detalle, leer_lista, url_de_lista, FicheroDelRepositorio, Pagina,
     };
@@ -432,7 +452,15 @@ mod pruebas {
             margen_vram_mib: 2048,
             vram_maxima_mib: None,
             ram_mib: None,
+            equipo: tabla::Equipo {
+                tarjeta: Some(tarjeta().nombre),
+                // Los 24 GiB menos los 2 del margen y los 2 de la reserva.
+                en_la_tarjeta_mib: Some(20 * 1024),
+                tope_de_ram_mib: None,
+                para_los_expertos_mib: Some(12_345),
+            },
             ruta_del_registro,
+            carpeta_de_las_tandas: raiz.join("banco/resultados"),
             carpeta_de_revisiones: raiz.join("revisiones"),
             carpeta_de_modelos: raiz.join("modelos"),
             ahora,
@@ -442,6 +470,9 @@ mod pruebas {
                 margen_disco_mib: 0,
                 avisar_cada_mib: 512,
                 modelo_en_uso: None,
+                falta_el_modelo_en_uso: false,
+                ficheros_en_uso: Vec::new(),
+                se_cargan: DondeSeCargan::de_la_carpeta(raiz.join("modelos")),
             },
             // Sin motor que preguntar; se suelta para toda la prueba, que termina enseguida.
             motor: Box::leak(Box::new(MotorDelEquipo::del_binario(None))),
@@ -503,9 +534,7 @@ mod pruebas {
         assert!(raiz.path().join("modelos").join("repuesto.gguf").is_file());
         let informe = el_informe(&hecha);
         assert!(
-            informe.contains(
-                "## Modelos del registro que faltaban (1)\n\n- `repuesto.gguf`: repuesto"
-            ),
+            informe.contains("## Modelos del registro que faltaban (1)\n\n- `repuesto`: repuesto"),
             "{informe}"
         );
         let registrados = informe.find("### Ya en el registro").unwrap();
@@ -610,6 +639,13 @@ mod pruebas {
         assert!(respuestas
             .join("detalle-mistralai__Devstral-Small-2507_gguf.json")
             .is_file());
+        // La tabla que rehace la búsqueda cuenta con el equipo que se le dio.
+        let tabla = raiz.path().join("revisiones").join(CARPETA_DE_LA_TABLA);
+        let tabla = ficheros::leer(&tabla.join(tabla::NOMBRE_DE_LA_TABLA)).unwrap();
+        assert!(
+            tabla.contains("puede dejar hasta 12,1 GiB en la RAM"),
+            "{tabla}"
+        );
         assert_eq!(hecha.tabla, DeDonde::Nueva);
         assert!(el_informe(&hecha).contains("pedida ahora"));
     }
@@ -643,8 +679,9 @@ mod pruebas {
                 registro: &registro,
                 equipo: tabla::Equipo::default(),
                 en_modelos: Vec::new(),
-                carpeta_de_modelos: en_el_mundo.carpeta_de_modelos.clone(),
+                se_cargan: en_el_mundo.para_reponer.se_cargan.clone(),
                 modelo_en_uso: None,
+                falta_el_modelo_en_uso: false,
                 ahora: en_el_mundo.ahora,
                 motor: en_el_mundo.motor,
             },
@@ -652,6 +689,61 @@ mod pruebas {
         .unwrap();
         assert_eq!(tabla.de_donde, DeDonde::Guardada);
         assert_eq!(catalogo.pedidos.borrow().len(), pedidos_de_la_primera);
+    }
+
+    /// La tabla de la que salen los candidatos sabe con qué fichero se carga el configurado.
+    #[test]
+    fn la_tabla_de_la_busqueda_cuenta_con_el_fichero_del_configurado() {
+        let raiz = tempfile::tempdir().unwrap();
+        let catalogo = con_la_lista(Vec::new());
+        let registro = Registro::default();
+        let mut entorno = entorno(&catalogo, &registro, raiz.path(), a_las(9));
+        let se_cargan = entorno
+            .para_reponer
+            .se_cargan
+            .con_el_configurado(raiz.path().join("otra/m.gguf"));
+        entorno.para_reponer.se_cargan = se_cargan.clone();
+        let de_la_tabla = entorno_de_la_tabla(&entorno, &registro, Vec::new());
+        assert_eq!(de_la_tabla.se_cargan, se_cargan);
+    }
+
+    /// El configurado está en otra carpeta y en la de los modelos hay otro con su nombre, medido después
+    /// y peor que «b», que falta. «b» sale del registro porque pierde con el que se carga.
+    #[test]
+    fn al_reponer_la_busqueda_cuenta_con_el_fichero_del_configurado() {
+        let raiz = tempfile::tempdir().unwrap();
+        let de_m = |carpeta: &str, contenido: &str, dia: u8, nota: f64| {
+            let ruta = raiz.path().join(carpeta).join("m.gguf");
+            ficheros::crear_carpeta(ruta.parent().unwrap()).unwrap();
+            ficheros::escribir(&ruta, contenido).unwrap();
+            let huella = ficheros::huella_sha256_de_bytes(contenido.as_bytes());
+            let mut e = medido("m", &huella, nota);
+            e.medido_el = format!("2026-11-0{dia} 10:00");
+            e.origen = Some(crate::registro::modelo::Origen {
+                repositorio: "r".into(),
+                fichero: "m.gguf".into(),
+                tamano: Some(contenido.len() as u64),
+                partes: None,
+            });
+            e
+        };
+        let registro = Registro {
+            modelo: vec![
+                de_m("otra", "uno más grande", 1, 4.0),
+                de_m("modelos", "uno", 2, 1.0),
+                medido("b", "h-b", 2.0),
+            ],
+        };
+        let catalogo = con_la_lista(Vec::new());
+        let mut entorno = entorno(&catalogo, &registro, raiz.path(), a_las(9));
+        let para = &mut entorno.para_reponer;
+        para.modelo_en_uso = Some("m".into());
+        para.se_cargan = para
+            .se_cargan
+            .clone()
+            .con_el_configurado(raiz.path().join("otra/m.gguf"));
+        let hecha = buscar(&config(), &entorno).unwrap();
+        assert_eq!(hecha.reposicion.fuera_del_registro, ["b"]);
     }
 
     #[test]
@@ -779,6 +871,20 @@ mod pruebas {
         assert!(hecha.ya_descargados > 0);
     }
 
+    /// Con otra «Ñ» es el mismo modelo si el disco abre el fichero con los dos nombres, y si no, otro.
+    #[test]
+    fn el_que_esta_con_otra_enye_no_es_nuevo_donde_el_disco_lo_abre() {
+        let raiz = tempfile::tempdir().unwrap();
+        let modelos = raiz.path().join("modelos");
+        ficheros::crear_carpeta(&modelos).unwrap();
+        ficheros::escribir(&modelos.join("ñu-Q4_K_M.gguf"), "").unwrap();
+        let lo_abre = modelos.join("ÑU-Q4_K_M.gguf").is_file();
+        let catalogo = con_la_lista(vec![en_hugging_face("ÑU-Q4_K_M.gguf", "a1")]);
+        let entorno = entorno(&catalogo, &Registro::default(), raiz.path(), a_las(15));
+        let hecha = buscar(&config(), &entorno).unwrap();
+        assert_eq!(hecha.ya_descargados > 0, lo_abre);
+    }
+
     #[test]
     fn lo_que_hay_en_modelos_y_esta_medido_no_cuenta_como_sin_medir() {
         let raiz = tempfile::tempdir().unwrap();
@@ -794,6 +900,74 @@ mod pruebas {
         };
         let sin_medir = ficheros_sin_medir(&modelos, &registro).unwrap();
         let esperado: BTreeSet<String> = ["nuevo.GGUF".to_string()].into();
+        assert_eq!(sin_medir, esperado);
+    }
+
+    /// Se midió uno y en la carpeta hay otro que se llama igual y pesa más: ese está sin medir.
+    #[test]
+    fn el_que_se_llama_como_uno_medido_y_pesa_otra_cosa_cuenta_como_sin_medir() {
+        let modelos = tempfile::tempdir().unwrap();
+        ficheros::escribir(&modelos.path().join("m.gguf"), "uno").unwrap();
+        for (pesaba, sin_medir) in [(Some(3), false), (Some(4), true), (None, false)] {
+            let mut entrada = medido("m", "h", 3.0);
+            entrada.origen = Some(crate::registro::modelo::Origen {
+                repositorio: "r".into(),
+                fichero: "m.gguf".into(),
+                tamano: pesaba,
+                partes: None,
+            });
+            let registro = Registro {
+                modelo: vec![entrada],
+            };
+            let hay = ficheros_sin_medir(modelos.path(), &registro).unwrap();
+            assert_eq!(hay.contains("m.gguf"), sin_medir, "{pesaba:?}");
+        }
+    }
+
+    /// Del configurado que se carga desde otra carpeta no se dice que falta su fichero.
+    #[test]
+    fn el_configurado_de_otra_carpeta_no_sale_como_registrado_sin_fichero() {
+        for en_otra in [true, false] {
+            let raiz = tempfile::tempdir().unwrap();
+            let registro = Registro {
+                modelo: vec![medido("m", "h-m", 3.0)],
+            };
+            let catalogo = con_la_lista(vec![en_hugging_face("m-Q4_K_M.gguf", "h-m")]);
+            let mut entorno = entorno(&catalogo, &registro, raiz.path(), a_las(9));
+            if en_otra {
+                let suyo = raiz.path().join("otra").join("m.gguf");
+                ficheros::crear_carpeta(suyo.parent().unwrap()).unwrap();
+                ficheros::escribir(&suyo, "uno").unwrap();
+                let para = &mut entorno.para_reponer;
+                para.se_cargan = para.se_cargan.clone().con_el_configurado(suyo);
+            }
+            let hecha = buscar(&config(), &entorno).unwrap();
+            let informe = el_informe(&hecha);
+            let falta = informe.contains("En el registro, sin fichero");
+            assert_eq!(falta, !en_otra, "{informe}");
+            assert_eq!(informe.contains("Ya en el registro"), en_otra, "{informe}");
+        }
+    }
+
+    #[test]
+    fn de_un_partido_sin_medir_cuenta_la_primera_parte_y_el_medido_y_el_incompleto_no() {
+        let modelos = tempfile::tempdir().unwrap();
+        for fichero in [
+            "medido-00001-of-00002.gguf",
+            "medido-00002-of-00002.gguf",
+            "nuevo-00001-of-00002.gguf",
+            "nuevo-00002-of-00002.gguf",
+            "cojo-00001-of-00002.gguf",
+        ] {
+            ficheros::escribir(&modelos.path().join(fichero), "").unwrap();
+        }
+        let mut medido = crate::registro::modelo::pruebas::entrada_de_ejemplo();
+        medido.nombre = "medido".into();
+        let registro = Registro {
+            modelo: vec![medido],
+        };
+        let sin_medir = ficheros_sin_medir(modelos.path(), &registro).unwrap();
+        let esperado: BTreeSet<String> = ["nuevo-00001-of-00002.gguf".to_string()].into();
         assert_eq!(sin_medir, esperado);
     }
 

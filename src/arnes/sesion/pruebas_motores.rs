@@ -34,6 +34,8 @@ pub(super) struct MotoresDeMentira {
     pub(super) respuesta: Option<String>,
     /// El modelo que no se puede usar (falta o no cabe), con el motivo.
     pub(super) sin_modelo: Option<(String, String)>,
+    /// Si a ese modelo le falta alguna parte.
+    pub(super) incompleto: bool,
     /// El modelo cuyo motor falla al prepararlo, con el motivo.
     pub(super) falla: Option<(String, String)>,
     /// El modelo que, si no se espera, sigue cargando.
@@ -74,7 +76,10 @@ impl Motores for MotoresDeMentira {
             }
         }
         if let Some((_, motivo)) = self.sin_modelo.as_ref().filter(|(m, _)| *m == modelo) {
-            return Ok(Preparacion::SinModelo(motivo.clone()));
+            return Ok(Preparacion::SinModelo(SinModelo {
+                motivo: motivo.clone(),
+                incompleto: self.incompleto,
+            }));
         }
         if let Some((_, motivo)) = self.falla.as_ref().filter(|(m, _)| *m == modelo) {
             return Err(crate::error::Error::MotorSinRespuesta(motivo.clone()));
@@ -508,8 +513,12 @@ impl crate::motor::Motor for MotorConEfecto {
         self.doble.responder(conversacion)
     }
 
-    fn contar_tokens(&mut self, conversacion: &[crate::motor::Mensaje]) -> Resultado<Option<u32>> {
-        self.doble.contar_tokens(conversacion)
+    fn contar_tokens(
+        &mut self,
+        conversacion: &[crate::motor::Mensaje],
+        vigilancia: &crate::motor::Vigilancia,
+    ) -> Resultado<Option<u32>> {
+        self.doble.contar_tokens(conversacion, vigilancia)
     }
 }
 
@@ -839,6 +848,33 @@ fn sin_modelo_utilizable_el_encargo_se_cierra_en_el_acto_y_no_entra_en_la_cola()
     );
 }
 
+/// A quien encarga con un modelo a medias, porque le falta una parte o porque su único fichero está
+/// cortado, se le dice que lo arregle y no que busque otro.
+#[test]
+fn con_el_modelo_incompleto_no_se_aconseja_buscar_otro() {
+    for motivo in [
+        "falta la parte 2 de 3",
+        "«m.gguf» no está entero. Vuelve a descargarlo",
+    ] {
+        let (_dir, carpeta) = carpeta_de_prueba();
+        sembrar_registro_no_vacio(&carpeta);
+        let mut motores = MotoresDeMentira {
+            sin_modelo: Some((POR_DEFECTO.to_string(), motivo.to_string())),
+            incompleto: true,
+            ..MotoresDeMentira::default()
+        };
+
+        encargos(&carpeta, &[("uno", None)]);
+        resumen(pasar(&carpeta, &mut motores));
+
+        assert!(cola(&carpeta).is_empty());
+        let buzon = buzon_propio(&carpeta);
+        assert!(buzon.contains(motivo), "{buzon}");
+        assert!(buzon.contains("cuando el modelo esté entero"), "{buzon}");
+        assert!(!buzon.contains("revisión: buscar"), "{buzon}");
+    }
+}
+
 /// Un encargo que ya estaba en la cola y cuyo modelo ya no se puede usar también se cierra y sale
 /// de ella.
 #[test]
@@ -963,15 +999,18 @@ impl crate::motor::Motor for MotorCortadoEnLaPrimeraLlamada {
     ) -> crate::error::Resultado<Respuesta> {
         let antes = std::fs::read_to_string(&self.ruta).unwrap();
         std::fs::write(&self.ruta, format!("{antes}{}", self.cancelacion)).unwrap();
-        match (vigilancia.cancelada)() {
-            Some(quien) => Err(crate::error::Error::MotorCancelado(quien)),
-            None => panic!("la vigilancia no vio la cancelación"),
+        match (vigilancia.cortar)() {
+            Some(crate::motor::MotivoParaCortar::Cancelado(quien)) => {
+                Err(crate::error::Error::MotorCancelado(quien))
+            }
+            otro => panic!("la vigilancia no vio la cancelación: {otro:?}"),
         }
     }
 
     fn contar_tokens(
         &mut self,
         _: &[crate::motor::Mensaje],
+        _: &crate::motor::Vigilancia,
     ) -> crate::error::Resultado<Option<u32>> {
         Ok(None)
     }

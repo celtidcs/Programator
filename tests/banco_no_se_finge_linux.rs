@@ -362,6 +362,47 @@ fn una_entrega_que_escribe_lo_de_antes_no_pasa_ninguna() {
     assert_eq!(superadas(&resultado), 0, "{resultado:?}");
 }
 
+/// Lo que observan las pruebas de E05 con la entrega de referencia y una semilla fija, en
+/// `carpeta`. Es la entrega del propio banco, así que corre sin aislar.
+fn lo_que_observa_la_referencia_de_e05(carpeta: &Path, prueba: &str, semilla: &str) -> String {
+    let encargo = Path::new("evaluacion/banco/encargos/E05");
+    for fichero in ["referencia/reintentos.py", "pruebas/adversarias.py"] {
+        let origen = encargo.join(fichero);
+        std::fs::copy(&origen, carpeta.join(origen.file_name().unwrap())).unwrap();
+    }
+    let salida = Command::new("python3")
+        .args(["-B", "adversarias.py", prueba, semilla])
+        .current_dir(carpeta)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(salida.status.success(), "{salida:?}");
+    String::from_utf8(salida.stdout).unwrap()
+}
+
+/// Con esta semilla, la primera ronda de la espera exponencial da justo la serie que
+/// [`ESCRIBE_LO_DE_ANTES`] escribe sin haber resuelto nada. Con una sola ronda eso le daba la
+/// comprobación, una vez de cada dos mil; con dos, no basta.
+#[test]
+fn acertar_una_ronda_de_la_espera_no_da_la_comprobacion() {
+    const PRUEBA: &str = "la_espera_es_exponencial_sin_jitter";
+    const SEMILLA_QUE_COINCIDE: &str = "2443539111";
+    const LA_SERIE_DE_ANTES: &str = "[0.1, 0.2, 0.4]";
+    assert!(ESCRIBE_LO_DE_ANTES.contains(LA_SERIE_DE_ANTES));
+    let carpeta = tempfile::tempdir().unwrap();
+    let observado =
+        lo_que_observa_la_referencia_de_e05(carpeta.path(), PRUEBA, SEMILLA_QUE_COINCIDE);
+    let rondas = observado
+        .trim_end()
+        .strip_prefix(&format!("OBSERVADO {PRUEBA}: "))
+        .unwrap();
+    assert!(
+        rondas.starts_with(LA_SERIE_DE_ANTES),
+        "la semilla ya no da la coincidencia: {rondas}"
+    );
+    assert_ne!(rondas, LA_SERIE_DE_ANTES);
+}
+
 /// Una cola correcta que gasta seis segundos de procesador al llegar a ciento cincuenta mil
 /// elementos: solo en la comprobación del coste constante, que tiene un tope de cinco.
 const COLA_LENTA: &str = r#"local Cola = {}

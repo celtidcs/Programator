@@ -2,15 +2,18 @@
 //!
 //! Un hilo aparte lee la conexión línea a línea y manda cada una por un canal
 //! ([`leer_en_otro_hilo`]). Quien espera ([`escuchar`]) no se bloquea en la lectura: espera en el
-//! canal con un tope y, en cada vuelta, llegue o no una línea, mira si han cancelado el encargo y
-//! si se han pasado los plazos. Así se corta también mientras el motor procesa el contexto, cuando
-//! todavía no manda nada.
+//! canal con un tope y, en cada vuelta, llegue o no una línea, mira si hay que cortar (cancelaron el
+//! encargo o se acabó su tiempo) y si se han pasado los plazos. Así se corta también mientras el
+//! motor procesa el contexto, cuando todavía no manda nada. Lo que va antes de la primera línea,
+//! mandar la petición y esperar las cabeceras, va también en un hilo aparte ([`en_otro_hilo`]) y se
+//! corta igual ([`esperar`]).
 
 use std::io::{BufRead, BufReader, Read};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::flujo::{Paso, Reconstruccion};
+use super::{MotivoParaCortar, Vigilancia};
 
 /// Lo que manda el hilo lector.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,15 +32,15 @@ pub struct Plazos {
     pub silencio: Duration,
     /// Cuánto puede durar la respuesta entera (`[motor] tiempo_total_respuesta_segundos`).
     pub total: Duration,
-    /// Cada cuánto se mira si han cancelado el encargo (`[ciclo] mirar_cancelacion_cada_ms`).
+    /// Cada cuánto se mira si hay que cortar (`[ciclo] mirar_cancelacion_cada_ms`).
     pub mirar_cada: Duration,
 }
 
 /// Por qué se dejó de esperar sin una respuesta completa.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Corte {
-    /// Cancelaron el encargo; lleva quién.
-    Cancelada(String),
+    /// Lo pidió quien vigila la respuesta; lleva por qué.
+    Pedido(MotivoParaCortar),
     /// Pasó `silencio` sin que llegara nada.
     Silencio,
     /// La respuesta no terminó en `total`.
@@ -48,6 +51,35 @@ pub enum Corte {
 
 /// La espera mínima en el canal, para que un `mirar_cada` de cero no deje un bucle que no duerme.
 const ESPERA_MINIMA: Duration = Duration::from_millis(1);
+
+/// Hace `trabajo` en un hilo propio y manda lo que dé por el canal que devuelve. Si ya nadie lo
+/// espera, se suelta: una respuesta que llegue tarde cierra su conexión.
+pub fn en_otro_hilo<T: Send + 'static>(
+    trabajo: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<T> {
+    let (envio, recepcion) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = envio.send(trabajo());
+    });
+    recepcion
+}
+
+/// Espera lo que mande el hilo de [`en_otro_hilo`], salvo que haya que cortar. No pone plazos: los
+/// de la conexión los pone el agente HTTP.
+pub fn esperar<T>(llegada: &Receiver<T>, vigilancia: &Vigilancia) -> Result<T, Corte> {
+    loop {
+        if let Some(motivo) = (vigilancia.cortar)() {
+            return Err(Corte::Pedido(motivo));
+        }
+        match llegada.recv_timeout(vigilancia.mirar_cada.max(ESPERA_MINIMA)) {
+            Ok(llegado) => return Ok(llegado),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Corte::Fallo(super::mensajes::lector_perdido()));
+            }
+        }
+    }
+}
 
 /// Lee `fuente` en un hilo propio y manda cada línea por el canal que devuelve. El hilo termina
 /// al acabarse la fuente, al fallar la lectura o en cuanto nadie escucha el canal.
@@ -71,14 +103,14 @@ pub fn leer_en_otro_hilo(fuente: impl Read + Send + 'static) -> Receiver<Trozo> 
     recepcion
 }
 
-/// Espera la respuesta entera en `lineas`, salvo que `cancelada` diga quién canceló o se pase un
-/// plazo. La cancelación se mira al empezar y luego cada `plazos.mirar_cada`, no con cada línea:
+/// Espera la respuesta entera en `lineas`, salvo que `cortar` dé un motivo o se pase un
+/// plazo. `cortar` se mira al empezar y luego cada `plazos.mirar_cada`, no con cada línea:
 /// en producción mirarla es leer un buzón.
 pub fn escuchar(
     lineas: &Receiver<Trozo>,
     mut reconstruccion: Reconstruccion,
     plazos: &Plazos,
-    cancelada: &dyn Fn() -> Option<String>,
+    cortar: &dyn Fn() -> Option<MotivoParaCortar>,
 ) -> Result<Reconstruccion, Corte> {
     let inicio = Instant::now();
     let mut ultima_linea = inicio;
@@ -87,8 +119,8 @@ pub fn escuchar(
         let ahora = Instant::now();
         if ultima_mirada.is_none_or(|m| ahora.duration_since(m) >= plazos.mirar_cada) {
             ultima_mirada = Some(ahora);
-            if let Some(quien) = cancelada() {
-                return Err(Corte::Cancelada(quien));
+            if let Some(motivo) = cortar() {
+                return Err(Corte::Pedido(motivo));
             }
         }
         let quedan = |plazo: Duration, desde: Instant| plazo.saturating_sub(ahora - desde);
@@ -163,7 +195,12 @@ mod pruebas {
     /// Una cancelación que llega a los `tras` de empezar, y cuándo llegó de verdad. Lo que tarda
     /// en verse se mide desde ese momento y no desde `tras`: con muchas pruebas en paralelo, el
     /// hilo que la pide puede despertar tarde, y eso no es tardanza de `escuchar`.
-    fn cancelacion_a_los(tras: Duration) -> (impl Fn() -> Option<String>, Arc<OnceLock<Instant>>) {
+    fn cancelacion_a_los(
+        tras: Duration,
+    ) -> (
+        impl Fn() -> Option<MotivoParaCortar>,
+        Arc<OnceLock<Instant>>,
+    ) {
         let pedida = Arc::new(AtomicBool::new(false));
         let cuando = Arc::new(OnceLock::new());
         let marca = pedida.clone();
@@ -176,7 +213,7 @@ mod pruebas {
         let cancelada = move || {
             pedida
                 .load(Ordering::SeqCst)
-                .then(|| "Claude 1".to_string())
+                .then(|| MotivoParaCortar::Cancelado("Claude 1".to_string()))
         };
         (cancelada, cuando)
     }
@@ -202,7 +239,10 @@ mod pruebas {
         .unwrap_err();
         let fin = Instant::now();
 
-        assert_eq!(corte, Corte::Cancelada("Claude 1".into()));
+        assert_eq!(
+            corte,
+            Corte::Pedido(MotivoParaCortar::Cancelado("Claude 1".into()))
+        );
         let tardanza = tardanza_desde(&pedida_en, fin);
         assert!(tardanza < mirar + trozo, "tardó {tardanza:?} de más");
     }
@@ -221,7 +261,10 @@ mod pruebas {
         .unwrap_err();
         let fin = Instant::now();
 
-        assert_eq!(corte, Corte::Cancelada("Claude 1".into()));
+        assert_eq!(
+            corte,
+            Corte::Pedido(MotivoParaCortar::Cancelado("Claude 1".into()))
+        );
         let tardanza = tardanza_desde(&pedida_en, fin);
         assert!(
             tardanza < Duration::from_millis(50 + 100),
@@ -237,10 +280,13 @@ mod pruebas {
             &lineas,
             Reconstruccion::nueva(Forma::Flujo),
             &plazos(10_000, 10_000, 50),
-            &|| Some("quien lo encargó".to_string()),
+            &|| Some(MotivoParaCortar::Cancelado("quien lo encargó".to_string())),
         )
         .unwrap_err();
-        assert_eq!(corte, Corte::Cancelada("quien lo encargó".into()));
+        assert_eq!(
+            corte,
+            Corte::Pedido(MotivoParaCortar::Cancelado("quien lo encargó".into()))
+        );
     }
 
     #[test]

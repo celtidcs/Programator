@@ -20,8 +20,8 @@ use crate::arnes::registro::MotorRegistrado;
 use crate::arnes::registro_de_encargos::{EstadoDelEncargo, RegistroDeEncargos};
 use crate::arnes::Ambito;
 use crate::calendario::FechaHoraLocal;
-use crate::error::Resultado;
-use crate::motor::{Mensaje, Motor};
+use crate::error::{Error, Resultado};
+use crate::motor::{Mensaje, Motor, Vigilancia};
 use crate::motores::preparar::Procedencia;
 use crate::protocolo::respuesta::{identidad_del_buzon, nombre_corto};
 use crate::protocolo::{Canal, DetalleEncargo, Encargo, Latido, ResumenLeido};
@@ -161,10 +161,17 @@ impl<'a, 'p> Atencion<'a, 'p> {
                 encargo: huella.clone(),
             });
         let mut avisos_del_encargo = self.avisos_previos(&encargo, pedido, fichas);
-        let (conversacion, ocupacion) = self.componer_la_conversacion(&encargo);
+        let limites = Limites {
+            cancelacion: Some(comprobar_la_cancelacion(pasada, &encargo, fichas)),
+            ..pasada.ajustes.limites.clone()
+        };
+        let (conversacion, ocupacion) = self.componer_la_conversacion(&encargo, &limites);
         let ventana = pasada.ajustes.ventana;
         let reserva = pasada.ajustes.reserva_para_la_respuesta;
-        let no_cabe = crate::arnes::contexto::motivo_si_no_cabe(ocupacion, ventana, reserva);
+        // Si hay que cortarlo ya, lo dice el ciclo antes de llamar al motor, y no una ocupación que
+        // quizá no se terminó de contar.
+        let no_cabe = crate::arnes::contexto::motivo_si_no_cabe(ocupacion, ventana, reserva)
+            .filter(|_| limites.por_que_cortar().is_none());
         let conocido = EstadoDelFallo {
             encargo: huella,
             tokens: Some(ocupacion.tokens()),
@@ -215,7 +222,11 @@ impl<'a, 'p> Atencion<'a, 'p> {
     }
 
     /// La conversación que se pasa al modelo, con las novedades dentro de su tope, y lo que ocupa.
-    fn componer_la_conversacion(&mut self, encargo: &Encargo) -> (Vec<Mensaje>, Ocupacion) {
+    fn componer_la_conversacion(
+        &mut self,
+        encargo: &Encargo,
+        limites: &Limites,
+    ) -> (Vec<Mensaje>, Ocupacion) {
         let pasada = self.pasada;
         let ajustes = pasada.ajustes;
         let catalogo = catalogo_para(pasada, &encargo.de);
@@ -237,7 +248,7 @@ impl<'a, 'p> Atencion<'a, 'p> {
             &self.recordatorio,
             &catalogo,
         );
-        let ocupacion = self.ocupacion(&conversacion);
+        let ocupacion = self.ocupacion(&conversacion, limites);
         ajustes.registro.anotar(EventoTecnico::Ocupacion {
             tokens: ocupacion.tokens(),
             contada: matches!(ocupacion, Ocupacion::Contada(_)),
@@ -247,11 +258,17 @@ impl<'a, 'p> Atencion<'a, 'p> {
     }
 
     /// Cuántos tokens ocupa la conversación: los que cuenta el motor o, si no sabe o no pudo, los
-    /// estimados por bytes. Si no pudo, lo dice en la terminal una vez por sesión.
-    fn ocupacion(&mut self, conversacion: &[Mensaje]) -> Ocupacion {
+    /// estimados por bytes. Si no pudo, lo dice en la terminal una vez por sesión; si se dejó de
+    /// contar porque el encargo se corta, no: eso lo cuenta el ciclo.
+    fn ocupacion(&mut self, conversacion: &[Mensaje], limites: &Limites) -> Ocupacion {
         let ajustes = self.pasada.ajustes;
-        let cuenta = match self.motor.contar_tokens(conversacion) {
+        let vigilancia = Vigilancia {
+            cortar: &|| limites.por_que_cortar(),
+            mirar_cada: limites.mirar_cancelacion_cada,
+        };
+        let cuenta = match self.motor.contar_tokens(conversacion, &vigilancia) {
             Ok(cuenta) => cuenta,
+            Err(Error::MotorCancelado(_) | Error::MotorFueraDePlazo) => None,
             Err(fallo) => {
                 if let Some(rechazo) = self.motor.ultimo_rechazo() {
                     ajustes.registro.anotar(rechazo.evento());

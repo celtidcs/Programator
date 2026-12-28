@@ -4,27 +4,27 @@
 use super::pasada::Pasada;
 use super::publicacion;
 use super::respuesta::responder;
-use super::ResumenPasada;
+use super::{ResumenPasada, SinModelo};
 use crate::arnes::registro_de_encargos::{EstadoDelEncargo, RegistroDeEncargos};
 use crate::protocolo::Encargo;
 
 /// Un encargo sin modelo con el que atenderlo: se responde en el acto con el motivo y cómo
-/// conseguir uno, y sale de la cola. Si la respuesta no se publica, queda pendiente.
+/// arreglarlo, y sale de la cola. Si la respuesta no se publica, queda pendiente.
 pub(super) fn cerrar_sin_modelo(
     pasada: &Pasada,
     fichas: &mut RegistroDeEncargos,
     encargo: &Encargo,
-    motivo: &str,
+    sin_modelo: &SinModelo,
     resumen: &mut ResumenPasada,
 ) {
     let terminal = pasada.ajustes.terminal;
     terminal.avisar(&publicacion::mensaje_encargo_sin_modelo(
         &encargo.de,
-        motivo,
+        sin_modelo,
     ));
     match responder(
         pasada.canal,
-        &publicacion::aviso_sin_modelo(motivo),
+        &publicacion::aviso_sin_modelo(sin_modelo),
         pasada.leido,
         encargo,
         pasada.recibido_a,

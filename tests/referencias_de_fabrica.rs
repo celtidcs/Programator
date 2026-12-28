@@ -238,6 +238,55 @@ const OTRAS_BUENAS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+/// Lo que tiene de más la referencia de E03 para el enunciado, que no pide `Debug`, `PartialEq` ni
+/// `Display`: sin eso, sus propias pruebas se escriben con `matches!`.
+const E03_SIN_DEBUG: &[(&str, &str)] = &[
+    ("#[derive(Debug, Clone, PartialEq, Eq)]\n", ""),
+    ("impl std::error::Error for ErrorRango {}\n", ""),
+    (
+        "assert_eq!(expandir(\"1-3,7,10-12\"), Ok(vec![1, 2, 3, 7, 10, 11, 12]));",
+        "assert!(matches!(expandir(\"1-3,7,10-12\"), Ok(v) if v == [1, 2, 3, 7, 10, 11, 12]));",
+    ),
+    (
+        "assert_eq!(expandir(\"\"), Err(ErrorRango::CadenaVacia));",
+        "assert!(matches!(expandir(\"\"), Err(ErrorRango::CadenaVacia)));",
+    ),
+    (
+        "assert_eq!(expandir(\"1,,2\"), Err(ErrorRango::SeparadorSobrante { posicion: 1 }));",
+        "assert!(matches!(expandir(\"1,,2\"), Err(ErrorRango::SeparadorSobrante { posicion: 1 })));",
+    ),
+];
+
+/// Las semillas con que se mira [`E03_SIN_DECIR_DONDE`]. Con una palabra de una a cinco letras,
+/// alguna de ellas la daba por buena.
+const SEMILLAS_DEL_ERROR_SIN_SITIO: u64 = 30;
+
+/// Un error que dice qué falló y no dónde, con el texto de la biblioteca estándar.
+const E03_SIN_DECIR_DONDE: &[(&str, &str)] = &[
+    (
+        "NumeroNoValido { posicion: usize, texto: String },",
+        "NumeroNoValido(std::num::ParseIntError),",
+    ),
+    (
+        "Self::NumeroNoValido { posicion, texto } => {\n                \
+         write!(f, \"«{texto}» no es un número válido (parte {posicion})\")",
+        "Self::NumeroNoValido(causa) => {\n                write!(f, \"{causa}\")",
+    ),
+    (
+        ".map_err(|_| ErrorRango::NumeroNoValido {\n            posicion,\n            \
+         texto: texto.trim().to_string(),\n        })",
+        ".map_err(ErrorRango::NumeroNoValido)",
+    ),
+    (
+        "fn numero(texto: &str, posicion: usize)",
+        "fn numero(texto: &str, _posicion: usize)",
+    ),
+    (
+        "Err(ErrorRango::NumeroNoValido { posicion: 1, .. })",
+        "Err(ErrorRango::NumeroNoValido(_))",
+    ),
+];
+
 /// Entregas equivocadas que se parecen mucho a la buena: la de referencia con `quitar` cambiado
 /// por `poner`. No resuelven el encargo y tienen que sacar 0 con cualquier semilla. Las de E06,
 /// medido el 20/12/2026 en una máquina Linux de pruebas, coincidían con la referencia en algunas
@@ -702,7 +751,7 @@ fn montar_las_pruebas(encargos: &[Encargo], id: &str, carpeta: &Path) {
 /// Las restricciones de los generadores de entradas de las fichas, de las que depende que ninguna
 /// semilla dé un caso que no distinga, sobre [`SEMILLAS_DE_LOS_GENERADORES`] semillas: E03 empieza
 /// la cadena válida siempre por un rango de dos números o más, E05 falla de 2 a 4 veces antes del
-/// valor, U03 da plazos de 2 meses o más, y E07 da a `meter_y_sacar_son_de_coste_constante` una
+/// valor (de 2 a 30 cuando no hay valor que devolver, que no se mira aquí), U03 da plazos de 2 meses o más, y E07 da a `meter_y_sacar_son_de_coste_constante` una
 /// capacidad por debajo de los elementos que mete (una cola sin tope no observa lo mismo que la
 /// referencia con [`SEMILLAS_DE_LA_CAPACIDAD_JUSTA`]). E06 da ficheros exactos de 2 a 4 lotes
 /// llenos, ficheros de 2 a 4 lotes llenos con uno a medias detrás, una línea vacía antes de la
@@ -980,6 +1029,105 @@ fn las_entregas_que_no_resuelven_nada_sacan_cero() {
 #[test]
 fn las_entregas_sin_una_parte_fallan_la_comprobacion_de_esa_parte() {
     avisar_de_lo_sin_medir(&las_que_resuelven_casi_todo_de(&SIN_HERRAMIENTAS_DE_FUERA));
+}
+
+/// La referencia de `encargo` con cada cambio hecho.
+fn referencia_con(encargo: &Encargo, cambios: &[(&str, &str)]) -> String {
+    cambios
+        .iter()
+        .fold(referencia(encargo), |codigo, (quitar, poner)| {
+            assert!(codigo.contains(quitar), "{}: {quitar}", encargo.ficha.id);
+            codigo.replace(quitar, poner)
+        })
+}
+
+/// El trozo de la referencia de E03 que escribe el error para una persona.
+fn display_de_e03(encargo: &Encargo) -> String {
+    let codigo = referencia(encargo);
+    let desde = codigo.find("impl fmt::Display for ErrorRango").unwrap();
+    let hasta = codigo.find("impl std::error::Error").unwrap();
+    codigo[desde..hasta].to_string()
+}
+
+/// E03: el enunciado no pide `Debug` ni `Display` en el error, así que sin ellos se saca el cinco.
+#[test]
+fn e03_no_exige_que_el_error_se_pueda_escribir() {
+    let encargos = encargos();
+    let encargo = encargo(&encargos, "E03");
+    let con_display = referencia_con(encargo, E03_SIN_DEBUG);
+    let sin_nada = con_display
+        .replace(&display_de_e03(encargo), "")
+        .replace("use std::fmt;\n", "");
+    let sin_medir: Vec<String> = [
+        ("sin Debug", con_display),
+        ("sin Debug ni Display", sin_nada),
+    ]
+    .iter()
+    .filter_map(|(cual, codigo)| saca_el_cinco(encargo, cual, codigo))
+    .collect();
+    avisar_de_lo_sin_medir(&sin_medir);
+}
+
+/// E03: un error que no dice dónde falló falla esa comprobación con cualquier semilla. El texto de la
+/// biblioteca estándar, `InvalidDigit`, lleva casi todas las letras sueltas que salían de la semilla.
+#[test]
+fn e03_nota_que_el_error_no_dice_donde_con_cualquier_semilla() {
+    let mut encargos = encargos();
+    let encargo = encargos.iter_mut().find(|e| e.ficha.id == "E03").unwrap();
+    let codigo = referencia_con(encargo, E03_SIN_DECIR_DONDE);
+    let original = encargo
+        .ficha
+        .comprobaciones
+        .iter()
+        .find(|c| c.nombre == "el_error_dice_donde_fallo")
+        .unwrap()
+        .clone();
+    encargo.ficha.comprobaciones = (0..SEMILLAS_DEL_ERROR_SIN_SITIO)
+        .map(|semilla| {
+            let mut una = original.clone();
+            una.nombre = format!("con la semilla {semilla}");
+            una.orden = original.orden.replace("{semilla}", &semilla.to_string());
+            una
+        })
+        .collect();
+    let todas: Vec<String> = encargo
+        .ficha
+        .comprobaciones
+        .iter()
+        .map(|c| c.nombre.clone())
+        .collect();
+    match comprobar(encargo, &codigo) {
+        Medido::Si(ResultadoDePruebas::Compila { fallidas, .. }) => assert_eq!(fallidas, todas),
+        Medido::Si(otro) => panic!("no llegó a comprobar: {otro:?}"),
+        Medido::No(motivo) => avisar_de_lo_sin_medir(&[motivo]),
+    }
+}
+
+/// E05: una entrega que guarda `time.sleep` con otro nombre espera de verdad, y aun así pasa la
+/// comprobación de treinta fallos en vez de agotar el tiempo.
+#[test]
+fn e05_una_entrega_que_espera_de_verdad_no_agota_el_tiempo() {
+    let mut encargos = encargos();
+    let encargo = encargos.iter_mut().find(|e| e.ficha.id == "E05").unwrap();
+    let codigo = referencia_con(
+        encargo,
+        &[
+            ("time.sleep(", "_dormir("),
+            ("import time\n", "import time\n\n_dormir = time.sleep\n"),
+        ],
+    );
+    encargo
+        .ficha
+        .comprobaciones
+        .retain(|c| c.nombre == "funciona_sin_valor_de_retorno");
+    assert_eq!(encargo.ficha.comprobaciones.len(), 1);
+    match comprobar(encargo, &codigo) {
+        Medido::Si(ResultadoDePruebas::Compila { fallidas, .. }) => {
+            assert!(fallidas.is_empty(), "{fallidas:?}")
+        }
+        Medido::Si(otro) => panic!("no llegó a comprobar: {otro:?}"),
+        Medido::No(motivo) => avisar_de_lo_sin_medir(&[motivo]),
+    }
 }
 
 /// E04, E06, E07 y E08: la referencia saca el cinco, cada entrega trivial o equivocada, 0, y la E08

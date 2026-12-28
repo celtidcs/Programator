@@ -7,7 +7,6 @@
 use std::path::Path;
 
 use super::comparacion::{self, PasadaParaComparar, TandaParaComparar};
-use super::ejecucion::carpeta_del_encargo;
 use super::mensajes;
 use super::pasadas;
 use super::tanda::{carpeta_del_banco, CARPETA_DE_TRABAJO};
@@ -43,7 +42,7 @@ pub fn leer_para_comparar(
         .pasadas
         .iter()
         .map(|guardada| {
-            let carpeta = carpeta_del_encargo(&trabajo, &guardada.encargo, guardada.semilla);
+            let carpeta = guardada.carpeta(&trabajo);
             Ok((
                 (guardada.encargo.clone(), guardada.semilla),
                 PasadaParaComparar {
@@ -106,8 +105,12 @@ mod pruebas {
             temperatura: 0.2,
             margen_lineas: 2,
             tiempo_maximo_encargo_segundos: 900,
+            tamano: None,
+            pasadas_pedidas: None,
+            pasadas_segun_el_banco: None,
             maquina_de_comprobacion: None,
             capas_en_gpu: Some(34),
+            reparto: None,
             vram_ocupada_mib: None,
             vram_calculada_mib: None,
             vram_libre_antes_mib: None,
@@ -152,10 +155,11 @@ mod pruebas {
                 ms_entrada: None,
                 ms_generacion: None,
                 entregas: Vec::new(),
+                caidas: Vec::new(),
             }],
         };
         pasadas::guardar(&guardadas, &carpeta).unwrap();
-        let pasada = carpeta_del_encargo(&carpeta.join(CARPETA_DE_TRABAJO), "E01", 42);
+        let pasada = guardadas.pasadas[0].carpeta(&carpeta.join(CARPETA_DE_TRABAJO));
         let ruta = espacio::ruta_de_la_conversacion(&pasada, AGENTE, nombre);
         std::fs::create_dir_all(ruta.parent().unwrap()).unwrap();
         std::fs::write(ruta, conversacion).unwrap();

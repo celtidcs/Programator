@@ -60,6 +60,20 @@ pub enum Cabida {
     ConLaRam { en_tarjeta: u32, en_ram_mib: u64 },
     /// Con un tope de RAM: lo que no cabe en la tarjeta tampoco cabe en el tope.
     NoCabeEnLaRam { necesita_mib: u64, tope_mib: u64 },
+    /// Un modelo de mezcla de expertos con los expertos de sus `expertos` primeras capas en la RAM
+    /// y `en_tarjeta` de sus `total` capas en la tarjeta. Lo de la RAM cabe en ella.
+    ConExpertosEnLaRam {
+        en_tarjeta: u32,
+        total: u32,
+        expertos: u32,
+        en_ram_mib: u64,
+    },
+    /// Ni con los expertos de sus `expertos` primeras capas en la RAM llega a la proporción mínima.
+    InsuficienteConExpertos {
+        en_tarjeta: u32,
+        total: u32,
+        expertos: u32,
+    },
     /// No se pudo calcular, con el motivo.
     NoSeSabe(String),
     /// Con `capas_gpu = "auto"`, una arquitectura cuya memoria Programator no calcula y algo
@@ -73,7 +87,10 @@ impl Cabida {
     pub fn cabe(&self) -> bool {
         matches!(
             self,
-            Cabida::Entero | Cabida::EnParte { .. } | Cabida::ConLaRam { .. }
+            Cabida::Entero
+                | Cabida::EnParte { .. }
+                | Cabida::ConLaRam { .. }
+                | Cabida::ConExpertosEnLaRam { .. }
         )
     }
 }
@@ -146,6 +163,20 @@ pub fn por_que_no_se_puede_usar(
                 en_tarjeta: *en_tarjeta,
                 total: *total,
                 minimo: PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA.minimo_de(*total),
+                expertos_en_la_ram: 0,
+            }),
+        )),
+        Some(Cabida::InsuficienteConExpertos {
+            en_tarjeta,
+            total,
+            expertos,
+        }) => Some(motivo_no_cabe(
+            modelo,
+            Some(CapasQueQuedarian {
+                en_tarjeta: *en_tarjeta,
+                total: *total,
+                minimo: PROPORCION_MINIMA_DE_CAPAS_EN_TARJETA.minimo_de(*total),
+                expertos_en_la_ram: *expertos,
             }),
         )),
         Some(Cabida::Nada) => Some(motivo_no_cabe(modelo, None)),
@@ -234,6 +265,7 @@ mod pruebas {
             assert!(motivo.contains("no con la memoria libre"), "{motivo}");
             assert!(motivo.contains("ram_maxima_mib"), "{motivo}");
             assert!(motivo.contains("expertos_en_cpu = \"auto\""), "{motivo}");
+            assert!(motivo.contains("y en [motor] hay un número"), "{motivo}");
             assert!(motivo.contains("[motor]"), "{motivo}");
             assert!(!motivo.ends_with('.'), "va dentro de otra frase: {motivo}");
         }

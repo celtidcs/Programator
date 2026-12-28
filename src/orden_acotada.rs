@@ -6,6 +6,7 @@
 
 use crate::arbol_de_procesos::{self, AlSoltar, Arbol};
 use crate::plataforma::alias_de_la_tienda::{self, QueLanzar};
+use crate::plataforma::ejecutable_danado::motivo_de_no_lanzarse;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -421,7 +422,7 @@ fn ejecutar(
 
     let mut hijo = match hijo {
         Ok(h) => h,
-        Err(e) => return DesenlaceDeOrden::NoSeLanzo(e.to_string()),
+        Err(e) => return DesenlaceDeOrden::NoSeLanzo(motivo_de_no_lanzarse(&e)),
     };
     if let Err(motivo) = contencion.tras_lanzar(&mut hijo) {
         let _ = hijo.kill();

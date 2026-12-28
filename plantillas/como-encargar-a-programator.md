@@ -355,12 +355,13 @@ fichero suelto no basta — ahí dentro del mismo fichero hay un ejemplo de cóm
 propio que copie la propuesta sobre una copia de tu proyecto real antes de compilar.
 
 **Cada entrega dice también cuánta memoria de la tarjeta costó**, en una línea que empieza por
-`Memoria:` con el modelo, las capas que cupieron en la tarjeta y la memoria libre antes de cargar,
-la que ocupa el motor y la libre al terminar. Si el modelo es de una arquitectura cuya memoria
-Programator no calcula, las capas las decide llama-server al cargar, y en su lugar dice «las capas
-que ajustó llama-server en la tarjeta». Si cupieron menos capas que las que midió el banco, lo
-avisa: el encargo se hizo igual, solo que más despacio. Un mismo modelo puede salir con tres cifras
-de capas distintas, y cada una mide otra cosa. Que no coincidan no es un error:
+`Memoria:` con el modelo, las capas que cupieron en la tarjeta, lo que de ellas va a la RAM, como
+los expertos de un modelo de mezcla, y la memoria libre antes de cargar, la que ocupa el motor y la
+libre al terminar. Si el modelo es de una arquitectura cuya memoria Programator no calcula, las
+capas las decide llama-server al cargar, y en su lugar dice «las capas que ajustó llama-server en la
+tarjeta». Si cupieron menos capas que las que midió el banco con el mismo reparto entre la tarjeta y
+la RAM, lo avisa: el encargo se hizo igual, solo que más despacio. Un mismo modelo puede salir con
+tres cifras de capas distintas, y cada una mide otra cosa. Que no coincidan no es un error:
 
 - la tabla de modelos de esta guía: cuántas cabrían con la tarjeta entera
   para él (la más alta);
@@ -371,19 +372,22 @@ de capas distintas, y cada una mide otra cosa. Que no coincidan no es un error:
 **Un encargo que no se pudo atender no se pierde en silencio.** Si no hay un modelo con el que
 atenderlo (falta su fichero o no cabe en la tarjeta), Programator no lo intenta: te responde en el
 acto con el motivo y te pide que encargues `revisión: buscar`, que busca, descarga y prueba en el
-banco los modelos que caben. La revisión solo se atiende con Programator y tú abiertos en la
-carpeta donde está instalado Programator, donde están sus modelos y su banco; pedida desde otro
-proyecto, te contesta con esa carpeta y no hace nada. Ese encargo queda cerrado: cuando haya modelo, vuelve a pedirlo. Si
-falla por otra causa (el modelo no termina de cargar a tiempo, el motor se cierra, la entrega no
-se puede publicar), queda pendiente y Programator vuelve por él en la vuelta siguiente, antes que
-por los nuevos. Al segundo intento fallido (`[ciclo] intentos_por_encargo`) lo cierra y te
-responde con el motivo: revisa la causa y vuelve a pedirlo.
+banco los modelos que caben. Si el modelo está pero no entero, porque le falta alguna parte o tiene
+un fichero cortado, te dice cómo arreglarlo, que es completarlo o volver a descargarlo. La revisión
+solo se atiende con Programator y tú abiertos en la carpeta donde está instalado Programator, donde
+están sus modelos y su banco; pedida desde otro proyecto, te contesta con esa carpeta y no hace
+nada. Ese encargo queda cerrado: cuando haya modelo, vuelve a pedirlo. Si falla por otra causa (el
+modelo no termina de cargar a tiempo, el motor se cierra, la entrega no se puede publicar), queda
+pendiente y Programator vuelve por él en la vuelta siguiente, antes que por los nuevos. Al segundo
+intento fallido (`[ciclo] intentos_por_encargo`) lo cierra y te responde con el motivo: revisa la
+causa y vuelve a pedirlo.
 
 **`revisión: buscar` repone antes de buscar.** Si en la carpeta de modelos falta algún modelo del
 registro, la respuesta empieza por un bloque `Reposición:`, una línea por modelo: `repuesto` (se
 bajó otra vez y su huella es la que se midió), `sin reponer` (no se pudo, con el motivo), `fuera del
 registro` (faltaba y ya no ganaría nada, así que se marcó retirado) o `sin decidir` (faltaba y no
-tiene cifras que se comparen). Sin modelos que falten, el bloque no sale.
+tiene cifras que se comparen, o ha cambiado el fichero de otro por cuyas notas se retiraría, y otra
+línea dice cuál). Sin modelos que falten, el bloque no sale.
 
 **La tabla de modelos para este equipo.** Cualquiera puede pedirla con `modelos:` como primera
 línea del encargo, desde cualquier proyecto: `Para Programator: modelos:`, sin nada más detrás. No necesita el motor, así que contesta aunque el

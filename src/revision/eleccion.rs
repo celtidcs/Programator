@@ -1,14 +1,24 @@
 //! Qué modelo atiende un encargo, según la clase que pide su línea `Clase:`.
 //!
 //! Puro: recibe el registro, la tarjeta, los ficheros de la carpeta de modelos y la clase pedida,
-//! y no toca disco ni GPU. Usa la misma regla que la revisión (`propuesta::ganadores`), para que
+//! y no toca disco ni GPU. Usa la misma regla que la revisión (`propuesta::comparar`), para que
 //! el modelo que se carga para una clase sea el que la revisión dice que la gana.
 
 use crate::arnes::clase_pedida::ClasePedida;
 use crate::banco::resultados::FilaDeDesempeno;
 use crate::registro::modelo::{EntradaDeModelo, Registro};
 
-use super::propuesta::{ganadores, tiene_fichero, Categoria, Entrada};
+use super::propuesta::{comparar, tiene_fichero, Categoria, Entrada};
+use super::suplente::{suplente, Respaldo};
+
+/// El modelo de la configuración, que es el que atiende lo que no gana ninguno.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeloEnUso<'a> {
+    /// Su nombre, sin extensión.
+    pub nombre: &'a str,
+    /// Si falta su fichero.
+    pub falta: bool,
+}
 
 /// Lo que se decidió y por qué.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,20 +41,48 @@ pub enum Motivo {
     SinGanador(FilaDeDesempeno),
     /// El que mejor la hace, con su nota.
     Ganador { fila: FilaDeDesempeno, nota: f64 },
+    /// Le tocaba al modelo por defecto, `falta` su fichero y lo suple otro.
+    Suplente { falta: String, respaldo: Respaldo },
 }
 
 /// Elige el modelo de un encargo.
 ///
 /// Solo cuentan los modelos aprobados: los del registro medidos en esta tarjeta, sin retirar,
 /// con su fichero en la carpeta de modelos (`en_modelos`, con su tamaño en bytes) y que el motor
-/// instalado carga (`lo_carga`, por el nombre sin extensión).
+/// instalado carga (`lo_carga`, por el nombre sin extensión). `modelo_en_uso` es el de la
+/// configuración: si unas notas salen de otros encargos que las demás, se eligen las que se comparan
+/// con las suyas. Si le toca a él y falta su fichero, atiende su suplente ([`super::suplente`]).
 pub fn elegir_modelo(
     registro: &Registro,
     clase: &ClasePedida,
     tarjeta: Option<&str>,
     en_modelos: &[(String, u64)],
+    modelo_en_uso: Option<ModeloEnUso>,
     lo_carga: &dyn Fn(&str) -> bool,
 ) -> Eleccion {
+    let entrada = tarjeta.map(|tarjeta| Entrada {
+        registro,
+        tarjeta,
+        en_modelos,
+        modelo_en_uso: modelo_en_uso.map(|modelo| modelo.nombre),
+        lo_carga,
+    });
+    let eleccion = elegir_por_clase(clase, entrada.as_ref());
+    let falta = modelo_en_uso.filter(|modelo| modelo.falta && eleccion.modelo.is_none());
+    match falta.zip(entrada.as_ref().and_then(suplente)) {
+        Some((falta, suplente)) => Eleccion {
+            modelo: Some(suplente.nombre),
+            motivo: Motivo::Suplente {
+                falta: falta.nombre.to_string(),
+                respaldo: suplente.respaldo,
+            },
+        },
+        None => eleccion,
+    }
+}
+
+/// El que gana la clase pedida o, si no lo hay, el de por defecto. `entrada`: `None` sin tarjeta.
+fn elegir_por_clase(clase: &ClasePedida, entrada: Option<&Entrada>) -> Eleccion {
     let fila = match clase {
         ClasePedida::Ninguna => return por_defecto(Motivo::SinClase),
         ClasePedida::Desconocida(texto) => {
@@ -52,18 +90,12 @@ pub fn elegir_modelo(
         }
         ClasePedida::Valida(fila) => *fila,
     };
-    let Some(tarjeta) = tarjeta else {
+    let Some(entrada) = entrada else {
         return por_defecto(Motivo::SinTarjeta);
     };
-    // `ganadores` ya deja fuera a los que no tienen fichero o el motor no carga.
-    let (ganadores, _) = ganadores(&Entrada {
-        registro,
-        tarjeta,
-        en_modelos,
-        modelo_en_uso: None,
-        lo_carga,
-    });
-    let vencedor = ganadores
+    // `comparar` ya deja fuera a los que no tienen fichero o el motor no carga.
+    let vencedor = comparar(entrada)
+        .ganadores
         .into_iter()
         .find(|g| g.categoria == Categoria::Clase(fila))
         .and_then(|g| g.ganador);
@@ -145,8 +177,40 @@ mod pruebas {
             &ClasePedida::Valida(FILA),
             Some(TARJETA),
             &ficheros(presentes),
+            None,
             &lo_carga_todo,
         )
+    }
+
+    /// Falta el que está en uso: la clase que gana otro sigue siendo suya, y el suplente, que es el
+    /// que más gana en todo, solo atiende lo demás.
+    #[test]
+    fn el_suplente_no_quita_su_clase_al_que_la_gana() {
+        let registro = Registro {
+            modelo: vec![
+                modelo("a", 1.0),
+                en_fila(modelo("b", 1.0), |c| c.nota = Some(5.0)),
+                modelo("c", 3.0),
+            ],
+        };
+        let con_clase = |clase| {
+            elegir_modelo(
+                &registro,
+                &clase,
+                Some(TARJETA),
+                &ficheros(&["b", "c"]),
+                Some(ModeloEnUso {
+                    nombre: "a",
+                    falta: true,
+                }),
+                &lo_carga_todo,
+            )
+        };
+        let de_su_clase = con_clase(ClasePedida::Valida(FILA));
+        assert_eq!(de_su_clase.modelo.as_deref(), Some("b"));
+        let sin_clase = con_clase(ClasePedida::Ninguna);
+        assert_eq!(sin_clase.modelo.as_deref(), Some("c"));
+        assert!(matches!(sin_clase.motivo, Motivo::Suplente { .. }));
     }
 
     #[test]
@@ -234,6 +298,7 @@ mod pruebas {
                 &ClasePedida::Ninguna,
                 Some(TARJETA),
                 &presentes,
+                None,
                 &lo_carga_todo
             ),
             por_defecto(Motivo::SinClase)
@@ -244,6 +309,7 @@ mod pruebas {
                 &ClasePedida::Desconocida("traducir".into()),
                 Some(TARJETA),
                 &presentes,
+                None,
                 &lo_carga_todo
             ),
             por_defecto(Motivo::ClaseDesconocida("traducir".into()))
@@ -254,6 +320,7 @@ mod pruebas {
                 &ClasePedida::Valida(FILA),
                 None,
                 &presentes,
+                None,
                 &lo_carga_todo
             ),
             por_defecto(Motivo::SinTarjeta)
@@ -300,6 +367,7 @@ mod pruebas {
             &ClasePedida::Valida(FILA),
             Some(TARJETA),
             &ficheros(&["a", "nuevo"]),
+            None,
             &|nombre: &str| nombre != "nuevo",
         );
         assert_eq!(eleccion.modelo.as_deref(), Some("a"));

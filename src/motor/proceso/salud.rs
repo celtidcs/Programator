@@ -3,7 +3,8 @@
 //! Solo mide, no decide: si hay que reutilizar, esperar o arrancar otro lo decide quien llama.
 
 use crate::motor::clave::ClaveDelMotor;
-use crate::motor::url_local;
+use crate::motor::{url_local, ANFITRION_LOCAL};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 /// Qué hay realmente al otro lado de un puerto donde Programator podría reutilizar o arrancar su
@@ -47,7 +48,7 @@ impl std::fmt::Display for EstadoServidor {
 const TIEMPO_SALUD: Duration = Duration::from_secs(2);
 
 /// El código con que `/health` de `llama-server` dice que el modelo todavía se está cargando
-/// (`tools/server/README.md` de llama.cpp: «503 … Loading model»).
+/// (`tools/server/README.md` de llama.cpp: «503 … Loading model»), y `/slots` que no hay sitio.
 const HTTP_SERVICIO_NO_DISPONIBLE: u16 = 503;
 
 /// El código con que `llama-server` rechaza una petición sin clave o con otra
@@ -186,6 +187,34 @@ fn hay_servidor_url_segun(
     }
 }
 
+/// Si alguien acepta conexiones en el puerto de `url_base`. No dice si contesta: la conexión la
+/// acepta el sistema aunque el proceso esté parado o el equipo muy cargado, y deja de aceptarla en
+/// cuanto el proceso termina.
+pub fn alguien_escucha(url_base: &str) -> bool {
+    puerto_de(url_base)
+        .and_then(|puerto| (ANFITRION_LOCAL, puerto).to_socket_addrs().ok()?.next())
+        .is_some_and(|direccion| TcpStream::connect_timeout(&direccion, TIEMPO_SALUD).is_ok())
+}
+
+/// Si el motor de `url_base` no puede empezar otra petición todavía. Lo contesta entre un lote y
+/// el siguiente, porque la pregunta va por la misma cola que las respuestas (`get_slots`,
+/// `server-context.cpp:5846` de b13368): si no contesta en `TIEMPO_SALUD`, está a mitad de uno. Si
+/// contesta otra cosa, como un motor arrancado con `--no-slots`, no se sabe y no se espera.
+pub fn sin_sitio_libre(url_base: &str, clave: Option<&ClaveDelMotor>) -> bool {
+    let base = url_base.trim_end_matches('/');
+    if !es_de_este_usuario(base) {
+        return false;
+    }
+    let mut peticion = agente_de_salud().get(&format!("{base}{}", crate::motor::RUTA_SITIO_LIBRE));
+    if let Some(clave) = clave {
+        peticion = peticion.header(CABECERA_DE_LA_CLAVE, &clave.cabecera());
+    }
+    matches!(
+        peticion.call(),
+        Err(ureq::Error::StatusCode(HTTP_SERVICIO_NO_DISPONIBLE) | ureq::Error::Timeout(_))
+    )
+}
+
 /// ¿Qué hay escuchando en `puerto`?
 ///
 /// Antes solo comprobaba que algo aceptara la conexión TCP, y eso basta para confundir cualquier
@@ -214,6 +243,7 @@ pub fn hay_servidor(puerto: u16, clave: Option<&ClaveDelMotor>) -> EstadoServido
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::motor::{Motor, MotorLlama};
 
     /// El puerto sale del final de la URL base; sin él no hay puerto.
     #[test]
@@ -345,6 +375,44 @@ mod pruebas {
             hilo.join().unwrap(),
             ["GET /health HTTP/1.1", "GET /props HTTP/1.1"]
         );
+    }
+
+    /// Un motor que no contesta no es uno que se ha cerrado: en el primero la conexión entra.
+    #[test]
+    fn un_motor_callado_sigue_escuchando_y_uno_cerrado_no() {
+        let callado = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut motor = MotorLlama::nuevo(&url_local(callado.local_addr().unwrap().port()), "m");
+        assert_eq!(motor.comprobar_salud(), EstadoServidor::NoDisponible);
+        assert!(motor.sigue_escuchando());
+
+        let nadie = crate::red::puerto_sin_escucha::PuertoSinEscucha::reservar();
+        assert!(!MotorLlama::nuevo(&url_local(nadie.numero()), "m").sigue_escuchando());
+    }
+
+    /// Está ocupado si dice que no hay sitio o si no contesta porque está a mitad de un lote; si no
+    /// sabe decirlo, no se le espera.
+    #[test]
+    fn el_motor_esta_ocupado_si_no_hay_sitio_o_si_no_contesta() {
+        for (codigo, ocupado) in [(503, true), (200, false), (501, false), (404, false)] {
+            let (puerto, hilo) =
+                servidor_de_prueba_que_responde(respuesta_http(codigo, "Algo", "{}"));
+            assert_eq!(
+                MotorLlama::nuevo(&url_local(puerto), "m").ocupado(),
+                ocupado,
+                "{codigo}"
+            );
+            assert_eq!(
+                hilo.join().unwrap(),
+                ["GET /slots?fail_on_no_slot=1 HTTP/1.1"]
+            );
+        }
+
+        let (puerto, hilo) = servidor_de_prueba_con_secuencia(vec![String::new()]);
+        assert!(sin_sitio_libre(&url_local(puerto), None), "callado");
+        hilo.join().unwrap();
+
+        let nadie = crate::red::puerto_sin_escucha::PuertoSinEscucha::reservar();
+        assert!(!sin_sitio_libre(&url_local(nadie.numero()), None));
     }
 
     #[test]

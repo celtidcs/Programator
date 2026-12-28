@@ -52,8 +52,13 @@ pub struct Encargo {
 }
 
 /// El encargo para el hilo; `None` con `[actualizaciones] motor = "nunca"`, sin motor configurado
-/// o con una versión de Programator que no se entiende: entonces no se consulta nada.
-pub fn encargo(config: &Config, programator: &'static str) -> Option<Encargo> {
+/// o con una versión de Programator que no se entiende: entonces no se consulta nada. `compilacion` es la
+/// que dijo el motor, que solo hace falta si no tiene ficha.
+pub fn encargo_con_la_compilacion(
+    config: &Config,
+    programator: &'static str,
+    compilacion: Option<NumeroDeCompilacion>,
+) -> Option<Encargo> {
     if config.actualizaciones.motor == ModoDelMotor::Nunca {
         return None;
     }
@@ -61,11 +66,17 @@ pub fn encargo(config: &Config, programator: &'static str) -> Option<Encargo> {
     Some(Encargo {
         modo: config.actualizaciones.motor,
         programator,
-        motor: motor_del_equipo(config)?,
+        motor: motor_del_equipo(config, compilacion)?,
         espera_de_la_descarga: Duration::from_secs(config.revision.tiempo_espera_segundos),
         margen: margen_de_una_descarga_en_curso(config),
         reloj: SystemTime::now,
     })
+}
+
+/// El encargo con un motor que tiene su ficha, el de casi todas las pruebas.
+#[cfg(test)]
+pub(super) fn encargo(config: &Config, programator: &'static str) -> Option<Encargo> {
+    encargo_con_la_compilacion(config, programator, None)
 }
 
 /// El trabajo del hilo y el canal por el que llega la línea de la terminal. `avisar` cuenta el

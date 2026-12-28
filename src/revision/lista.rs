@@ -68,6 +68,7 @@ mod pruebas {
             licencia: licencia.map(str::to_string),
             ultima_modificacion: Some("2026-11-01T10:00:00.000Z".into()),
             descargas: Some(31_173),
+            partes: None,
         }
     }
 

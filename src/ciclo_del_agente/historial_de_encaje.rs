@@ -5,6 +5,7 @@ use super::informe_de_arranque::EncajeDelArranque;
 use crate::VERSION;
 use programator::arnes::espacio;
 use programator::config::Config;
+use programator::motor::encaje::RepartoMedido;
 use programator::motor::encaje_historico;
 use std::path::Path;
 
@@ -23,6 +24,7 @@ pub(super) fn registrar_el_encaje(carpeta: &Path, config: &Config, encaje: &Enca
         contexto: config.motor.contexto,
         capas_en_gpu,
         capas_totales: encaje.capas_totales,
+        reparto: &RepartoMedido::de(&config.motor, encaje.en_cpu),
         version: VERSION,
     });
     let ruta = espacio::ruta_del_encaje_historico(carpeta, &config.agente.nombre);

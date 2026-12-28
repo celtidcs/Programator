@@ -621,7 +621,7 @@ bytes = 594373580
 version = "b13368"
 fecha = "2026-12-16"
 programator = "1.6.0"
-tambien_comprobada_con = ["1.7.0"]
+tambien_comprobada_con = ["1.7.0", "1.8.0"]
 arquitecturas = [
     "clip",
     "llama",

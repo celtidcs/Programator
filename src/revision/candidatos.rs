@@ -11,30 +11,43 @@ use serde::{Deserialize, Serialize};
 
 use super::catalogo::{DetalleDeRepositorio, FicheroDelRepositorio};
 use super::config::ConfigRevision;
+use super::juegos_del_repositorio::partes_de;
 use super::motor_del_equipo::MotorDelEquipo;
 use super::propuesta::tiene_fichero;
-use super::tabla::lista::ModeloGuardado;
+use super::tabla::lista::{EnFicheros, FicheroGuardado, ModeloGuardado, PartesGuardadas};
 use super::{BYTES_POR_MIB, FORMATO_DEL_DIA, LARGO_DE_LA_FECHA};
+use crate::motor::partes::{agrupar, es_parte, LoAbre};
 use crate::registro::modelo::Registro;
 
-/// Los proyectores de visión (`mmproj-…`) también son GGUF y llevan cuantización en el nombre,
-/// pero no son un modelo que se pueda cargar solo.
-const PREFIJO_DE_PROYECTOR: &str = "mmproj";
-/// Las cabezas que acompañan al modelo para adelantar tokens, que no se cargan solas:
-/// - de predicción de varios tokens: `MTP/mtp-Qwen3.8-27B-Q4_0.gguf`, en `unsloth/Qwen3.8-27B-GGUF`;
-/// - de borrador para la decodificación especulativa: `eagle3-gpt-oss-20b-Q8_0.gguf`, en
+/// Con qué palabra empieza el nombre de lo que acompaña a un modelo y no se carga solo, aunque sea un
+/// GGUF y lleve cuantización en el nombre:
+/// - los proyectores de visión: `mmproj-F16.gguf`;
+/// - las cabezas de predicción de varios tokens: `MTP/mtp-Qwen3.8-27B-Q4_0.gguf`, en
+///   `unsloth/Qwen3.8-27B-GGUF`;
+/// - los borradores para la decodificación especulativa: `eagle3-gpt-oss-20b-Q8_0.gguf`, en
 ///   `ggml-org/gpt-oss-20b-GGUF`; `dflash-gemma-4-26B-A4B-it-Q8_0.gguf`, en
 ///   `ggml-org/gemma-4-26B-A4B-it-GGUF`; `dspark-Inkling-2-Mini-Q8_0.gguf`, en
-///   `unsloth/Inkling-2-Mini-GGUF`. Las tres salieron como candidatos en las pruebas
-///   manuales de la 1.4.0, con menos de 1 GiB siendo de modelos de 20 000 a 120 000 millones de parámetros.
-const PREFIJOS_DE_CABEZAS: [&str; 4] = ["mtp-", "eagle3-", "dflash-", "dspark-"];
+///   `unsloth/Inkling-2-Mini-GGUF`; `dfly-Hy4.1-flash-Q8_0.gguf`, en
+///   `ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF`. Pesan menos de 1 GiB siendo de modelos de 20 000 a
+///   120 000 millones de parámetros;
+/// - los adaptadores: `lora/Lora-bf16.gguf`, en `ibm-granite/granitelib-rag-r1.0`.
+///
+/// Detrás del principio no se miran: un modelo entero puede llevar `MTP` o `lora` en su nombre.
+const PALABRAS_DE_ACOMPANANTES: [&str; 7] = [
+    "mmproj", "mtp", "eagle3", "dflash", "dspark", "dfly", "lora",
+];
+/// Las que lo dicen en cualquier parte del nombre: las tablas de memoria que van en un fichero aparte
+/// (`ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf`, en `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`;
+/// `Hy4.1-flash-Engram-BF16.gguf`) y los datos con que se cuantiza (`Qwen3.8-27B-imatrix.gguf`, en
+/// `bartowski/Qwen3.8-27B-GGUF`).
+///
+/// Se comprobó el 27/12/2026 con los GGUF de los 442 repositorios con más likes de las procedencias de
+/// fábrica y de ISTA-DASLab: entre los que llevan una de las cuantizaciones de fábrica, estas palabras
+/// dejan fuera de más dos, el `dfly` y el `ngram`, y ningún modelo.
+const PALABRAS_DE_TABLAS_Y_DATOS: [&str; 3] = ["ngram", "engram", "imatrix"];
 /// Las subcarpetas donde los repositorios dejan el modelo sin cuantizar, en minúsculas
 /// (`BF16/Qwen3.8-27B-BF16-00001-of-00002.gguf`, en el mismo repositorio).
 const CARPETAS_DE_PRECISION_COMPLETA: [&str; 3] = ["bf16", "f16", "f32"];
-/// Un modelo partido se reparte en ficheros `-00001-of-00003.gguf`: el número de la parte y el
-/// total, de cinco cifras cada uno, como los numera `llama-gguf-split`.
-const SEPARADOR_DE_PARTES: &str = "-of-";
-const CIFRAS_DEL_NUMERO_DE_PARTE: usize = 5;
 
 /// Las huellas del registro, en dos grupos: las que descartan «ya en el registro» y las de los
 /// modelos que faltan, que descartan con su propio motivo.
@@ -83,6 +96,8 @@ pub struct Criterios<'a> {
     pub huellas: &'a HuellasDelRegistro,
     /// Los nombres de los ficheros que hay en `modelos/` y no están en el registro.
     pub ficheros_en_modelos: &'a BTreeSet<String>,
+    /// Si un nombre y el de uno de esos ficheros abren el mismo en `modelos/`.
+    pub abren_el_mismo: LoAbre<'a>,
     pub hoy: Dia,
     /// El motor instalado: un modelo cuya arquitectura no carga no se propone probar.
     pub motor: &'a MotorDelEquipo,
@@ -131,16 +146,19 @@ pub fn cabe_en_la_tarjeta_mib(tarjeta: &LaTarjeta) -> u64 {
         .saturating_sub(tarjeta.reserva_mib)
 }
 
-/// Un fichero que se puede descargar, con lo que hace falta para decidirlo y para descargarlo.
+/// Un modelo que se puede descargar, con lo que hace falta para decidirlo y para descargarlo.
 /// Es también cada entrada de `candidatos.toml` (`lista`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FicheroCandidato {
     pub repositorio: String,
+    /// El fichero o, si está partido, el de su primera parte.
     pub fichero: String,
     pub cuantizacion: String,
-    /// En bytes. Siempre está en los candidatos; puede faltar en un ya descargado.
+    /// En bytes, el de todas sus partes. Siempre está en los candidatos; puede faltar en un ya
+    /// descargado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tamano: Option<u64>,
+    /// La del fichero o, si está partido, la del conjunto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub huella_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +167,21 @@ pub struct FicheroCandidato {
     pub ultima_modificacion: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descargas: Option<u64>,
+    /// Sus ficheros por orden, si está partido en varios.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partes: Option<Vec<FicheroDelRepositorio>>,
+}
+
+impl From<FicheroCandidato> for FicheroGuardado {
+    fn from(candidato: FicheroCandidato) -> Self {
+        Self {
+            nombre: candidato.fichero,
+            cuantizacion: candidato.cuantizacion,
+            tamano: candidato.tamano,
+            huella_sha256: candidato.huella_sha256,
+            partes: candidato.partes.map(PartesGuardadas::Detalle),
+        }
+    }
 }
 
 /// Por qué un fichero, o un repositorio entero, se queda fuera.
@@ -165,8 +198,10 @@ pub enum MotivoDeDescarte {
     /// Su huella es la de un modelo del registro cuyo fichero falta: ya está medido, y probarlo
     /// otra vez serían horas de banco para nada.
     RegistradoSinFichero,
-    /// Está repartido en varios ficheros, y el motor y el lector GGUF trabajan con uno.
-    Partido { partes: usize },
+    /// Está partido y al repositorio le falta alguna parte: así no lo carga el motor.
+    PartidoIncompleto { que_le_pasa: String },
+    /// Está partido y la tabla, de una versión anterior, no dice cuáles son sus partes.
+    PartidoSinDetalle { partes: usize },
     /// El repositorio no tiene ningún fichero de las cuantizaciones que interesan.
     SinCuantizacion,
     /// El motor instalado no carga su arquitectura, según la da Hugging Face: no se evalúa, ni se
@@ -192,30 +227,18 @@ pub struct Clasificacion {
     pub ya_descargados: Vec<FicheroCandidato>,
 }
 
-/// Lo que da un repositorio para una cuantización.
-pub(crate) enum Eleccion<'a> {
-    Entero(&'a FicheroDelRepositorio),
-    Partido {
-        primera: &'a FicheroDelRepositorio,
-        partes: usize,
-        tamano: Option<u64>,
-    },
-}
-
 /// Clasifica cada fichero de cada repositorio, uno por cuantización y en el orden de la lista.
 pub fn clasificar(detalles: &[DetalleDeRepositorio], criterios: &Criterios) -> Clasificacion {
     let mut clasificacion = Clasificacion::default();
     for detalle in detalles {
-        let elecciones = criterios
+        let elegidos: Vec<FicheroGuardado> = criterios
             .config
             .cuantizaciones
             .iter()
-            .filter_map(|cuantizacion| {
-                elegir(&detalle.ficheros, cuantizacion).map(|e| (cuantizacion.as_str(), e))
-            })
+            .filter_map(|cuantizacion| elegir(&detalle.ficheros, cuantizacion))
             .collect();
         // El detalle de un repositorio no trae su arquitectura: el motor no se mira aquí.
-        clasificar_repositorio(detalle, None, elecciones, criterios, &mut clasificacion);
+        clasificar_repositorio(detalle, None, &elegidos, criterios, &mut clasificacion);
     }
     clasificacion
 }
@@ -225,27 +248,10 @@ pub fn clasificar(detalles: &[DetalleDeRepositorio], criterios: &Criterios) -> C
 pub fn clasificar_la_tabla(modelos: &[ModeloGuardado], criterios: &Criterios) -> Clasificacion {
     let mut clasificacion = Clasificacion::default();
     for modelo in modelos {
-        let detalle = detalle_de(modelo);
-        let elecciones = modelo
-            .ficheros
-            .iter()
-            .zip(&detalle.ficheros)
-            .map(|(guardado, fichero)| {
-                let eleccion = match guardado.partes {
-                    None => Eleccion::Entero(fichero),
-                    Some(partes) => Eleccion::Partido {
-                        primera: fichero,
-                        partes,
-                        tamano: guardado.tamano,
-                    },
-                };
-                (guardado.cuantizacion.as_str(), eleccion)
-            })
-            .collect();
         clasificar_repositorio(
-            &detalle,
+            &detalle_de(modelo),
             modelo.arquitectura.as_deref(),
-            elecciones,
+            &modelo.ficheros,
             criterios,
             &mut clasificacion,
         );
@@ -253,36 +259,40 @@ pub fn clasificar_la_tabla(modelos: &[ModeloGuardado], criterios: &Criterios) ->
     clasificacion
 }
 
-/// Un repositorio de la tabla como el detalle que da Hugging Face, con sus ficheros elegidos en
-/// el orden de la tabla. De uno partido queda la primera parte, con el tamaño de todas.
+/// Un repositorio de la tabla como el detalle que da Hugging Face, con los ficheros de los modelos
+/// elegidos en el orden de la tabla. De uno partido, todas sus partes; si la tabla es de una versión
+/// anterior, solo la primera, con el tamaño de todas y sin huella.
 pub fn detalle_de(modelo: &ModeloGuardado) -> DetalleDeRepositorio {
     DetalleDeRepositorio {
         id: modelo.repositorio.clone(),
         ultima_modificacion: modelo.ultima_modificacion.clone(),
         descargas: modelo.descargas,
         licencia: modelo.licencia.clone(),
-        ficheros: modelo
-            .ficheros
-            .iter()
-            .map(|guardado| FicheroDelRepositorio {
-                nombre: guardado.nombre.clone(),
-                tamano: guardado.tamano,
-                huella_sha256: guardado.huella_sha256.clone(),
-            })
-            .collect(),
+        ficheros: modelo.ficheros.iter().flat_map(ficheros_de).collect(),
     }
 }
 
-/// Clasifica los ficheros elegidos de un repositorio. `arquitectura`: la que da Hugging Face, si
-/// se sabe.
+fn ficheros_de(guardado: &FicheroGuardado) -> Vec<FicheroDelRepositorio> {
+    match &guardado.partes {
+        Some(PartesGuardadas::Detalle(partes)) => partes.clone(),
+        None | Some(PartesGuardadas::SinDetalle(_)) => vec![FicheroDelRepositorio {
+            nombre: guardado.nombre.clone(),
+            tamano: guardado.tamano,
+            huella_sha256: guardado.huella_sha256.clone(),
+        }],
+    }
+}
+
+/// Clasifica los modelos elegidos de un repositorio. `arquitectura`: la que da Hugging Face, si se
+/// sabe.
 fn clasificar_repositorio(
     detalle: &DetalleDeRepositorio,
     arquitectura: Option<&str>,
-    elecciones: Vec<(&str, Eleccion)>,
+    elegidos: &[FicheroGuardado],
     criterios: &Criterios,
     clasificacion: &mut Clasificacion,
 ) {
-    if elecciones.is_empty() {
+    if elegidos.is_empty() {
         clasificacion.descartados.push(Descartado {
             repositorio: detalle.id.clone(),
             fichero: None,
@@ -291,113 +301,139 @@ fn clasificar_repositorio(
         });
         return;
     }
-    let en_plazo = esta_en_plazo(
-        detalle.ultima_modificacion.as_deref(),
-        criterios.config.modificados_en_los_ultimos_dias,
-        criterios.hoy,
-    );
-    let no_lo_carga = criterios.motor.lo_que_no_carga(arquitectura, None);
-    for (cuantizacion, eleccion) in elecciones {
-        let fichero = match eleccion {
-            Eleccion::Entero(fichero) => fichero,
-            Eleccion::Partido {
-                primera,
-                partes,
-                tamano,
-            } => {
-                let motivo = if en_plazo {
-                    MotivoDeDescarte::Partido { partes }
-                } else {
-                    fuera_de_plazo(detalle)
-                };
+    let del_repositorio = DelRepositorio {
+        en_plazo: esta_en_plazo(
+            detalle.ultima_modificacion.as_deref(),
+            criterios.config.modificados_en_los_ultimos_dias,
+            criterios.hoy,
+        ),
+        ultima_modificacion: detalle.ultima_modificacion.as_deref(),
+        no_lo_carga: criterios
+            .motor
+            .lo_que_no_carga(arquitectura, None)
+            .map(|no_lo_carga| no_lo_carga.aviso),
+    };
+    for elegido in elegidos {
+        match lo_que_es(elegido, &del_repositorio, criterios) {
+            Ok(QueEs::Candidato) => clasificacion.candidatos.push(candidato(detalle, elegido)),
+            Ok(QueEs::YaDescargado) => {
                 clasificacion
-                    .descartados
-                    .push(descarte(detalle, primera, tamano, motivo));
-                continue;
+                    .ya_descargados
+                    .push(candidato(detalle, elegido));
             }
-        };
-        if esta_registrado(fichero, &criterios.huellas.registradas) {
-            let motivo = MotivoDeDescarte::YaRegistrado;
-            clasificacion
-                .descartados
-                .push(descarte(detalle, fichero, fichero.tamano, motivo));
-        } else if esta_registrado(fichero, &criterios.huellas.sin_fichero) {
-            let motivo = MotivoDeDescarte::RegistradoSinFichero;
-            clasificacion
-                .descartados
-                .push(descarte(detalle, fichero, fichero.tamano, motivo));
-        } else if let Some(no_lo_carga) = &no_lo_carga {
-            let motivo = MotivoDeDescarte::ElMotorNoLoCarga {
-                aviso: no_lo_carga.aviso.clone(),
-            };
-            clasificacion
-                .descartados
-                .push(descarte(detalle, fichero, fichero.tamano, motivo));
-        } else if esta_en_modelos(fichero, criterios.ficheros_en_modelos) {
-            clasificacion.ya_descargados.push(candidato(
-                detalle,
-                fichero,
-                cuantizacion,
-                fichero.tamano,
-            ));
-        } else if !en_plazo {
-            let motivo = fuera_de_plazo(detalle);
-            clasificacion
-                .descartados
-                .push(descarte(detalle, fichero, fichero.tamano, motivo));
-        } else {
-            match decidir_si_cabe(fichero.tamano, criterios) {
-                Ok(tamano) => clasificacion.candidatos.push(candidato(
-                    detalle,
-                    fichero,
-                    cuantizacion,
-                    Some(tamano),
-                )),
-                Err(motivo) => clasificacion.descartados.push(descarte(
-                    detalle,
-                    fichero,
-                    fichero.tamano,
-                    motivo,
-                )),
-            }
+            Err(motivo) => clasificacion.descartados.push(Descartado {
+                repositorio: detalle.id.clone(),
+                fichero: Some(elegido.nombre.clone()),
+                tamano: elegido.tamano,
+                motivo,
+            }),
         }
     }
 }
 
-/// El fichero entero de una cuantización y, si no lo hay, sus partes.
-pub(crate) fn elegir<'a>(
-    ficheros: &'a [FicheroDelRepositorio],
+/// Lo que vale para todos los modelos de un repositorio.
+struct DelRepositorio<'a> {
+    en_plazo: bool,
+    ultima_modificacion: Option<&'a str>,
+    /// El aviso, si el motor instalado no carga su arquitectura.
+    no_lo_carga: Option<String>,
+}
+
+impl DelRepositorio<'_> {
+    fn comprobar_el_plazo(&self) -> Result<(), MotivoDeDescarte> {
+        if self.en_plazo {
+            return Ok(());
+        }
+        Err(MotivoDeDescarte::FueraDePlazo {
+            ultima_modificacion: self.ultima_modificacion.map(str::to_string),
+        })
+    }
+}
+
+/// Lo que no se descarta.
+enum QueEs {
+    Candidato,
+    YaDescargado,
+}
+
+/// En qué queda un modelo elegido o por qué se descarta.
+fn lo_que_es(
+    elegido: &FicheroGuardado,
+    del_repositorio: &DelRepositorio,
+    criterios: &Criterios,
+) -> Result<QueEs, MotivoDeDescarte> {
+    // Sin todas sus partes no hay huella ni peso con que decidir nada más.
+    let sin_todas = match elegido.en_ficheros() {
+        EnFicheros::Incompleto(que_le_pasa) => {
+            Some(MotivoDeDescarte::PartidoIncompleto { que_le_pasa })
+        }
+        EnFicheros::SinDetalle(partes) => Some(MotivoDeDescarte::PartidoSinDetalle { partes }),
+        EnFicheros::Uno | EnFicheros::Partido(_) => None,
+    };
+    if let Some(motivo) = sin_todas {
+        del_repositorio.comprobar_el_plazo()?;
+        return Err(motivo);
+    }
+    if esta_registrado(elegido, &criterios.huellas.registradas) {
+        return Err(MotivoDeDescarte::YaRegistrado);
+    }
+    if esta_registrado(elegido, &criterios.huellas.sin_fichero) {
+        return Err(MotivoDeDescarte::RegistradoSinFichero);
+    }
+    if let Some(aviso) = &del_repositorio.no_lo_carga {
+        return Err(MotivoDeDescarte::ElMotorNoLoCarga {
+            aviso: aviso.clone(),
+        });
+    }
+    if esta_en_modelos(elegido, criterios) {
+        return Ok(QueEs::YaDescargado);
+    }
+    del_repositorio.comprobar_el_plazo()?;
+    comprobar_que_cabe(elegido.tamano, criterios)?;
+    Ok(QueEs::Candidato)
+}
+
+/// Lo que da un repositorio para una cuantización: el modelo en un solo fichero y, si no lo hay, el
+/// partido con todas sus partes. De uno al que le faltan, las que hay, para poder decirlo.
+pub(crate) fn elegir(
+    ficheros: &[FicheroDelRepositorio],
     cuantizacion: &str,
-) -> Option<Eleccion<'a>> {
+) -> Option<FicheroGuardado> {
     let de_la_cuantizacion: Vec<&FicheroDelRepositorio> = ficheros
         .iter()
         .filter(|f| es_modelo(&f.nombre) && lleva_la_cuantizacion(&f.nombre, cuantizacion))
         .collect();
     if let Some(entero) = de_la_cuantizacion.iter().find(|f| !es_parte(&f.nombre)) {
-        return Some(Eleccion::Entero(entero));
+        return Some(FicheroGuardado::entero(entero, cuantizacion));
     }
-    let partes: Vec<&FicheroDelRepositorio> = de_la_cuantizacion
+    let agrupados = agrupar(de_la_cuantizacion.iter().map(|f| f.nombre.as_str()));
+    let completos = || agrupados.juegos.iter().filter(|j| j.esta_completo());
+    let juego = completos()
+        .find(|juego| !juego.esta_partido())
+        .or_else(|| completos().next())
+        .or(agrupados.juegos.first())?;
+    let partes: Vec<FicheroDelRepositorio> = partes_de(juego, de_la_cuantizacion.iter().copied())
         .into_iter()
-        .filter(|f| es_parte(&f.nombre))
+        .cloned()
         .collect();
-    let primera = partes.first()?;
-    Some(Eleccion::Partido {
-        primera,
-        partes: partes.len(),
-        tamano: partes.iter().map(|f| f.tamano).sum(),
-    })
+    match &partes[..] {
+        // De una sola parte: ese fichero es el modelo entero.
+        [unica] if juego.esta_completo() => Some(FicheroGuardado::entero(unica, cuantizacion)),
+        _ => FicheroGuardado::partido(partes, cuantizacion),
+    }
 }
 
-/// Un GGUF que se carga solo: ni un proyector de visión, ni una cabeza de predicción múltiple, ni
-/// lo que está en una subcarpeta de precisión completa.
+/// Un GGUF que se carga solo: ni algo que acompaña a un modelo, ni lo que está en una subcarpeta de
+/// precisión completa.
 fn es_modelo(nombre: &str) -> bool {
     let minusculas = nombre.to_ascii_lowercase();
     let (carpetas, fichero) = minusculas.rsplit_once('/').unwrap_or(("", &minusculas));
+    let en_palabras = |texto| str::split(texto, |c: char| !c.is_ascii_alphanumeric());
     crate::motor::fichero_de_modelo::es_gguf(&minusculas)
-        && !fichero.starts_with(PREFIJO_DE_PROYECTOR)
-        && !PREFIJOS_DE_CABEZAS
-            .iter()
-            .any(|prefijo| fichero.starts_with(prefijo))
+        && !en_palabras(fichero)
+            .take(1)
+            .any(|palabra| PALABRAS_DE_ACOMPANANTES.contains(&palabra))
+        && !en_palabras(&minusculas).any(|palabra| PALABRAS_DE_TABLAS_Y_DATOS.contains(&palabra))
         && !carpetas
             .split('/')
             .any(|carpeta| CARPETAS_DE_PRECISION_COMPLETA.contains(&carpeta))
@@ -416,23 +452,6 @@ fn lleva_la_cuantizacion(nombre: &str, cuantizacion: &str) -> bool {
     })
 }
 
-/// `…-00001-of-00003.gguf`.
-fn es_parte(nombre: &str) -> bool {
-    let minusculas = nombre.to_ascii_lowercase();
-    let Some(base) = crate::motor::fichero_de_modelo::nombre_sin_extension(&minusculas) else {
-        return false;
-    };
-    let Some((izquierda, total)) = base.rsplit_once(SEPARADOR_DE_PARTES) else {
-        return false;
-    };
-    let Some((_, parte)) = izquierda.rsplit_once('-') else {
-        return false;
-    };
-    [parte, total]
-        .iter()
-        .all(|n| n.len() == CIFRAS_DEL_NUMERO_DE_PARTE && n.bytes().all(|b| b.is_ascii_digit()))
-}
-
 /// Modificado en los últimos `dias` días, contando el día del borde. 0 quita el filtro; sin
 /// fecha no se puede decir que esté en plazo.
 fn esta_en_plazo(ultima_modificacion: Option<&str>, dias: u32, hoy: Dia) -> bool {
@@ -448,72 +467,58 @@ fn esta_en_plazo(ultima_modificacion: Option<&str>, dias: u32, hoy: Dia) -> bool
     hoy.duration_since(fecha) <= crate::calendario::dias(i64::from(dias))
 }
 
-fn esta_registrado(fichero: &FicheroDelRepositorio, huellas: &BTreeSet<String>) -> bool {
-    fichero
+fn esta_registrado(elegido: &FicheroGuardado, huellas: &BTreeSet<String>) -> bool {
+    elegido
         .huella_sha256
         .as_deref()
         .is_some_and(|huella| huellas.iter().any(|h| h.eq_ignore_ascii_case(huella)))
 }
 
-/// Por el nombre, sin distinguir mayúsculas, como los compara el sistema de ficheros de Windows.
-fn esta_en_modelos(fichero: &FicheroDelRepositorio, en_modelos: &BTreeSet<String>) -> bool {
-    en_modelos
+/// Por el nombre, sin distinguir las mayúsculas ASCII ni las demás si el sistema abre el mismo fichero,
+/// y sin la carpeta del repositorio: en la de modelos no se entra en subcarpetas.
+fn esta_en_modelos(elegido: &FicheroGuardado, criterios: &Criterios) -> bool {
+    let nombre = elegido
+        .nombre
+        .rsplit_once('/')
+        .map_or(elegido.nombre.as_str(), |(_, nombre)| nombre);
+    criterios
+        .ficheros_en_modelos
         .iter()
-        .any(|nombre| nombre.eq_ignore_ascii_case(&fichero.nombre))
+        .any(|m| m.eq_ignore_ascii_case(nombre) || (criterios.abren_el_mismo)(nombre, m))
 }
 
-/// El tamaño, si el fichero más la reserva cabe en la VRAM menos el margen; si no, el motivo.
-fn decidir_si_cabe(tamano: Option<u64>, criterios: &Criterios) -> Result<u64, MotivoDeDescarte> {
+/// Si el modelo más la reserva cabe en la VRAM menos el margen; si no, el motivo.
+fn comprobar_que_cabe(tamano: Option<u64>, criterios: &Criterios) -> Result<(), MotivoDeDescarte> {
     let tamano = tamano.ok_or(MotivoDeDescarte::SinTamano)?;
     let cabe = criterios.cabe_mib().saturating_mul(BYTES_POR_MIB);
     if tamano <= cabe {
-        Ok(tamano)
+        Ok(())
     } else {
         Err(MotivoDeDescarte::NoCabe { tamano, cabe })
     }
 }
 
-fn fuera_de_plazo(detalle: &DetalleDeRepositorio) -> MotivoDeDescarte {
-    MotivoDeDescarte::FueraDePlazo {
-        ultima_modificacion: detalle.ultima_modificacion.clone(),
-    }
-}
-
-fn descarte(
-    detalle: &DetalleDeRepositorio,
-    fichero: &FicheroDelRepositorio,
-    tamano: Option<u64>,
-    motivo: MotivoDeDescarte,
-) -> Descartado {
-    Descartado {
-        repositorio: detalle.id.clone(),
-        fichero: Some(fichero.nombre.clone()),
-        tamano,
-        motivo,
-    }
-}
-
-fn candidato(
-    detalle: &DetalleDeRepositorio,
-    fichero: &FicheroDelRepositorio,
-    cuantizacion: &str,
-    tamano: Option<u64>,
-) -> FicheroCandidato {
+fn candidato(detalle: &DetalleDeRepositorio, elegido: &FicheroGuardado) -> FicheroCandidato {
     FicheroCandidato {
         repositorio: detalle.id.clone(),
-        fichero: fichero.nombre.clone(),
-        cuantizacion: cuantizacion.to_string(),
-        tamano,
-        huella_sha256: fichero.huella_sha256.clone(),
+        fichero: elegido.nombre.clone(),
+        cuantizacion: elegido.cuantizacion.clone(),
+        tamano: elegido.tamano,
+        huella_sha256: elegido.huella_sha256.clone(),
         licencia: detalle.licencia.clone(),
         ultima_modificacion: detalle.ultima_modificacion.clone(),
         descargas: detalle.descargas,
+        partes: match elegido.en_ficheros() {
+            EnFicheros::Partido(partes) => Some(partes.to_vec()),
+            _ => None,
+        },
     }
 }
 
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::motor::partes::letra_por_letra;
     use crate::registro::modelo::pruebas::entrada_de_ejemplo;
     use crate::registro::modelo::EntradaDeModelo;
     use crate::revision::catalogo::leer_detalle;
@@ -577,6 +582,7 @@ mod pruebas {
                 ram_mib: None,
                 huellas,
                 ficheros_en_modelos: &modelos,
+                abren_el_mismo: &letra_por_letra,
                 hoy: hoy(),
                 motor: &MotorDelEquipo::del_binario(None),
             },
@@ -611,6 +617,7 @@ mod pruebas {
                 ram_mib: None,
                 huellas: &huellas,
                 ficheros_en_modelos: &modelos,
+                abren_el_mismo: &letra_por_letra,
                 hoy: hoy(),
                 motor: &motor,
             },
@@ -648,6 +655,7 @@ mod pruebas {
             ram_mib,
             huellas: &huellas,
             ficheros_en_modelos: &modelos,
+            abren_el_mismo: &letra_por_letra,
             hoy: hoy(),
             motor: &sin_motor,
         };
@@ -879,6 +887,38 @@ mod pruebas {
         assert!(huellas.sin_fichero.is_empty());
     }
 
+    /// Con otra «ñ» es el que ya está solo si el disco abre el mismo fichero con los dos nombres.
+    #[test]
+    fn uno_con_otra_enye_ya_esta_donde_el_disco_abre_los_dos_nombres() {
+        let ficheros = vec![fichero("Q4/ÑU-Q4_K_M.gguf", GIB, "a")];
+        let detalle = repositorio("a/b", "2026-11-01", ficheros);
+        let config = ConfigRevision::default();
+        let huellas = HuellasDelRegistro::default();
+        let modelos = BTreeSet::from(["ñu-Q4_K_M.gguf".to_string()]);
+        let motor = MotorDelEquipo::del_binario(None);
+        let como_windows = |uno: &str, otro: &str| uno.to_lowercase() == otro.to_lowercase();
+        let discos: [(LoAbre, usize); 2] = [(&letra_por_letra, 0), (&como_windows, 1)];
+        for (abren_el_mismo, ya_descargados) in discos {
+            let resultado = clasificar(
+                std::slice::from_ref(&detalle),
+                &Criterios {
+                    config: &config,
+                    vram_mib: 16 * 1024,
+                    margen_vram_mib: 2048,
+                    vram_maxima_mib: None,
+                    ram_mib: None,
+                    huellas: &huellas,
+                    ficheros_en_modelos: &modelos,
+                    abren_el_mismo,
+                    hoy: hoy(),
+                    motor: &motor,
+                },
+            );
+            assert_eq!(resultado.ya_descargados.len(), ya_descargados);
+            assert_eq!(resultado.candidatos.len(), 1 - ya_descargados);
+        }
+    }
+
     #[test]
     fn uno_ya_en_modelos_sin_medir_sale_como_ya_descargado() {
         let detalle = repositorio(
@@ -898,7 +938,7 @@ mod pruebas {
     }
 
     #[test]
-    fn un_modelo_solo_partido_se_descarta_y_dice_cuantas_partes() {
+    fn un_modelo_solo_partido_es_un_candidato_con_todas_sus_partes() {
         let detalle = repositorio(
             "a/b",
             "2026-11-01",
@@ -908,16 +948,179 @@ mod pruebas {
             ],
         );
         let resultado = clasificar_con(&[detalle], &ConfigRevision::default(), &[], &[]);
+        assert!(resultado.descartados.is_empty());
+        let candidato = &resultado.candidatos[0];
+        assert_eq!(candidato.fichero, "m-Q4_K_M-00001-of-00002.gguf");
+        assert_eq!(candidato.tamano, Some(2 * GIB));
+        assert_eq!(candidato.partes.as_ref().map(Vec::len), Some(2));
+    }
+
+    const PARTIDO: [&str; 2] = [
+        "Q4_K_M/m-Q4_K_M-00001-of-00002.gguf",
+        "Q4_K_M/m-Q4_K_M-00002-of-00002.gguf",
+    ];
+
+    fn partido_de(tamano: u64) -> DetalleDeRepositorio {
+        let ficheros = vec![
+            fichero(PARTIDO[1], tamano / 2, "bb"),
+            fichero(PARTIDO[0], tamano / 2, "aa"),
+        ];
+        repositorio("a/b", "2026-11-01", ficheros)
+    }
+
+    /// Del repositorio real se quitan los enteros para que queden las partes.
+    #[test]
+    fn de_un_repositorio_real_partido_se_toman_todas_sus_partes() {
+        let mut detalle = leer_detalle(include_str!("pruebas/detalle-partido.json")).unwrap();
+        detalle.ficheros.retain(|f| f.nombre.contains("-of-"));
+        let q8 = elegir(&detalle.ficheros, "Q8_0").unwrap();
         assert_eq!(
-            motivos(&resultado),
-            [&MotivoDeDescarte::Partido { partes: 2 }]
+            q8.nombre,
+            "qwen2.5-coder-7b-instruct-q8_0-00001-of-00003.gguf"
         );
-        let descartado = &resultado.descartados[0];
+        let EnFicheros::Partido(partes) = q8.en_ficheros() else {
+            panic!("{q8:?}");
+        };
+        let tamanos: Vec<_> = partes.iter().filter_map(|p| p.tamano).collect();
+        assert_eq!(tamanos, [3_980_069_280, 3_942_935_680, 175_520_480]);
+        assert_eq!(q8.tamano, Some(8_098_525_440));
+        let huellas: Vec<_> = partes
+            .iter()
+            .filter_map(|p| p.huella_sha256.as_deref())
+            .collect();
+        assert_eq!(huellas.len(), 3);
         assert_eq!(
-            descartado.fichero.as_deref(),
-            Some("m-Q4_K_M-00001-of-00002.gguf")
+            q8.huella_sha256,
+            Some(crate::motor::partes::huella_del_conjunto(&huellas))
         );
-        assert_eq!(descartado.tamano, Some(2 * GIB));
+    }
+
+    /// Como `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`, que publica solo la primera de dos.
+    #[test]
+    fn un_partido_sin_todas_sus_partes_se_descarta_y_dice_cual_falta() {
+        let detalle = repositorio(
+            "a/b",
+            "2026-11-01",
+            vec![fichero("m-Q4_K_M-00001-of-00002.gguf", GIB, "a")],
+        );
+        let resultado = clasificar_con(
+            std::slice::from_ref(&detalle),
+            &ConfigRevision::default(),
+            &["a"],
+            &[],
+        );
+        match motivos(&resultado)[..] {
+            [MotivoDeDescarte::PartidoIncompleto { que_le_pasa }] => {
+                assert!(
+                    que_le_pasa.contains("falta la parte 2 de 2"),
+                    "{que_le_pasa}"
+                );
+            }
+            ref otros => panic!("{otros:?}"),
+        }
+        let viejo = DetalleDeRepositorio {
+            ultima_modificacion: Some("2020-01-01T10:00:00.000Z".into()),
+            ..detalle
+        };
+        let resultado = clasificar_con(&[viejo], &ConfigRevision::default(), &[], &[]);
+        assert!(matches!(
+            motivos(&resultado)[..],
+            [MotivoDeDescarte::FueraDePlazo { .. }]
+        ));
+    }
+
+    #[test]
+    fn un_completo_se_prefiere_a_uno_incompleto_y_el_de_una_sola_parte_es_un_entero() {
+        let incompleto = fichero("a-Q4_K_M-00001-of-00003.gguf", 1, "a");
+        let mut ficheros = partido_de(2).ficheros;
+        ficheros.push(incompleto.clone());
+        assert_eq!(elegir(&ficheros, "Q4_K_M").unwrap().nombre, PARTIDO[0]);
+        ficheros.push(fichero("z-Q4_K_M-00001-of-00001.gguf", 5, "cc"));
+        let elegido = elegir(&ficheros, "Q4_K_M").unwrap();
+        assert_eq!(elegido.en_ficheros(), EnFicheros::Uno);
+        assert_eq!(elegido.huella_sha256.as_deref(), Some("cc"));
+        assert_eq!(elegido.tamano, Some(5));
+        assert!(matches!(
+            elegir(&[incompleto], "Q4_K_M").unwrap().en_ficheros(),
+            EnFicheros::Incompleto(_)
+        ));
+    }
+
+    /// Un partido se clasifica como cualquier otro, con la huella del conjunto y el peso de todas sus
+    /// partes.
+    #[test]
+    fn un_partido_se_clasifica_con_su_huella_y_su_peso_enteros() {
+        let conjunto = crate::motor::partes::huella_del_conjunto(&["aa", "bb"]);
+        let config = ConfigRevision::default();
+        let cabe = 2 * GIB;
+        assert_eq!(
+            motivos(&clasificar_con(
+                &[partido_de(cabe)],
+                &config,
+                &[&conjunto],
+                &[]
+            )),
+            [&MotivoDeDescarte::YaRegistrado]
+        );
+        // La de una parte no es la del modelo.
+        let nuevo = clasificar_con(&[partido_de(cabe)], &config, &["aa"], &[]);
+        assert!(nuevo.descartados.is_empty());
+        assert_eq!(nuevo.candidatos[0].huella_sha256, Some(conjunto));
+        assert!(matches!(
+            motivos(&clasificar_con(&[partido_de(14 * GIB)], &config, &[], &[]))[..],
+            [MotivoDeDescarte::NoCabe { tamano, .. }] if *tamano == 14 * GIB
+        ));
+        let puesto = clasificar_con(
+            &[partido_de(cabe)],
+            &config,
+            &[],
+            &["m-Q4_K_M-00001-of-00002.gguf"],
+        );
+        assert!(puesto.descartados.is_empty() && puesto.candidatos.is_empty());
+        let ya = &puesto.ya_descargados[0];
+        assert_eq!((ya.fichero.as_str(), ya.tamano), (PARTIDO[0], Some(cabe)));
+        let partes = ya.partes.as_ref().unwrap();
+        let nombres: Vec<&str> = partes.iter().map(|p| p.nombre.as_str()).collect();
+        assert_eq!(nombres, PARTIDO);
+    }
+
+    /// Lo que sale de la tabla da el mismo resultado que lo que sale de Hugging Face.
+    #[test]
+    fn de_la_tabla_un_partido_se_clasifica_igual_y_uno_antiguo_pide_pedirla_otra_vez() {
+        use crate::revision::tabla::lista::pruebas::modelo;
+        let partido = partido_de(2 * GIB);
+        let elegido = elegir(&partido.ficheros, "Q4_K_M").unwrap();
+        let mut guardado = modelo("a/b", vec![elegido.clone()]);
+        let detalle = detalle_de(&guardado);
+        let nombres: Vec<&str> = detalle.ficheros.iter().map(|f| f.nombre.as_str()).collect();
+        assert_eq!(nombres, PARTIDO);
+        let clasificados = |guardado: &ModeloGuardado| {
+            let huellas = HuellasDelRegistro::default();
+            clasificar_la_tabla(
+                std::slice::from_ref(guardado),
+                &Criterios {
+                    config: &ConfigRevision::default(),
+                    vram_mib: 16 * 1024,
+                    margen_vram_mib: 2048,
+                    vram_maxima_mib: None,
+                    ram_mib: None,
+                    huellas: &huellas,
+                    ficheros_en_modelos: &BTreeSet::new(),
+                    abren_el_mismo: &letra_por_letra,
+                    hoy: hoy(),
+                    motor: &MotorDelEquipo::del_binario(None),
+                },
+            )
+        };
+        assert_eq!(
+            clasificados(&guardado).candidatos,
+            clasificar_con(&[detalle], &ConfigRevision::default(), &[], &[]).candidatos
+        );
+        guardado.ficheros[0].partes = Some(PartesGuardadas::SinDetalle(2));
+        assert_eq!(
+            motivos(&clasificados(&guardado)),
+            [&MotivoDeDescarte::PartidoSinDetalle { partes: 2 }]
+        );
     }
 
     #[test]
@@ -1006,6 +1209,7 @@ mod pruebas {
             "dflash-gemma-4-26B-A4B-it-Q8_0.gguf",
             "dspark-Inkling-2-Mini-Q8_0.gguf",
             "MTP/mtp-Qwen3.8-27B-Q4_0.gguf",
+            "dfly-Hy4.1-flash-Q8_0.gguf",
         ] {
             assert!(!es_modelo(cabeza), "{cabeza}");
         }
@@ -1014,6 +1218,32 @@ mod pruebas {
             es_modelo("Eagle-7B-Q4_K_M.gguf"),
             "un modelo que se llama Eagle sí lo es"
         );
+    }
+
+    /// Nombres reales de Hugging Face: unos acompañan a un modelo y los otros son modelos enteros con
+    /// un nombre parecido o que no dice nada del repositorio.
+    #[test]
+    fn lo_que_acompana_a_un_modelo_no_es_un_modelo() {
+        for pieza in [
+            "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+            "Hy4.1-flash-Engram-BF16.gguf",
+            "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf",
+            "Qwen3.8-27B-imatrix.gguf",
+            "imatrix_unsloth.gguf",
+            "answerability/granite4_micro/lora/Lora-bf16.gguf",
+        ] {
+            assert!(!es_modelo(pieza), "{pieza}");
+        }
+        for modelo in [
+            "Qwen3.6-35B-A3B-MTP-Q8_0.gguf",
+            "Nemotron-3.5-Bolt-E4B-DFlash-BF16.gguf",
+            "Qwen3-Embedding-4B-Q4_K_M.gguf",
+            "granite-vision-4.1-4b-Q4_K_M.gguf",
+            "ggml-model-Q4_K_M.gguf",
+            "q4_k_m.gguf",
+        ] {
+            assert!(es_modelo(modelo), "{modelo}");
+        }
     }
 
     #[test]

@@ -20,6 +20,9 @@ pub trait Taller {
     fn soltar_motor(&mut self) -> Resultado<()>;
     /// La fase 1 del banco con este modelo. Devuelve la carpeta de la tanda.
     fn pasar_tanda(&mut self, modelo: &Path) -> Resultado<PathBuf>;
+    /// La tanda con que el modelo ya está en el registro, si está: si la nueva no llega a término,
+    /// sigue valiendo esa.
+    fn tanda_ya_anotada(&mut self, modelo: &Path) -> Option<String>;
     /// La fase 2 del banco: las pruebas ocultas en este equipo.
     fn comprobar_tanda(&mut self, tanda: &Path) -> Resultado<()>;
     /// Lo que se va haciendo, para la terminal y el latido.
@@ -84,7 +87,13 @@ fn probar_uno(candidato: &CandidatoPedido, taller: &mut dyn Taller) -> Resultado
     taller.soltar_motor()?;
     let tanda = match taller.pasar_tanda(&modelo) {
         Ok(tanda) => tanda,
-        Err(fallo) => return Ok(fallido(fallo.to_string())),
+        Err(fallo) => {
+            let anotada = taller.tanda_ya_anotada(&modelo);
+            return Ok(fallido(mensajes::tanda_sin_terminar(
+                &fallo,
+                anotada.as_deref(),
+            )));
+        }
     };
     let (estado, motivo) = match taller.comprobar_tanda(&tanda) {
         Ok(()) => (Estado::Comprobada, None),
@@ -115,6 +124,7 @@ mod pruebas {
         tandas_que_fallan: Vec<String>,
         comprobaciones: VecDeque<Resultado<()>>,
         soltar_falla: bool,
+        ya_anotada: Option<String>,
         guardados: usize,
     }
 
@@ -147,6 +157,9 @@ mod pruebas {
             }
             Ok(PathBuf::from("banco/resultados").join(nombre))
         }
+        fn tanda_ya_anotada(&mut self, _modelo: &Path) -> Option<String> {
+            self.ya_anotada.clone()
+        }
         fn comprobar_tanda(&mut self, _tanda: &Path) -> Resultado<()> {
             self.llamadas.push("comprobar".into());
             self.comprobaciones.pop_front().unwrap_or(Ok(()))
@@ -162,6 +175,35 @@ mod pruebas {
         CandidatoPedido {
             repositorio: "autor/Modelo-GGUF".into(),
             fichero: fichero.into(),
+        }
+    }
+
+    /// Si la tanda para, el motivo dice con qué notas se queda el modelo si ya estaba anotado.
+    #[test]
+    fn una_tanda_que_para_dice_que_el_modelo_conserva_lo_que_tenia() {
+        for anotada in [None, Some("2026-11-12-modelo".to_string())] {
+            let mut taller = TallerFalso {
+                tandas_que_fallan: vec!["a.gguf".into()],
+                ya_anotada: anotada.clone(),
+                ..TallerFalso::default()
+            };
+
+            let prueba = probar(
+                &[candidato("a.gguf")],
+                3,
+                &mut Probados::default(),
+                &mut taller,
+            )
+            .unwrap();
+
+            assert_eq!(prueba.probados[0].estado, Estado::Fallido);
+            let motivo = prueba.probados[0].motivo.clone().unwrap();
+            assert!(motivo.contains("el motor no cargó"), "{motivo}");
+            assert_eq!(
+                motivo.contains("«2026-11-12-modelo»"),
+                anotada.is_some(),
+                "{motivo}"
+            );
         }
     }
 

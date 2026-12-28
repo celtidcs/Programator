@@ -6,6 +6,8 @@
 
 pub mod anotar;
 pub mod anotar_tanda;
+pub mod con_sus_tandas;
+pub mod encargos_evaluados;
 pub mod mensajes;
 pub mod modelo;
 pub mod redaccion;

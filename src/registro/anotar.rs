@@ -4,17 +4,24 @@
 //! tanda (`calcular_clases`, `nota_de_familia` y las velocidades), así que el registro y el
 //! informe no pueden contar cosas distintas.
 
-use crate::banco::ficha::{forma_de_puntuar, Familia, FormaDePuntuar};
+use crate::banco::ficha::Familia;
 use crate::banco::resultados::{
     calcular_clases, nota_de_familia, resumir_encargos, velocidad_de_generacion,
-    velocidad_de_lectura, PuntuadaCon, ResultadoDeEncargo, ResultadosDeTanda,
+    velocidad_de_lectura, PuntuadaCon, ResultadoDeEncargo, ResultadosDeTanda, TandaIncompleta,
 };
 
+use super::encargos_evaluados::{encargos_evaluados, es_de_codigo};
 use super::modelo::{CodigoPuntuadoCon, EntradaDeModelo, NotaDeClase, NotasDeFamilia, Registro};
+use crate::motor::mensajes::reparto_para_comparar;
+use crate::motor::partes::modelo_de_lo_medido;
 
 /// Por qué una tanda no se puede anotar. Una entrada incompleta contaría cosas que no se midieron.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MotivoParaNoAnotar {
+    /// Faltan pasadas de las que se pidieron: sus medias no se comparan con las de otro modelo.
+    Incompleta(TandaIncompleta),
+    /// Es de antes de la 1.8.0 y su banco no se puede leer: no hay con qué saber si está entera.
+    NoSeSabeSiEstaEntera,
     /// Quedan rúbricas sin nota (de criterio, o de código valorado leyéndolo): la media de su
     /// familia saldría de menos encargos.
     QuedanRubricas(usize),
@@ -22,6 +29,9 @@ pub enum MotivoParaNoAnotar {
     FaltaLaTarjeta,
     /// Sin el contexto y la caché no se sabe con qué configuración se midió.
     FaltanLosAjustesDelMotor,
+    /// La tanda es de antes de la 1.8.0 y midió un trozo de un modelo partido, tomándolo por el
+    /// modelo entero. Lleva el nombre con que lo guardó.
+    MidioUnTrozo(String),
 }
 
 /// Lo que pasó al anotar.
@@ -46,6 +56,7 @@ pub enum QueCambia {
     CompilacionDelMotor,
     VersionDeProgramator,
     CapasEnGpu,
+    Reparto,
     Contexto,
     Generando,
     Leyendo,
@@ -66,11 +77,20 @@ pub fn entrada_de_la_tanda(
     resultados: &ResultadosDeTanda,
     nombre_de_la_tanda: &str,
 ) -> Result<EntradaDeModelo, MotivoParaNoAnotar> {
+    // Antes que las rúbricas: puntuarlas no la completaría.
+    if let Some(incompleta) = resultados.incompleta() {
+        return Err(MotivoParaNoAnotar::Incompleta(incompleta));
+    }
+    if !resultados.se_sabe_lo_pedido() {
+        return Err(MotivoParaNoAnotar::NoSeSabeSiEstaEntera);
+    }
     let pendientes = resultados.pendientes();
     if pendientes > 0 {
         return Err(MotivoParaNoAnotar::QuedanRubricas(pendientes));
     }
     let datos = &resultados.tanda;
+    let nombre = modelo_de_lo_medido(&datos.modelo)
+        .ok_or_else(|| MotivoParaNoAnotar::MidioUnTrozo(datos.modelo.clone()))?;
     let tarjeta = datos
         .tarjeta
         .clone()
@@ -81,11 +101,11 @@ pub fn entrada_de_la_tanda(
         .ok_or(MotivoParaNoAnotar::FaltanLosAjustesDelMotor)?;
 
     let encargos = &resultados.encargos;
-    let resumenes = resumir_encargos(encargos);
     let semillas = || encargos.iter().flat_map(|e| e.semillas.iter());
     Ok(EntradaDeModelo {
-        nombre: datos.modelo.clone(),
+        nombre,
         huella_sha256: datos.huella_sha256.clone(),
+        tamano: datos.tamano,
         tarjeta,
         compilacion_motor: datos.compilacion_motor.clone(),
         version_programator: datos.version_programator.clone(),
@@ -93,22 +113,21 @@ pub fn entrada_de_la_tanda(
         tanda: nombre_de_la_tanda.to_string(),
         semillas: datos.semillas.clone(),
         capas_en_gpu: datos.capas_en_gpu,
+        reparto: datos.reparto.clone(),
         contexto: ajustes.contexto,
         cache_kv: ajustes.cache_kv.clone(),
         paralelo: Some(ajustes.paralelo),
         vram_ocupada_mib: datos.vram_medida_mib(),
         generando_tokens_por_segundo: velocidad_de_generacion(semillas()),
         leyendo_tokens_por_segundo: velocidad_de_lectura(semillas()),
-        familias: NotasDeFamilia {
-            oficio: nota_de_familia(&resumenes, Familia::Oficio),
-            criterio: nota_de_familia(&resumenes, Familia::Criterio),
-            uso: nota_de_familia(&resumenes, Familia::Uso),
-        },
+        familias: notas_de_familia(encargos),
         retirado_el: None,
         motivo_de_retirada: None,
         codigo_puntuado_con: codigo_puntuado_con(encargos),
         // La tanda no sabe de dónde salió el fichero; lo pone quien lo sabe (la revisión).
         origen: None,
+        encargos_evaluados: Some(encargos_evaluados(encargos)),
+        tanda_cortada: false,
         clase: calcular_clases(encargos)
             .into_iter()
             .map(|c| NotaDeClase {
@@ -121,13 +140,23 @@ pub fn entrada_de_la_tanda(
     })
 }
 
+/// La nota media de cada familia en una tanda.
+pub(super) fn notas_de_familia(encargos: &[ResultadoDeEncargo]) -> NotasDeFamilia {
+    let resumenes = resumir_encargos(encargos);
+    NotasDeFamilia {
+        oficio: nota_de_familia(&resumenes, Familia::Oficio),
+        criterio: nota_de_familia(&resumenes, Familia::Criterio),
+        uso: nota_de_familia(&resumenes, Familia::Uso),
+    }
+}
+
 /// Cómo se puntuaron los encargos de código de la tanda, mirando las semillas que lo dicen. Las
 /// que no lo dicen (no se evaluaron, o la tanda es de antes del 13/11/2026) no cuentan, y las que
 /// no entregaron solo cuentan si no entregó ninguna; si no lo dice ninguna, no se sabe.
-fn codigo_puntuado_con(encargos: &[ResultadoDeEncargo]) -> Option<CodigoPuntuadoCon> {
+pub(super) fn codigo_puntuado_con(encargos: &[ResultadoDeEncargo]) -> Option<CodigoPuntuadoCon> {
     let formas: Vec<PuntuadaCon> = encargos
         .iter()
-        .filter(|e| forma_de_puntuar(e.familia, e.clase) == Some(FormaDePuntuar::Comprobaciones))
+        .filter(|e| es_de_codigo(e.familia, e.clase))
         .flat_map(|e| e.semillas.iter())
         .filter_map(|s| s.puntuada_con)
         .collect();
@@ -147,7 +176,8 @@ fn codigo_puntuado_con(encargos: &[ResultadoDeEncargo]) -> Option<CodigoPuntuado
 
 /// Mete la entrada en el registro: sustituye la del mismo modelo en la misma tarjeta, o la añade.
 /// Si la nueva no trae origen, se queda con el de la anterior: la clave lleva la huella, así que
-/// es el mismo fichero, y volver a anotar una tanda no hace olvidar de dónde salió.
+/// es el mismo fichero, y volver a anotar una tanda no hace olvidar de dónde salió. Lo mismo con lo
+/// que pesa.
 pub fn anotar(registro: &mut Registro, mut entrada: EntradaDeModelo) -> Anotacion {
     match registro.modelo.iter_mut().find(|e| e.misma_clave(&entrada)) {
         Some(anterior) => {
@@ -160,6 +190,7 @@ pub fn anotar(registro: &mut Registro, mut entrada: EntradaDeModelo) -> Anotacio
             if entrada.origen.is_none() {
                 entrada.origen = anterior.origen.take();
             }
+            entrada.tamano = entrada.tamano.or(anterior.tamano);
             *anterior = entrada;
             Anotacion::Sustituye(cambios)
         }
@@ -168,6 +199,21 @@ pub fn anotar(registro: &mut Registro, mut entrada: EntradaDeModelo) -> Anotacio
             Anotacion::Nueva
         }
     }
+}
+
+/// La tanda de la entrada que el registro ya tiene de un modelo, y que se queda como estaba si la
+/// nueva no se anota. `es_del_modelo` dice cuál es. La de un modelo retirado, o la de una tanda
+/// cortada, sigue en el fichero, pero sus notas no cuentan: no se dice que las conserva.
+pub fn tanda_que_se_conserva(
+    registro: &Registro,
+    es_del_modelo: impl Fn(&EntradaDeModelo) -> bool,
+) -> Option<String> {
+    registro
+        .modelo
+        .iter()
+        .filter(|entrada| entrada.retirado_el.is_none() && !entrada.tanda_cortada)
+        .find(|entrada| es_del_modelo(entrada))
+        .map(|entrada| entrada.tanda.clone())
 }
 
 /// Las cifras que cambian de una entrada a otra del mismo modelo y la misma tarjeta.
@@ -190,6 +236,11 @@ fn cambios(antes: &EntradaDeModelo, despues: &EntradaDeModelo) -> Vec<Cambio> {
             QueCambia::CapasEnGpu,
             entera(antes.capas_en_gpu),
             entera(despues.capas_en_gpu),
+        ),
+        (
+            QueCambia::Reparto,
+            Valor::Texto(reparto_para_comparar(&antes.reparto_medido())),
+            Valor::Texto(reparto_para_comparar(&despues.reparto_medido())),
         ),
         (
             QueCambia::Contexto,
@@ -254,6 +305,7 @@ mod pruebas {
     use super::*;
     use crate::banco::resultados::pruebas::tanda_de_ejemplo;
     use crate::banco::resultados::{AjustesDelMotor, EstadoDeNota, FilaDeDesempeno};
+    use crate::motor::encaje::RepartoMedido;
     use crate::registro::modelo::Origen;
 
     const NOMBRE: &str = "2026-11-12-1219-devstral";
@@ -270,6 +322,8 @@ mod pruebas {
             semilla.estado = EstadoDeNota::Evaluada;
             semilla.nota = Some(4.0);
         }
+        let pasadas = resultados.encargos.iter().map(|e| e.semillas.len()).sum();
+        resultados.tanda.pasadas_pedidas = Some(pasadas);
         resultados.tanda.tarjeta = Some("NVIDIA de prueba".into());
         resultados.tanda.ajustes_del_motor = Some(AjustesDelMotor {
             contexto: 32768,
@@ -376,6 +430,36 @@ mod pruebas {
         resultados.tanda.vram_libre_antes_mib = Some(20_000);
         let entrada = entrada_de_la_tanda(&resultados, NOMBRE).unwrap();
         assert_eq!(entrada.vram_ocupada_mib, Some(13_393));
+    }
+
+    /// El reparto pasa de la tanda a la entrada, y al sustituirla se dice si cambia. Una entrada de
+    /// antes, que no lo guarda, cuenta como nada en la RAM.
+    #[test]
+    fn el_reparto_se_anota_y_se_dice_si_cambia() {
+        let mut resultados = tanda_completa();
+        let antigua = entrada_de_la_tanda(&resultados, NOMBRE).unwrap();
+        assert_eq!(antigua.reparto, None);
+        resultados.tanda.reparto = Some(RepartoMedido::default());
+        let sin_reparto = entrada_de_la_tanda(&resultados, NOMBRE).unwrap();
+        assert!(cambios(&antigua, &sin_reparto).is_empty());
+        let en_la_ram = RepartoMedido {
+            expertos_en_cpu: 12,
+            cache_en_cpu: true,
+            ..Default::default()
+        };
+        resultados.tanda.reparto = Some(en_la_ram.clone());
+        let con_reparto = entrada_de_la_tanda(&resultados, NOMBRE).unwrap();
+        assert_eq!(con_reparto.reparto, Some(en_la_ram));
+        assert_eq!(
+            cambios(&antigua, &con_reparto),
+            vec![Cambio {
+                que: QueCambia::Reparto,
+                antes: Valor::Texto("nada en la RAM".into()),
+                despues: Valor::Texto(
+                    "los expertos de las 12 primeras capas y la caché en la RAM".into()
+                ),
+            }]
+        );
     }
 
     #[test]
@@ -600,11 +684,41 @@ mod pruebas {
         );
     }
 
+    /// Las tandas de antes de la 1.8.0 guardan el nombre del fichero que se cargó.
+    #[test]
+    fn una_tanda_de_una_parte_se_anota_solo_si_era_el_modelo_entero() {
+        let mut resultados = tanda_completa();
+        resultados.tanda.modelo = "m-00001-of-00001".into();
+        let entrada = entrada_de_la_tanda(&resultados, NOMBRE).unwrap();
+        assert_eq!(entrada.nombre, "m");
+        resultados.tanda.modelo = "m-00001-of-00002".into();
+        assert_eq!(
+            entrada_de_la_tanda(&resultados, NOMBRE),
+            Err(MotivoParaNoAnotar::MidioUnTrozo("m-00001-of-00002".into()))
+        );
+    }
+
+    /// El peso de la tanda llega al registro, y volver a anotar una que no lo guarda no lo olvida.
+    #[test]
+    fn lo_que_pesa_el_modelo_se_anota_y_no_se_olvida() {
+        let mut registro = Registro::default();
+        let mut resultados = tanda_completa();
+        for (de_la_tanda, queda) in [(Some(7), Some(7)), (None, Some(7)), (Some(8), Some(8))] {
+            resultados.tanda.tamano = de_la_tanda;
+            let entrada = entrada_de_la_tanda(&resultados, "t").unwrap();
+            assert_eq!(entrada.tamano, de_la_tanda);
+            anotar(&mut registro, entrada);
+            assert_eq!(registro.modelo.len(), 1);
+            assert_eq!(registro.modelo[0].tamano, queda);
+        }
+    }
+
     fn origen_de_ejemplo() -> Origen {
         Origen {
             repositorio: "unsloth/ejemplo-GGUF".into(),
             fichero: "ejemplo-Q4_K_M.gguf".into(),
             tamano: Some(1_000),
+            partes: None,
         }
     }
 

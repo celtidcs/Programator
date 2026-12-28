@@ -15,6 +15,7 @@ use crate::banco::ficha::{ClaseDeUso, Familia};
 use crate::banco::mensajes;
 use crate::banco::puntuacion::NOTA_MAXIMA;
 use crate::concordancia::{cantidad, segun};
+use crate::motor::mensajes::inciso_del_reparto;
 use crate::plataforma::NOMBRE_DEL_EJECUTABLE;
 
 /// Cuántos caracteres de la huella SHA-256 se muestran en el informe; el TOML la guarda entera.
@@ -133,6 +134,13 @@ fn cabecera_del_informe(resultados: &ResultadosDeTanda) -> String {
     let pendientes = resultados.pendientes();
     let mut texto = format!("# Banco de modelos: {}\n\n", datos.modelo);
 
+    if let Some(incompleta) = resultados.incompleta() {
+        texto.push_str(&format!(
+            "> **Tanda incompleta.** {}\n\n",
+            mensajes::aviso_de_tanda_incompleta(incompleta)
+        ));
+    }
+
     if pendientes > 0 {
         texto.push_str(&format!(
             "> **{} {} por puntuar.** Rellena su línea «Nota:» y rehaz el informe con \
@@ -165,7 +173,8 @@ fn cabecera_del_informe(resultados: &ResultadosDeTanda) -> String {
         datos.segundos_de_carga,
     ) {
         texto.push_str(&format!(
-            "- Carga: {capas} capas en la GPU, {vram} MiB de VRAM, {} s\n",
+            "- Carga: {capas} capas en la GPU{}, {vram} MiB de VRAM, {} s\n",
+            inciso_del_reparto(&datos.reparto.clone().unwrap_or_default()),
             decimal(carga, 1)
         ));
     }
@@ -251,6 +260,18 @@ fn detalle_del_encargo(r: &ResumenDeEncargo) -> String {
     }
     if r.por_rubrica > 0 {
         detalle.push(mensajes::detalle_puntuada_con_rubrica(r.por_rubrica));
+    }
+    if r.sin_compilar > 0 {
+        detalle.push(mensajes::detalle_sin_compilar(r.sin_compilar));
+    }
+    if r.sin_entrega > 0 {
+        detalle.push(mensajes::detalle_sin_entrega(r.sin_entrega));
+    }
+    if r.repetidas > 0 {
+        detalle.push(mensajes::detalle_repetido_por_una_caida(r.repetidas));
+    }
+    if r.tumban_el_motor > 0 {
+        detalle.push(mensajes::detalle_tumba_el_motor(r.tumban_el_motor));
     }
     if !r.motivos_no_evaluado.is_empty() {
         detalle.push(format!("no evaluado: {}", r.motivos_no_evaluado.join("; ")));
@@ -354,6 +375,35 @@ mod pruebas {
     };
     use crate::banco::rubrica::nombre_del_fichero;
 
+    /// Una caída del motor se cuenta en su fila, y a la tanda que le faltan pasadas se le dice arriba.
+    #[test]
+    fn el_informe_dice_las_caidas_del_motor_y_que_la_tanda_esta_incompleta() {
+        let mut resultados = tanda_de_ejemplo();
+        let entera = componer_informe(&resultados);
+        assert!(!entera.contains("Tanda incompleta"), "{entera}");
+        assert!(!entera.contains("el motor se cayó"), "{entera}");
+
+        let hechas: usize = resultados.encargos.iter().map(|e| e.semillas.len()).sum();
+        resultados.tanda.pasadas_pedidas = Some(hechas + 2);
+        resultados.encargos[0].semillas[0].caidas = 1;
+        resultados.encargos[0].semillas[1].caidas = 2;
+        let informe = componer_informe(&resultados);
+
+        assert!(informe.contains("**Tanda incompleta.**"), "{informe}");
+        assert!(
+            informe.contains(&format!("de las {} que se pidieron", hechas + 2)),
+            "{informe}"
+        );
+        assert!(
+            informe.contains("se cayó una vez en 1 semilla"),
+            "{informe}"
+        );
+        assert!(
+            informe.contains("se cayó dos veces en 1 semilla"),
+            "{informe}"
+        );
+    }
+
     #[test]
     fn el_informe_trae_el_margen_medido_y_la_recomendacion() {
         let mut resultados = tanda_de_ejemplo();
@@ -433,6 +483,58 @@ mod pruebas {
         let texto = componer_toml(&resultados).unwrap();
         assert_eq!(leer_toml(&texto).unwrap(), resultados);
         assert_eq!(texto.matches("intentos_de_red").count(), 1);
+    }
+
+    /// Dos semillas con todo superado y una que no compila no son «24 de 24»: la nota no se entendería.
+    #[test]
+    fn el_informe_cuenta_las_semillas_cuyas_pruebas_no_se_ejecutaron() {
+        let superada = ResultadoDeSemilla {
+            puntuada_con: Some(PuntuadaCon::PruebasOcultas),
+            comprobaciones_superadas: Some(12),
+            comprobaciones_total: Some(12),
+            ..semilla(42, EstadoDeNota::Evaluada, Some(5.0))
+        };
+        let sin_ejecutar = |puntuada_con| ResultadoDeSemilla {
+            puntuada_con: Some(puntuada_con),
+            detalle: Some("error TS2339".into()),
+            ..semilla(43, EstadoDeNota::Evaluada, Some(0.0))
+        };
+        let fila = |semillas| {
+            let mut resultados = tanda_de_ejemplo();
+            resultados.encargos[0].semillas = semillas;
+            let informe = componer_informe(&resultados);
+            let fila = informe.lines().find(|linea| linea.starts_with("| E03"));
+            fila.unwrap().to_string()
+        };
+
+        let entera = fila(vec![superada.clone(), superada.clone()]);
+        assert!(entera.contains("24 de 24 comprobaciones |"), "{entera}");
+
+        let sin_compilar = fila(vec![
+            superada.clone(),
+            sin_ejecutar(PuntuadaCon::PruebasOcultas),
+            superada.clone(),
+        ]);
+        assert!(sin_compilar.contains("| 3,3 |"), "{sin_compilar}");
+        assert!(
+            sin_compilar.contains(
+                "24 de 36 comprobaciones, 1 semilla con un 0 sin ejecutar las pruebas, porque su \
+                 código no compiló |"
+            ),
+            "{sin_compilar}"
+        );
+
+        let ninguna = fila(vec![
+            sin_ejecutar(PuntuadaCon::PruebasOcultas),
+            sin_ejecutar(PuntuadaCon::PruebasOcultas),
+            sin_ejecutar(PuntuadaCon::SinEntrega),
+        ]);
+        assert!(!ninguna.contains("comprobaciones"), "{ninguna}");
+        assert!(ninguna.contains("2 semillas con un 0"), "{ninguna}");
+        assert!(
+            ninguna.contains("1 semilla con un 0 sin ejecutar las pruebas, porque no entregó"),
+            "{ninguna}"
+        );
     }
 
     #[test]

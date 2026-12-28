@@ -14,19 +14,25 @@
 //! ya no importa ni `arnes` ni `registro`.
 
 use crate::arnes::sesion::EstadoMotor;
-use crate::config::{Config, Muestreo};
+use crate::config::{CapasEnCpu, Config, Muestreo, RepartoDeMemoria};
 use crate::error::{Error, Resultado};
 use crate::motor::aviso_al_autor::{self, del_equipo};
+use crate::motor::carpeta_de_modelos::bytes_del_modelo;
 use crate::motor::compatibilidad::instalado;
 use crate::motor::fichero_de_modelo::nombre_de_modelo;
 use crate::motor::mensajes::{
-    aviso_con_la_ram, mensaje_arranque_motor, mensaje_motor_terminado,
+    mensaje_arranque_motor, mensaje_motor_caido, mensaje_motor_terminado,
     mensaje_puerto_con_otra_clave, mensaje_puerto_de_otro_usuario, mensaje_sin_motor_que_arrancar,
+    motor_para_otro_sistema, motor_sin_bibliotecas,
 };
-use crate::motor::{encaje, hardware, proceso, topes, MotorLlama};
+use crate::motor::modelo_entero::por_que_no_esta_entero;
+use crate::motor::{encaje, hardware, proceso, MotorLlama};
+use crate::motores::decision_de_la_carga::{
+    anotar_la_carga, decidir_la_carga, CargaDecidida, Cargado,
+};
+use crate::registro::modelo::Registro;
 use crate::reloj::Reloj;
 use crate::terminal::Terminal;
-use crate::unidades::BYTES_POR_MIB;
 use std::path::Path;
 use std::time::Duration;
 
@@ -37,15 +43,23 @@ pub fn asegurar_motor_local(
     servidor_local: &mut Option<proceso::ServidorLocal>,
     terminal: &dyn Terminal,
 ) -> Resultado<EstadoMotor> {
+    let modelo = modelo_configurado(config);
     let pedido = PedidoDeMotor {
-        modelo: config.motor.modelo.as_deref(),
+        modelo: modelo.as_deref(),
         muestreo: &config.muestreo,
-        medida: &|nombre, tarjeta| medida_registrada(config, nombre, tarjeta, terminal),
+        medida: &|ruta, tarjeta| medida_registrada(config, ruta, tarjeta, terminal),
         terminal,
         // `sesion.log` es de la sesión del agente: el banco y la revisión no lo escriben.
         registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
     };
     Ok(asegurar_motor_para(config, &pedido, servidor_local)?.estado)
+}
+
+/// El fichero con que se carga `[motor] modelo`, como texto.
+fn modelo_configurado(config: &Config) -> Option<String> {
+    config
+        .ruta_del_modelo()
+        .map(|modelo| modelo.ruta.to_string_lossy().into_owned())
 }
 
 /// Igual que [`asegurar_motor_local`], pero con un muestreo dado en vez del de la configuración:
@@ -57,8 +71,9 @@ pub fn asegurar_motor_con_muestreo(
     servidor_local: &mut Option<proceso::ServidorLocal>,
     terminal: &dyn Terminal,
 ) -> Resultado<EstadoMotor> {
+    let modelo = modelo_configurado(config);
     let pedido = PedidoDeMotor {
-        modelo: config.motor.modelo.as_deref(),
+        modelo: modelo.as_deref(),
         muestreo,
         medida: &|_, _| None,
         terminal,
@@ -69,11 +84,12 @@ pub fn asegurar_motor_con_muestreo(
 }
 
 /// Qué motor se pide: el modelo (como lo escribe la configuración, `None` si no hay ninguno), el
-/// muestreo y de dónde sale la medida del banco para un nombre de modelo y una tarjeta.
+/// muestreo y de dónde sale la medida del banco para el modelo que se carga con un fichero y una
+/// tarjeta.
 pub struct PedidoDeMotor<'a> {
     pub modelo: Option<&'a str>,
     pub muestreo: &'a Muestreo,
-    pub medida: &'a dyn Fn(&str, &str) -> Option<encaje::MedidaDelBanco>,
+    pub medida: &'a dyn Fn(&Path, &str) -> Option<encaje::MedidaDelBanco>,
     /// Por dónde se avisa al arrancar el motor.
     pub terminal: &'a dyn Terminal,
     /// A dónde va lo que deja pasar el filtro de la salida del motor (`registro_tecnico`).
@@ -220,11 +236,39 @@ pub fn asegurar_motor_para(
                 enlace.as_deref(),
             )));
         }
+        // Sin sus bibliotecas el motor no escribe nada: remitir a su registro no diría por qué.
+        if muerto
+            .as_ref()
+            .is_some_and(proceso::ServidorLocal::le_faltan_bibliotecas)
+        {
+            let binario = config.ruta_del_motor().map(|motor| motor.ruta);
+            return Err(Error::MotorQueNoEmpieza(motor_sin_bibliotecas(
+                &binario.unwrap_or_default(),
+            )));
+        }
+        // Lo dijo el cargador del sistema, no el motor: se da la misma causa que el diagnóstico.
+        if let Some(dicho) = muerto
+            .as_ref()
+            .and_then(proceso::ServidorLocal::pide_un_sistema_mas_nuevo)
+        {
+            let binario = config.ruta_del_motor().map(|motor| motor.ruta);
+            return Err(Error::MotorQueNoEmpieza(motor_para_otro_sistema(
+                &binario.unwrap_or_default(),
+                &dicho,
+            )));
+        }
         let causa = muerto
             .as_ref()
             .and_then(proceso::ServidorLocal::causa_de_la_lista);
+        let de_golpe = muerto
+            .as_ref()
+            .is_some_and(proceso::ServidorLocal::murio_de_golpe);
         let modelo = muerto.map(|s| s.modelo().to_path_buf());
-        let terminado = mensaje_motor_terminado(modelo.as_deref());
+        let terminado = if de_golpe {
+            mensaje_motor_caido(modelo.as_deref())
+        } else {
+            mensaje_motor_terminado(modelo.as_deref())
+        };
         // Si se cerró por una causa de la lista (una opción que no acepta), se ofrece avisar.
         let enlace = causa.and_then(|causa| {
             let binario = config.ruta_del_motor().map(|motor| motor.ruta);
@@ -271,10 +315,11 @@ pub fn asegurar_motor_para(
                 Procedencia::Ajeno
             },
         }),
-        AccionDelMotor::PuertoConOtraClave => Err(Error::MotorSinRespuesta(
+        // Relanzarlo o volver a pedírselo daría lo mismo: hay que cambiar el puerto o cerrar el otro.
+        AccionDelMotor::PuertoConOtraClave => Err(Error::ConfiguracionDelMotor(
             mensaje_puerto_con_otra_clave(config.motor.puerto),
         )),
-        AccionDelMotor::PuertoDeOtroUsuario => Err(Error::MotorSinRespuesta(
+        AccionDelMotor::PuertoDeOtroUsuario => Err(Error::ConfiguracionDelMotor(
             mensaje_puerto_de_otro_usuario(config.motor.puerto),
         )),
         AccionDelMotor::Arrancar | AccionDelMotor::Cambiar | AccionDelMotor::Terminado => {
@@ -306,8 +351,9 @@ pub fn esperar_motor_para(
 }
 
 /// Repite `intentar` cada `latido` de `reloj` hasta que dé algo, o hasta pasar de `tope`:
-/// entonces `None`. El único bucle de espera de carga del motor.
-fn esperar_hasta_disponible<T>(
+/// entonces `None`. El único bucle de espera al motor: a que cargue y, en el banco, a que quede
+/// libre.
+pub(crate) fn esperar_hasta_disponible<T>(
     tope: Duration,
     latido: Duration,
     reloj: &mut dyn Reloj,
@@ -368,38 +414,30 @@ fn arrancar(
         ));
     };
     let ruta_binario = motor.ruta;
+    // De un modelo incompleto o cortado el motor solo diría que no pudo cargarlo.
+    if let Some(motivo) = por_que_no_esta_entero(ruta_modelo) {
+        return Err(Error::ConfiguracionDelMotor(motivo));
+    }
     // Un modelo más nuevo que el motor no carga: se dice sin lanzarlo, y con lo que falta.
     if let Some(aviso) = instalado::aviso_antes_de_lanzar(&ruta_binario, ruta_modelo) {
         return Err(Error::ConfiguracionDelMotor(aviso));
     }
-    // `resolver` mide con la GPU real; en las pruebas de `motor::encaje` es una tarjeta
-    // inventada la que decide. Aquí, y no en `encaje`, es donde se pregunta al sistema
-    // gráfico y donde se avisa: los módulos informan, `main` decide qué se cuenta.
-    let gpu = hardware::describir_gpu();
-    let medida = nombre_de_modelo(ruta_modelo)
-        .zip(gpu.as_ref())
-        .and_then(|(nombre, gpu)| (pedido.medida)(&nombre, &gpu.nombre));
-    let resolucion = encaje::resolver(&config.motor, ruta_modelo, gpu.as_ref(), medida.as_ref())
+    // La memoria se mide aquí, y no en `encaje` ni en la decisión, que se prueban con equipos
+    // inventados. Aquí también se avisa: los módulos informan, `main` decide qué se cuenta.
+    let equipo = hardware::Memorias::medir();
+    let medida = equipo
+        .gpu
+        .as_ref()
+        .and_then(|gpu| (pedido.medida)(ruta_modelo, &gpu.nombre));
+    let CargaDecidida {
+        resolucion,
+        aviso,
+        aviso_de_la_ram,
+    } = decidir_la_carga(&config.motor, ruta_modelo, medida.as_ref(), &equipo)
         .map_err(Error::ConfiguracionDelMotor)?;
-    let ram = hardware::describir_ram();
-    // Con las capas que ajusta llama-server no hay cifra: la cota de los pesos ya la miró la
-    // cabida del modelo antes de elegirlo.
-    let en_ram = resolucion.capas.numero().and_then(|capas| {
-        encaje::ram_calculada(&config.motor, ruta_modelo, capas, resolucion.en_cpu)
-    });
-    // Lo que va a la RAM se decide con el tope de RAM antes de lanzar nada: con el tope pasado,
-    // no se carga.
-    match topes::veredicto_de_ram(en_ram, topes::tope_de_ram(&config.motor, ram), ram) {
-        topes::VeredictoDeRam::NoCabe(motivo) => {
-            return Err(Error::ConfiguracionDelMotor(motivo));
-        }
-        topes::VeredictoDeRam::CabeConAviso(aviso) => pedido.terminal.avisar(&aviso),
-        topes::VeredictoDeRam::Cabe => {}
+    if let Some(aviso) = aviso_de_la_ram {
+        pedido.terminal.avisar(&aviso);
     }
-    let aviso = match en_ram {
-        Some(bytes) if bytes > 0 => aviso_con_la_ram(&resolucion.aviso, bytes / BYTES_POR_MIB),
-        _ => resolucion.aviso.clone(),
-    };
     // El informe de arranque ya contó el encaje con el que se pensaba lanzar el motor;
     // este es un segundo aviso, con la situación tal como está justo al arrancarlo, que
     // puede haber cambiado desde entonces.
@@ -409,7 +447,7 @@ fn arrancar(
         &config.motor,
         &ruta_binario,
         ruta_modelo,
-        reparto_del_arranque(ruta_modelo, resolucion, gpu.as_ref()),
+        reparto_del_arranque(ruta_modelo, resolucion, equipo.gpu.as_ref()),
         &clave,
         std::sync::Arc::clone(&pedido.registro),
     )
@@ -430,23 +468,46 @@ fn reparto_del_arranque(
     }
 }
 
-/// La medida que el banco guardó en el registro para ese modelo y esa tarjeta. Un registro que no
-/// se puede leer no impide arrancar: se avisa y se calcula sin medida.
+/// La medida que el banco guardó en el registro para el modelo que se carga con `ruta` y esa tarjeta.
+/// Un registro que no se puede leer no impide arrancar: se avisa y se calcula sin medida.
 pub fn medida_registrada(
     config: &Config,
-    nombre: &str,
+    ruta: &Path,
     tarjeta: &str,
     terminal: &dyn Terminal,
 ) -> Option<encaje::MedidaDelBanco> {
     use crate::registro::{mensajes, modelo};
-    let ruta = config.resolver(&config.agente.registro_de_modelos);
-    match modelo::leer(&ruta) {
-        Ok(registro) => registro.medida_para(nombre, tarjeta),
+    let ruta_del_registro = config.resolver(&config.agente.registro_de_modelos);
+    match modelo::leer(&ruta_del_registro) {
+        Ok(registro) => medida_que_vale(registro, &config.motor.reparto, ruta, tarjeta),
         Err(fallo) => {
             terminal.avisar(&mensajes::mensaje_registro_ilegible(&fallo));
             None
         }
     }
+}
+
+/// La medida del banco para el modelo que se carga con `ruta` y esa tarjeta, entre las que valen con
+/// ese reparto.
+pub(super) fn medida_que_vale(
+    registro: Registro,
+    reparto: &RepartoDeMemoria,
+    ruta: &Path,
+    tarjeta: &str,
+) -> Option<encaje::MedidaDelBanco> {
+    let nombre = nombre_de_modelo(ruta)?;
+    let pesa = bytes_del_modelo(ruta).ok();
+    las_que_dicen_su_reparto(registro, reparto).medida_para(&nombre, tarjeta, pesa)
+}
+
+/// Las entradas del registro que valen con ese reparto. Las de antes de la 1.8.0 no dicen con cuál
+/// se midieron; cuentan como hechas sin mandar nada a la CPU, salvo con `expertos_en_cpu = "auto"`
+/// escrito: quien ya lo tenía pudo medir con expertos en la RAM, y sus capas no cabrían sin ellos.
+fn las_que_dicen_su_reparto(mut registro: Registro, reparto: &RepartoDeMemoria) -> Registro {
+    if reparto.expertos_en_cpu == Some(CapasEnCpu::Auto) {
+        registro.modelo.retain(|entrada| entrada.reparto.is_some());
+    }
+    registro
 }
 
 /// Cada cuánto se mira si el motor terminó de cargar. Fino, porque el tiempo de carga se guarda
@@ -458,6 +519,8 @@ pub const LATIDO_DE_CARGA: Duration = Duration::from_secs(1);
 pub struct Carga {
     /// Las capas que se pidieron a la tarjeta, o `None` si las ajustó `llama-server`.
     pub capas: Option<u32>,
+    /// Lo que se quedó en la CPU.
+    pub reparto: encaje::RepartoMedido,
     pub vram_mib: Option<u64>,
     /// Lo que el encaje calculaba que ocuparía esa misma carga, en MiB. Con `vram_mib`, da el
     /// margen que de verdad hace falta en esta máquina.
@@ -512,20 +575,19 @@ pub fn cargar_midiendo(
         return Ok(DesenlaceDeCarga::Ajeno);
     };
     propio.anotar_vram_ocupada(vram_mib);
-    let capas = propio.capas_gpu().numero();
-    let vram_calculada_mib = capas
-        .and_then(|capas| {
-            encaje::vram_calculada(&config.motor, propio.modelo(), capas, propio.en_cpu())
-        })
-        .map(|bytes| bytes / crate::unidades::BYTES_POR_MIB);
-    Ok(DesenlaceDeCarga::Listo(Carga {
-        capas,
+    let cargado = Cargado {
+        modelo: propio.modelo(),
+        capas: propio.capas_gpu().numero(),
+        en_cpu: propio.en_cpu(),
         vram_mib,
-        vram_calculada_mib,
-        vram_libre_antes_mib: libre_antes.map(|bytes| bytes / crate::unidades::BYTES_POR_MIB),
+        vram_libre_antes: libre_antes,
         duracion,
         tarjeta,
-    }))
+    };
+    Ok(DesenlaceDeCarga::Listo(anotar_la_carga(
+        &config.motor,
+        cargado,
+    )))
 }
 
 fn construir_motor(config: &Config, muestreo: &Muestreo, modelo: &str) -> MotorLlama {
@@ -633,6 +695,32 @@ mod pruebas {
         assert_eq!(preparado.procedencia, Procedencia::Ajeno);
     }
 
+    /// Con el puerto libre y el ejecutable en su sitio, lo único que falta es una parte del modelo.
+    #[test]
+    fn un_partido_incompleto_no_se_lanza_y_se_dice_que_falta() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let libre = PuertoSinEscucha::reservar();
+        std::fs::write(carpeta.path().join("p-00001-of-00002.gguf"), "").unwrap();
+        let ruta_config = carpeta.path().join("programator.toml");
+        std::fs::write(
+            &ruta_config,
+            format!(
+                "[motor]\nmodelo = \"p\"\nbinario = \"no-se-lanza\"\npuerto = {}\n",
+                libre.numero()
+            ),
+        )
+        .unwrap();
+        let config = Config::cargar(&ruta_config).unwrap();
+        let terminal = TerminalDeMentira::default();
+
+        let fallo = asegurar_motor_local(&config, &mut None, &terminal)
+            .err()
+            .map(|fallo| fallo.to_string())
+            .unwrap_or_default();
+
+        assert!(fallo.contains("falta la parte 2 de 2"), "{fallo}");
+    }
+
     /// El motor propio que lanzó otro con el registro nulo (la revisión de modelos) pasa a anotar
     /// en el registro de quien lo pide: si se encuentra muerto, su código de salida llega a él.
     #[test]
@@ -725,6 +813,39 @@ mod pruebas {
         assert!(!fallo.contains("issues/new"), "{fallo}");
     }
 
+    /// Un motor que termina con el código del cargador no llegó a empezar: se dice qué falta y cómo
+    /// reponerlo, en vez de remitir a un registro donde no escribió nada.
+    #[test]
+    fn el_motor_sin_bibliotecas_dice_que_falta_y_como_reponerlo() {
+        #[cfg(windows)]
+        let codigo = windows_sys::Win32::Foundation::STATUS_DLL_NOT_FOUND;
+        #[cfg(not(windows))]
+        let codigo = 127;
+        let fallo = fallo_con_el_motor_caido_con(codigo, &|_| {});
+        assert!(fallo.contains("falta alguna de las bibliotecas"), "{fallo}");
+        assert!(fallo.contains("script de preparación"), "{fallo}");
+        assert!(fallo.contains("--motor-anterior"), "{fallo}");
+        assert!(!fallo.contains("su registro"), "{fallo}");
+        assert!(fallo.starts_with("el motor «"), "{fallo}");
+    }
+
+    /// Un motor que muere de golpe puede no haber escrito nada: además de remitir a su registro, se
+    /// dice que puede estar dañado y cómo reponerlo.
+    #[test]
+    fn el_motor_que_muere_de_golpe_dice_que_puede_estar_danado() {
+        #[cfg(windows)]
+        let codigo = windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION;
+        // 128 más el número de SIGSEGV, como lo da una shell.
+        #[cfg(not(windows))]
+        let codigo = 139;
+        let fallo = fallo_con_el_motor_caido_con(codigo, &|_| {});
+        assert!(fallo.contains("se cayó de golpe"), "{fallo}");
+        assert!(fallo.contains("dañado o incompleto"), "{fallo}");
+        assert!(fallo.contains("script de preparación"), "{fallo}");
+        // Cargando un modelo, también puede ser su fichero.
+        assert!(fallo.contains("fichero del modelo"), "{fallo}");
+    }
+
     /// Por dónde escribe la causa el motor de mentira.
     #[derive(Debug, Clone, Copy)]
     enum SalidaDelMotor {
@@ -770,6 +891,72 @@ mod pruebas {
     /// segundos; el plazo solo se agota si algo va mal.
     const PLAZO_DEL_MOTOR_QUE_SE_CIERRA: Duration = Duration::from_secs(60);
 
+    /// El fallo de la pasada siguiente con un motor de verdad, `motor`, que ya se cerró y del que los
+    /// hilos que leen su salida ya saben lo que mira `ha_dicho`.
+    fn fallo_del_motor_que_se_cierra(
+        motor: &Path,
+        ha_dicho: &dyn Fn(&proceso::ServidorLocal) -> bool,
+    ) -> String {
+        let libre = PuertoSinEscucha::reservar();
+        let puerto = libre.numero();
+        let ruta_config = motor.with_file_name("programator.toml");
+        std::fs::write(
+            &ruta_config,
+            format!(
+                "[motor]\nmodelo = \"m.gguf\"\nbinario = {:?}\npuerto = {puerto}\n",
+                motor.display().to_string()
+            ),
+        )
+        .unwrap();
+        let config = Config::cargar(&ruta_config).unwrap();
+        let servidor = proceso::ServidorLocal::arrancar(
+            &config.motor,
+            motor,
+            &config.resolver("m.gguf"),
+            proceso::Reparto {
+                capas_gpu: encaje::CapasPedidas::Fijas(0),
+                en_cpu: crate::motor::encaje::EnCpu::default(),
+                vram_libre_antes: None,
+                capas_del_modelo: None,
+            },
+            &crate::motor::clave::ClaveDelMotor::de_texto("k"),
+            std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
+        )
+        .unwrap();
+        // Se espera a que se cierre y a que los hilos que leen su salida terminen de leerla. Si
+        // no pasa en el plazo, la prueba lo dice: con el motor aún vivo, `asegurar_motor_para`
+        // lo daría por arrancando y no fallaría, y el fallo saldría vacío.
+        let inicio = std::time::Instant::now();
+        while (servidor.sigue_vivo() || !ha_dicho(&servidor))
+            && inicio.elapsed() < PLAZO_DEL_MOTOR_QUE_SE_CIERRA
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let vivo = servidor.sigue_vivo();
+        let dicho = ha_dicho(&servidor);
+        assert!(
+            !vivo && dicho,
+            "el motor de prueba no se cerró diciendo su causa en {:?} \
+             (vivo: {vivo}, lo dijo: {dicho})",
+            inicio.elapsed()
+        );
+        let mut servidor_local = Some(servidor);
+        let muestreo = Muestreo::default();
+        let terminal = TerminalDeMentira::default();
+        let pedido = PedidoDeMotor {
+            modelo: None,
+            muestreo: &muestreo,
+            medida: &|_, _| None,
+            terminal: &terminal,
+            registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
+        };
+
+        asegurar_motor_para(&config, &pedido, &mut servidor_local)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+    }
+
     /// De punta a punta, con un proceso de verdad: el motor del ciclo escribe una línea con una
     /// causa de la lista cerrada, por su salida normal o por la de errores, y se cierra; los hilos
     /// que leen su salida la reconocen y el fallo de la pasada siguiente ofrece el aviso al autor
@@ -783,64 +970,7 @@ mod pruebas {
                 "error: invalid argument: --jinja",
                 salida,
             );
-            let libre = PuertoSinEscucha::reservar();
-            let puerto = libre.numero();
-            let ruta_config = carpeta.path().join("programator.toml");
-            std::fs::write(
-                &ruta_config,
-                format!(
-                    "[motor]\nmodelo = \"m.gguf\"\nbinario = {:?}\npuerto = {puerto}\n",
-                    motor.display().to_string()
-                ),
-            )
-            .unwrap();
-            let config = Config::cargar(&ruta_config).unwrap();
-            let servidor = proceso::ServidorLocal::arrancar(
-                &config.motor,
-                &motor,
-                &config.resolver("m.gguf"),
-                proceso::Reparto {
-                    capas_gpu: encaje::CapasPedidas::Fijas(0),
-                    en_cpu: crate::motor::encaje::EnCpu::default(),
-                    vram_libre_antes: None,
-                    capas_del_modelo: None,
-                },
-                &crate::motor::clave::ClaveDelMotor::de_texto("k"),
-                std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
-            )
-            .unwrap();
-            // Se espera a que se cierre y a que los hilos que leen su salida terminen de leerla. Si
-            // no pasa en el plazo, la prueba lo dice: con el motor aún vivo, `asegurar_motor_para`
-            // lo daría por arrancando y no fallaría, y el fallo saldría vacío.
-            let inicio = std::time::Instant::now();
-            while (servidor.sigue_vivo() || servidor.causa_de_la_lista().is_none())
-                && inicio.elapsed() < PLAZO_DEL_MOTOR_QUE_SE_CIERRA
-            {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let vivo = servidor.sigue_vivo();
-            let causa = servidor.causa_de_la_lista();
-            assert!(
-                !vivo && causa.is_some(),
-                "{salida:?}: el motor de prueba no se cerró diciendo su causa en {:?} \
-                 (vivo: {vivo}, causa: {causa:?})",
-                inicio.elapsed()
-            );
-            let mut servidor_local = Some(servidor);
-            let muestreo = Muestreo::default();
-            let terminal = TerminalDeMentira::default();
-            let pedido = PedidoDeMotor {
-                modelo: None,
-                muestreo: &muestreo,
-                medida: &|_, _| None,
-                terminal: &terminal,
-                registro: std::sync::Arc::new(crate::registro_tecnico::RegistroNulo),
-            };
-
-            let fallo = asegurar_motor_para(&config, &pedido, &mut servidor_local)
-                .err()
-                .map(|e| e.to_string())
-                .unwrap_or_default();
+            let fallo = fallo_del_motor_que_se_cierra(&motor, &|s| s.causa_de_la_lista().is_some());
 
             assert!(fallo.contains("se cerró solo"), "{salida:?}: {fallo}");
             assert!(
@@ -851,9 +981,120 @@ mod pruebas {
         }
     }
 
+    /// Lo que escribe el cargador de Linux con un motor que pide una biblioteca del sistema más nueva.
+    const LO_QUE_DICE_EL_CARGADOR: &str = "llama-server: /lib/x86_64-linux-gnu/libc.so.6: version \
+                                           `GLIBC_2.38' not found (required by llama-server)";
+
+    /// Lo que dice el diagnóstico, y no que el motor se cerró solo ni que se avise al autor.
+    #[test]
+    fn el_motor_que_pide_un_sistema_mas_nuevo_lo_dice() {
+        let fallo = fallo_con_el_motor_caido(&|servidor| {
+            servidor.oir(LO_QUE_DICE_EL_CARGADOR);
+        });
+        assert!(
+            fallo.contains("Necesita un sistema más nuevo") && fallo.contains("`GLIBC_2.38'"),
+            "{fallo}"
+        );
+        assert!(!fallo.contains("se cerró solo"), "{fallo}");
+        assert!(!fallo.contains("https://"), "{fallo}");
+    }
+
+    /// De punta a punta, con un proceso de verdad que escribe lo del cargador y sale con su código, 1.
+    #[cfg(not(windows))]
+    #[test]
+    fn lo_que_escribe_el_cargador_llega_al_fallo_del_encargo() {
+        let carpeta = tempfile::tempdir().unwrap();
+        std::fs::write(carpeta.path().join("dicho.txt"), LO_QUE_DICE_EL_CARGADOR).unwrap();
+        let motor = carpeta.path().join("motor.sh");
+        crate::plataforma::ordenes_de_prueba::escribir_guion_ejecutable(
+            &motor,
+            "#!/bin/sh\ncat \"${0%/*}/dicho.txt\" >&2\nexit 1\n",
+        );
+        let fallo =
+            fallo_del_motor_que_se_cierra(&motor, &|s| s.pide_un_sistema_mas_nuevo().is_some());
+        assert!(fallo.contains(LO_QUE_DICE_EL_CARGADOR), "{fallo}");
+        assert!(fallo.contains("Necesita un sistema más nuevo"), "{fallo}");
+    }
+
+    /// Lo mismo con «: » en la ruta del motor: se sabe por el programa que se lanzó.
+    #[cfg(not(windows))]
+    #[test]
+    fn lo_que_escribe_el_cargador_llega_con_dos_puntos_en_la_ruta() {
+        let raiz = tempfile::tempdir().unwrap();
+        let carpeta = raiz.path().join("mi: motor");
+        std::fs::create_dir(&carpeta).unwrap();
+        let motor = carpeta.join("motor.sh");
+        crate::plataforma::ordenes_de_prueba::escribir_guion_ejecutable(
+            &motor,
+            "#!/bin/sh\necho \"$0: ${0%/*}/libf.so: version \\`V1' not found (required by $0)\" >&2\n\
+             exit 1\n",
+        );
+        let respuesta = crate::motor::version_del_motor::preguntar_la_version(&motor);
+        assert!(
+            matches!(
+                &respuesta,
+                crate::motor::version_del_motor::RespuestaDelMotor::NoSeLanza(motivo)
+                    if motivo.contains("`V1' not found")
+            ),
+            "{respuesta:?}"
+        );
+        let fallo =
+            fallo_del_motor_que_se_cierra(&motor, &|s| s.pide_un_sistema_mas_nuevo().is_some());
+        assert!(fallo.contains("Necesita un sistema más nuevo"), "{fallo}");
+    }
+
+    /// El motor empezó, siguió sin un módulo que no pudo cargar y se cerró por otra cosa.
+    #[test]
+    fn un_motor_que_empezo_sin_un_modulo_y_fallo_despues_se_cerro_solo() {
+        let fallo = fallo_con_el_motor_caido(&|servidor| {
+            servidor.oir(
+                "0.00.007.988 E load_backend: failed to load /opt/motor/libggml-cuda.so: \
+                 /opt/motor/libf.so: version `V1' not found (required by \
+                 /opt/motor/libggml-cuda.so)\n\
+                 0.00.662.665 E llama_adapter_lora_init: failed to open '/no/existe.gguf': No such \
+                 file or directory\n",
+            );
+        });
+        assert!(fallo.contains("se cerró solo"), "{fallo}");
+        assert!(!fallo.contains("no llegó a empezar"), "{fallo}");
+    }
+
+    /// Un motor que dijo otra causa, o que se cayó de golpe, sí empezó: esa línea no es la suya.
+    #[test]
+    fn un_motor_que_empezo_no_pide_un_sistema_mas_nuevo() {
+        let con_otra_causa = fallo_con_el_motor_caido(&|servidor| {
+            servidor.oir(LO_QUE_DICE_EL_CARGADOR);
+            servidor.anotar_causa(crate::motor::comprobacion::CausaDelFallo::OpcionRechazada);
+        });
+        #[cfg(windows)]
+        let de_golpe = windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION;
+        // 128 más el número de SIGSEGV.
+        #[cfg(not(windows))]
+        let de_golpe = 139;
+        let caido = fallo_con_el_motor_caido_con(de_golpe, &|servidor| {
+            servidor.oir(LO_QUE_DICE_EL_CARGADOR);
+        });
+        for fallo in [&con_otra_causa, &caido] {
+            assert!(!fallo.contains("un sistema más nuevo"), "{fallo}");
+        }
+        assert!(
+            con_otra_causa.contains("OpcionRechazada"),
+            "{con_otra_causa}"
+        );
+        assert!(caido.contains("se cayó de golpe"), "{caido}");
+    }
+
     /// El fallo de [`asegurar_motor_para`] con un motor propio que ya terminó, tras `anotar` en él
     /// lo que dijo al cerrarse.
     fn fallo_con_el_motor_caido(anotar: &dyn Fn(&proceso::ServidorLocal)) -> String {
+        fallo_con_el_motor_caido_con(1, anotar)
+    }
+
+    /// Como [`fallo_con_el_motor_caido`], con un motor que termina con `codigo`.
+    fn fallo_con_el_motor_caido_con(
+        codigo: i32,
+        anotar: &dyn Fn(&proceso::ServidorLocal),
+    ) -> String {
         let carpeta = tempfile::tempdir().unwrap();
         let libre = PuertoSinEscucha::reservar();
         let puerto = libre.numero();
@@ -864,7 +1105,7 @@ mod pruebas {
         )
         .unwrap();
         let config = Config::cargar(&ruta_config).unwrap();
-        let orden = crate::plataforma::ordenes_de_prueba::eco_y_codigo("caido", 1);
+        let orden = crate::plataforma::ordenes_de_prueba::eco_y_codigo("caido", codigo);
         let mut hijo = std::process::Command::new(&orden[0])
             .args(&orden[1..])
             .stdout(std::process::Stdio::null())
@@ -1066,7 +1307,8 @@ mod pruebas {
         let terminal = TerminalDeMentira::default();
         let medida_registrada =
             |config: &Config, nombre: &str, tarjeta: &str| -> Option<encaje::MedidaDelBanco> {
-                medida_registrada(config, nombre, tarjeta, &terminal)
+                let ruta = carpeta.path().join(format!("{nombre}.gguf"));
+                medida_registrada(config, &ruta, tarjeta, &terminal)
             };
 
         assert_eq!(
@@ -1082,11 +1324,103 @@ mod pruebas {
         assert_eq!(medida.capas, 34);
         assert_eq!(medida.vram_ocupada_mib, 13763);
 
+        // El fichero que se carga pesa otra cosa que el que se midió: su medida no vale.
+        std::fs::write(
+            carpeta.path().join(format!("{}.gguf", entrada.nombre)),
+            "uno",
+        )
+        .unwrap();
+        for (pesaba, vale) in [(3, true), (4, false)] {
+            let mut con_peso = entrada.clone();
+            con_peso.origen = Some(modelo::Origen {
+                repositorio: "r".into(),
+                fichero: "f.gguf".into(),
+                tamano: Some(pesaba),
+                partes: None,
+            });
+            let registro = Registro {
+                modelo: vec![con_peso],
+            };
+            modelo::escribir(&carpeta.path().join("registro.toml"), &registro).unwrap();
+            let medida = medida_registrada(&config, &entrada.nombre, &entrada.tarjeta);
+            assert_eq!(medida.is_some(), vale, "{pesaba}");
+        }
+
         std::fs::write(carpeta.path().join("registro.toml"), "esto no es toml [").unwrap();
         assert_eq!(
             medida_registrada(&config, &entrada.nombre, &entrada.tarjeta),
             None
         );
+    }
+
+    /// Un modelo partido se carga con su primera parte, pero pesa la suma de todas, que es lo que guarda
+    /// el registro. Una medida que solo pesara la primera parte no es la suya.
+    #[test]
+    fn la_medida_de_un_partido_se_compara_con_lo_que_pesan_todas_sus_partes() {
+        use crate::registro::modelo::{pruebas::entrada_de_ejemplo, Origen, Registro};
+        let carpeta = tempfile::tempdir().unwrap();
+        let parte = |numero: u8| carpeta.path().join(format!("m-0000{numero}-of-00003.gguf"));
+        for (numero, contenido) in [(1, "uno"), (2, "segunda"), (3, "tercera parte")] {
+            std::fs::write(parte(numero), contenido).unwrap();
+        }
+        let (la_primera, todas) = (3, 3 + 7 + 13);
+        for (pesaba, vale) in [(Some(todas), true), (Some(la_primera), false), (None, true)] {
+            let mut entrada = entrada_de_ejemplo();
+            entrada.nombre = "m".into();
+            entrada.origen = Some(Origen {
+                repositorio: "r".into(),
+                fichero: "m-00001-of-00003.gguf".into(),
+                tamano: pesaba,
+                partes: None,
+            });
+            let tarjeta = entrada.tarjeta.clone();
+            let registro = Registro {
+                modelo: vec![entrada],
+            };
+            let reparto = RepartoDeMemoria::default();
+            let medida = medida_que_vale(registro, &reparto, &parte(1), &tarjeta);
+            assert_eq!(medida.is_some(), vale, "{pesaba:?}");
+        }
+    }
+
+    /// Hasta la 1.7.1 el banco no anotaba el reparto. Quien ya había escrito `"auto"` pudo medir con
+    /// expertos en la RAM, así que esa medida no se usa: diría unas capas que sin ellos no caben.
+    /// Con el valor de fábrica, que entonces era 0, o con un número, sí.
+    #[test]
+    fn con_auto_escrito_no_vale_una_medida_que_no_dice_su_reparto() {
+        use crate::registro::modelo::{self, pruebas::entrada_de_ejemplo, Registro};
+        let carpeta = tempfile::tempdir().unwrap();
+        let ruta_registro = carpeta.path().join("registro.toml");
+        let mut anotada = entrada_de_ejemplo();
+        anotada.reparto = Some(encaje::RepartoMedido::default());
+        let mut sin_anotar = entrada_de_ejemplo();
+        sin_anotar.reparto = None;
+        let hay_medida = |entrada: &modelo::EntradaDeModelo, escrito: &str| {
+            let ruta_config = carpeta.path().join("programator.toml");
+            let texto = format!(
+                "[motor]\nmodelo = \"m.gguf\"\n{escrito}\n[agente]\nnombre = \"Programator\"\n\
+                 buzon = \"b.md\"\nplantilla_normas = \"n.md\"\n\
+                 registro_de_modelos = \"registro.toml\"\n"
+            );
+            std::fs::write(&ruta_config, texto).unwrap();
+            let config = Config::cargar(&ruta_config).unwrap();
+            let registro = Registro {
+                modelo: vec![entrada.clone()],
+            };
+            modelo::escribir(&ruta_registro, &registro).unwrap();
+            let terminal = TerminalDeMentira::default();
+            {
+                let ruta = carpeta.path().join(format!("{}.gguf", entrada.nombre));
+                medida_registrada(&config, &ruta, &entrada.tarjeta, &terminal).is_some()
+            }
+        };
+        const AUTO: &str = "expertos_en_cpu = \"auto\"";
+        assert!(!hay_medida(&sin_anotar, AUTO));
+        assert!(hay_medida(&anotada, AUTO));
+        for escrito in ["", "expertos_en_cpu = 0", "expertos_en_cpu = 4"] {
+            assert!(hay_medida(&sin_anotar, escrito), "«{escrito}»");
+            assert!(hay_medida(&anotada, escrito), "«{escrito}»");
+        }
     }
 
     #[test]
@@ -1105,7 +1439,7 @@ mod pruebas {
         std::fs::write(&ruta_registro, "esto no es toml [").unwrap();
         let terminal = TerminalDeMentira::default();
 
-        let medida = medida_registrada(&config, "Devstral", "RTX", &terminal);
+        let medida = medida_registrada(&config, Path::new("Devstral.gguf"), "RTX", &terminal);
 
         assert_eq!(medida, None);
         let fallo = modelo::leer(&ruta_registro).unwrap_err();

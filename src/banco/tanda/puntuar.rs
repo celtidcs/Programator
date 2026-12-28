@@ -21,6 +21,7 @@ fn semilla_medida(pasado: &Pasado) -> ResultadoDeSemilla {
     let consumo = &pasado.recogida.consumo;
     ResultadoDeSemilla {
         semilla: pasado.semilla,
+        caidas: pasado.recogida.caidas.len(),
         segundos: pasado.recogida.duracion.as_secs_f64(),
         tokens_entrada: consumo.total.tokens_entrada,
         tokens_en_cache: consumo.total.tokens_en_cache,
@@ -56,6 +57,10 @@ pub fn puntuar(
     let forma = ficha
         .forma_de_puntuar()
         .ok_or_else(|| Error::Banco(crate::banco::mensajes::familia_y_clase_no_casan(&ficha.id)))?;
+    if let Some(motivo) = recogida.tumba_el_motor() {
+        puntuar_el_que_tumba_el_motor(motivo, forma, &mut semilla);
+        return Ok(semilla);
+    }
     // Lo que no llegó a tiempo no cuenta, aunque algo se escribiera.
     let respuesta = if recogida.a_tiempo {
         recogida.respuesta.as_str()
@@ -79,6 +84,21 @@ pub fn puntuar(
         }
     }
     Ok(semilla)
+}
+
+/// Un modelo que tumba el motor dos veces con el mismo encargo no sirve para él en este equipo: un
+/// 0, sin mirar lo que dejara a medias ni pedir que nadie lo puntúe. En los de código cuenta como
+/// que no entregó, para que la nota siga siendo comparable con las de los demás.
+fn puntuar_el_que_tumba_el_motor(
+    motivo: &str,
+    forma: FormaDePuntuar,
+    semilla: &mut ResultadoDeSemilla,
+) {
+    semilla.detalle = Some(crate::banco::mensajes::motivo_de_la_doble_caida(motivo));
+    if forma == FormaDePuntuar::Comprobaciones {
+        semilla.puntuada_con = Some(PuntuadaCon::SinEntrega);
+    }
+    semilla.poner_nota(Nota::Evaluada(0.0));
 }
 
 /// Un encargo de código: se comprueba lo que entregó, si lo entregó a tiempo. Si las pruebas
@@ -152,7 +172,7 @@ fn puntuar_fichero_limpio(
 
 #[cfg(test)]
 mod pruebas {
-    use super::super::dobles_de_prueba::{oficio, pasar, pedir};
+    use super::super::dobles_de_prueba::{criterio, formas, oficio, pasar, pedir};
     use super::super::CARPETA_DE_RUBRICAS;
     use super::*;
     use crate::banco::comprobacion::{Comprobado, ResultadoDePruebas};
@@ -178,6 +198,60 @@ mod pruebas {
             &mut declarado,
         );
         assert_eq!(declarado.nota, Some(5.0));
+    }
+
+    /// Vale para todas las formas de puntuar: un 0 y ninguna rúbrica que rellenar, aunque el modelo
+    /// hubiera entregado algo.
+    #[test]
+    fn el_encargo_que_tumba_el_motor_dos_veces_lleva_un_cero() {
+        let carpeta = tempfile::tempdir().unwrap();
+        let encargos = vec![
+            oficio(carpeta.path()),
+            criterio(carpeta.path()),
+            formas(carpeta.path()),
+        ];
+        let callado = || vec![Respuesta::Texto("Fin.".into())];
+        let entrega = vec![
+            pedir(
+                "escribir_propuesta",
+                serde_json::json!({"nombre": "rangos.rs", "contenido": "pub fn r() {}\n"}),
+            ),
+            Respuesta::Texto("Entregado.".into()),
+        ];
+        let mut pasados = pasar(
+            carpeta.path(),
+            &encargos,
+            vec![entrega, callado(), callado()],
+        );
+        let puntuada = |pasado: &Pasado| {
+            puntuar(
+                pasado,
+                2,
+                None,
+                carpeta.path(),
+                &TerminalDeMentira::default(),
+            )
+            .unwrap()
+        };
+        for pasado in &mut pasados {
+            let id = &pasado.encargo.ficha.id;
+            let de_codigo = id == "E03";
+
+            pasado.recogida.caidas = vec!["la primera".into(), "la segunda".into()];
+            let tumbado = puntuada(pasado);
+            assert_eq!(tumbado.estado, EstadoDeNota::Evaluada, "{id}");
+            assert_eq!(tumbado.nota, Some(0.0), "{id}");
+            assert_eq!(tumbado.caidas, 2, "{id}");
+            assert_eq!(tumbado.rubrica, None, "{id}");
+            assert_eq!(
+                tumbado.puntuada_con,
+                de_codigo.then_some(PuntuadaCon::SinEntrega),
+                "{id}"
+            );
+            let detalle = tumbado.detalle.unwrap();
+            assert!(detalle.contains("dos veces"), "{detalle}");
+            assert!(detalle.contains("la segunda"), "{detalle}");
+        }
     }
 
     #[test]

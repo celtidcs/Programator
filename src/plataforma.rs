@@ -48,6 +48,9 @@ pub const EJEMPLO_DE_RUTA: &str = "C:/ruta/a/tu/proyecto";
 pub const EJEMPLO_DE_RUTA: &str = "/ruta/a/tu/proyecto";
 
 pub mod alias_de_la_tienda;
+pub mod cuadros_de_error;
+pub mod ejecutable_danado;
+pub mod ejecutable_de_linux;
 pub mod nombres;
 
 /// El prefijo con que `canonicalize` marca en Windows las rutas extendidas.

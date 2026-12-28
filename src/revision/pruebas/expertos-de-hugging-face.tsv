@@ -1,0 +1,155 @@
+# Repositorios de Hugging Face el 27/12/2026: id, arquitectura y modelo base que da la API, sus
+# etiquetas, y los expertos que dice la cabecera de uno de sus GGUF (expert_count; 0, denso).
+ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF	inkling2_loop	thinkingmachines/Inkling-2-Mini	gguf,gsq,rco,quantization,mixed-precision,ist-daslab,moe,inkling,text-generation,endpoints_compatible,imatrix,conversational	128
+ISTA-DASLab/Llama-3.1-8B-Instruct-GGUF	llama	meta-llama/Llama-3.1-8B-Instruct	gguf,llama,quantized,gptq,evopress,endpoints_compatible,conversational	0
+ISTA-DASLab/Llama-3.2-1B-Instruct-GGUF	llama	meta-llama/Llama-3.2-1B-Instruct	gguf,llama,quantized,gptq,evopress,endpoints_compatible,conversational	0
+ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF	muse-glimmer	meta-models/Muse-Glimmer-1.5-30B	gguf,gsq,rco,quantization,mixed-precision,ist-daslab,dense,muse-glimmer,image-text-to-text,endpoints_compatible,imatrix,conversational	0
+ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF	nemochonk	mistralai/NemoChonk-Nano-95B-A7B-Preview	gguf,gsq,rco,quantization,mixed-precision,ist-daslab,moe,nemochonk,mistral,image-text-to-text,endpoints_compatible,imatrix,conversational	512
+ISTA-DASLab/Qwen3-4B-GGUF-GSQ	qwen3	Qwen/Qwen3-4B	gguf,gsq,gumbel-softmax,quantization,ptq,qwen3,llama-cpp,k-quants,text-generation,endpoints_compatible,conversational	0
+ISTA-DASLab/Qwen3.5-4B-GGUF-GSQ	qwen35	Qwen/Qwen3.5-4B	gguf,gsq,gumbel-softmax,quantization,ptq,qwen3.5,llama-cpp,k-quants,q2_k,text-generation,endpoints_compatible,imatrix,conversational	0
+ISTA-DASLab/Qwen3.8-27B-NVFP4-prefiller	odp	unsloth/Qwen3.8-27B-GGUF	gguf,nvfp4,quantization,llama.cpp,prefill,text-generation	0
+ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF	qwen4exp	Qwen/Qwen3.8-Flash-Next	gguf,gsq,rco,quantization,pruning,expert-pruning,mixed-precision,ist-daslab,moe,code,image-text-to-text,endpoints_compatible,imatrix,conversational	256
+ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF	qwen4exp	Qwen/Qwen3.8-Flash-Next	gguf,gsq,rco,quantization,mixed-precision,ist-daslab,moe,multimodal,vision,image-text-to-text,endpoints_compatible,imatrix,conversational	512
+ISTA-DASLab/gemma-3n-E4B-it-dev	gemma3n		gguf,endpoints_compatible,imatrix,conversational	0
+Qwen/CodeQwen1.5-7B-Chat-GGUF	qwen2		gguf,chat,text-generation,en,endpoints_compatible,conversational	0
+Qwen/Qwen2-57B-A14B-Instruct-GGUF	qwen2moe		gguf,instruct,chat,text-generation,en,endpoints_compatible,conversational	64
+Qwen/Qwen3-235B-A22B-GGUF	qwen3moe	Qwen/Qwen3-235B-A22B	gguf,text-generation,endpoints_compatible,conversational	128
+Qwen/Qwen3-30B-A3B-GGUF	qwen3moe	Qwen/Qwen3-30B-A3B	gguf,text-generation,endpoints_compatible,conversational	128
+Qwen/Qwen3-Coder-Next-GGUF	qwen3next		transformers,gguf,text-generation,endpoints_compatible,conversational	512
+Qwen/Qwen3-Next-80B-A3B-Instruct-GGUF	qwen3next		transformers,gguf,text-generation,endpoints_compatible,conversational	512
+Qwen/Qwen3-Next-80B-A3B-Thinking-GGUF	qwen3next		transformers,gguf,text-generation,endpoints_compatible,conversational	512
+Qwen/Qwen3-VL-235B-A22B-Instruct-GGUF	qwen3vlmoe	Qwen/Qwen3-VL-235B-A22B-Instruct	gguf,image-text-to-text,endpoints_compatible,conversational	128
+Qwen/Qwen3-VL-235B-A22B-Thinking-GGUF	qwen3vlmoe	Qwen/Qwen3-VL-235B-A22B-Thinking	gguf,image-text-to-text,endpoints_compatible,conversational	128
+Qwen/Qwen3-VL-2B-Instruct-GGUF	qwen3vl	Qwen/Qwen3-VL-2B-Instruct	transformers,gguf,image-text-to-text,endpoints_compatible,conversational	0
+Qwen/Qwen3-VL-30B-A3B-Instruct-GGUF	qwen3vlmoe	Qwen/Qwen3-VL-30B-A3B-Instruct	gguf,image-text-to-text,endpoints_compatible,conversational	128
+Qwen/Qwen3-VL-30B-A3B-Thinking-GGUF	qwen3vlmoe	Qwen/Qwen3-VL-30B-A3B-Thinking	gguf,image-text-to-text,endpoints_compatible,conversational	128
+bartowski/Codestral-22B-v0.1-GGUF	llama	mistralai/Codestral-22B-v0.1	gguf,code,text-generation,imatrix	0
+bartowski/DeepSeek-Coder-V2-Lite-Instruct-GGUF	deepseek2		gguf,text-generation,endpoints_compatible,imatrix,conversational	64
+bartowski/DeepSeek-R1-GGUF	deepseek2	deepseek-ai/DeepSeek-R1	gguf,text-generation,endpoints_compatible,imatrix,conversational	256
+bartowski/Kwaipilot_KAT-Coder-V2.5-Dev-GGUF	qwen35moe	Kwaipilot/KAT-Coder-V2.5-Dev	gguf,code,agent,agentic-coding,moe,coding,text-generation,en,zh,endpoints_compatible,imatrix,conversational	256
+bartowski/L3-8B-Stheno-v3.2-GGUF	llama		gguf,text-generation,en,endpoints_compatible,conversational	0
+bartowski/Llama-3.1-Nemotron-70B-Instruct-HF-GGUF	llama	nvidia/Llama-3.1-Nemotron-70B-Instruct-HF	gguf,nvidia,llama3.1,text-generation,en,imatrix,conversational	0
+bartowski/Phi-3.5-mini-instruct-GGUF	phi3	microsoft/Phi-3.5-mini-instruct	transformers,gguf,nlp,code,text-generation,multilingual,endpoints_compatible,conversational	0
+bartowski/Qwen4-35B-A3B-GGUF	qwen4exp	Qwen/Qwen4-35B-A3B	gguf,text-generation,endpoints_compatible,imatrix,conversational	256
+bartowski/Qwen_Qwen3.6-35B-A3B-GGUF	qwen35moe	Qwen/Qwen3.6-35B-A3B	gguf,image-text-to-text,endpoints_compatible,imatrix,conversational	256
+bartowski/THUDM_GLM-4-32B-0414-GGUF	glm4		gguf,text-generation,zh,en,endpoints_compatible,imatrix,conversational	0
+bartowski/gemma-2-27b-it-GGUF	gemma2	google/gemma-2-27b-it	transformers,gguf,text-generation,endpoints_compatible,imatrix,conversational	0
+bartowski/google_gemma-4-26B-A4B-it-GGUF	gemma4	google/gemma-4-26B-A4B-it	gguf,image-text-to-text,endpoints_compatible,imatrix,conversational	128
+bartowski/google_gemma-4-31B-it-GGUF	gemma4	google/gemma-4-31B-it	gguf,image-text-to-text,endpoints_compatible,imatrix,conversational	0
+bartowski/google_gemma-4-E4B-it-GGUF	gemma4	google/gemma-4-E4B-it	gguf,image-text-to-text,endpoints_compatible,conversational	0
+bartowski/thesby_Qwen2.5-VL-7B-NSFW-Caption-V3-GGUF	qwen2vl		gguf,qwen,qwen2.5-vl,image-captioning,multimodal,nsfw,long-caption,image-text-to-text,zh,en,endpoints_compatible,conversational,not-for-all-audiences	0
+ggml-org/Clef-Flash-GGUF	clef	Cloudflare/clef-flash	gguf,quantized,decision-model,image-text-to-text,endpoints_compatible,conversational	0
+ggml-org/DeepSeek-V4-Flash-0731-GGUF	deepseek4	deepseek-ai/DeepSeek-V4-Flash-0731	gguf,quantized,text-generation,endpoints_compatible,conversational	256
+ggml-org/GLM-4.7-Flash-GGUF	deepseek2	zai-org/GLM-4.7-Flash	gguf,endpoints_compatible,conversational	64
+ggml-org/Inkling-2-Mini-GGUF	inkling2_loop	thinkingmachines/Inkling-2-Mini	gguf,quantized,image-text-to-text,endpoints_compatible,conversational	128
+ggml-org/Julia-1-GGUF	modern-bert	SupersonicLabs/Julia-1	gguf,quantized,decision-model,text-classification,endpoints_compatible,feature-extraction	0
+ggml-org/Kimi-VL-A3B-Thinking-2506-GGUF	deepseek2	moonshotai/Kimi-VL-A3B-Thinking-2506	gguf,endpoints_compatible,conversational	64
+ggml-org/LFM3-Omni-2B-GGUF	lfm3	LiquidAI/LFM3-Omni-2B	gguf,quantized,any-to-any,endpoints_compatible,conversational	0
+ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF	nemotron_h_moe	nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16	gguf,quantized,text-generation,endpoints_compatible,conversational	128
+ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF	nemochonk	mistralai/NemoChonk-Nano-95B-A7B-Preview	gguf,quantized,image-text-to-text,endpoints_compatible,conversational	512
+ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF	qwen3vlmoe	Qwen/Qwen3-Omni-30B-A3B-Instruct	gguf,endpoints_compatible,conversational	128
+ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF	qwen3tts		gguf,endpoints_compatible	0
+ggml-org/Qwen3.6-35B-A3B-GGUF	qwen35moe	Qwen/Qwen3.6-35B-A3B	gguf,quantized,image-text-to-text,endpoints_compatible,conversational	256
+ggml-org/Qwen3.8-Flash-Next-GGUF	qwen4exp	Qwen/Qwen3.8-Flash-Next	gguf,quantized,image-text-to-text,endpoints_compatible,conversational	512
+ggml-org/Qwen4-35B-A3B-GGUF	qwen4exp	Qwen/Qwen4-35B-A3B	gguf,quantized,image-text-to-text,endpoints_compatible,imatrix,conversational	256
+ggml-org/SmolLM3-3B-GGUF	smollm3	HuggingFaceTB/SmolLM3-3B	gguf,en,fr,es,it,pt,zh,ar,ru,endpoints_compatible,conversational	0
+ggml-org/bge-m3-Q8_0-GGUF	bert	BAAI/bge-m3	sentence-transformers,gguf,feature-extraction,sentence-similarity,llama-cpp,gguf-my-repo,endpoints_compatible	0
+ggml-org/embeddinggemma-2-GGUF	gemma-embedding2	google/embeddinggemma-2	gguf,quantized,embedding,feature-extraction,endpoints_compatible	0
+ggml-org/embeddinggemma-300M-GGUF	gemma-embedding	google/embeddinggemma-300m	gguf,endpoints_compatible,feature-extraction	0
+ggml-org/gemma-3-12b-it-GGUF	gemma3	google/gemma-3-12b-it	gguf,image-text-to-text,endpoints_compatible,conversational	0
+ggml-org/gemma-4-12B-it-GGUF	gemma4	google/gemma-4-12B-it	gguf,quantized,any-to-any,endpoints_compatible,conversational	0
+ggml-org/gemma-4-26B-A4B-it-GGUF	gemma4	google/gemma-4-26B-A4B-it	gguf,quantized,image-text-to-text,endpoints_compatible,conversational	128
+ggml-org/gemma-4-31B-it-GGUF	gemma4	google/gemma-4-31B-it	gguf,quantized,image-text-to-text,endpoints_compatible,conversational	0
+ggml-org/gemma-4-E2B-it-GGUF	gemma4	google/gemma-4-E2B-it	gguf,quantized,any-to-any,endpoints_compatible,conversational	0
+ggml-org/gemma-4-E4B-it-GGUF	gemma4	google/gemma-4-E4B-it	gguf,quantized,any-to-any,eval-results,endpoints_compatible,conversational	0
+ggml-org/gpt-oss-120b-GGUF	gpt-oss	openai/gpt-oss-120b	gguf,quantized,text-generation,endpoints_compatible,conversational	128
+ggml-org/gpt-oss-20b-GGUF	gpt-oss	openai/gpt-oss-20b	gguf,quantized,text-generation,endpoints_compatible,conversational	32
+google/gemma-4-12B-it-qat-q4_0-gguf	gemma4	google/gemma-4-12B-it-qat-q4_0-unquantized	transformers,gguf,any-to-any,endpoints_compatible,conversational	0
+ibm-granite/granite-20b-code-base-8k-GGUF	starcoder		transformers,gguf,code,granite,text-generation,model-index	0
+ibm-granite/granite-3.3-2b-base-GGUF	granite	ibm-granite/granite-3.3-2b-base	transformers,gguf,language,granite-3.3,text-generation	0
+ibm-granite/granite-4.0-h-1b-GGUF	granitehybrid	ibm-granite/granite-4.0-h-1b	llama.cpp,gguf,language,granite-4.0,endpoints_compatible,conversational	0
+ibm-granite/granite-4.0-h-1b-base-GGUF	granitehybrid	ibm-granite/granite-4.0-h-1b-base	llama.cpp,gguf,language,granite-4.0,endpoints_compatible	0
+ibm-granite/granite-4.0-h-350m-GGUF	granitehybrid	ibm-granite/granite-4.0-h-350m	llama.cpp,gguf,language,granite-4.0,endpoints_compatible,conversational	0
+ibm-granite/granite-4.0-h-350m-base-GGUF	granitehybrid	ibm-granite/granite-4.0-h-350m-base	llama.cpp,gguf,language,granite-4.0,endpoints_compatible	0
+ibm-granite/granite-4.0-h-micro-GGUF	granitehybrid	ibm-granite/granite-4.0-h-micro	llama.cpp,gguf,language,granite-4.0,endpoints_compatible,conversational	0
+ibm-granite/granite-4.0-h-micro-base-GGUF	granitehybrid	ibm-granite/granite-4.0-h-micro-base	llama.cpp,gguf,language,granite-4.0,endpoints_compatible	0
+ibm-granite/granite-4.0-h-small-GGUF	granitehybrid	ibm-granite/granite-4.0-h-small	transformers,gguf,language,granite-4.0,endpoints_compatible,conversational	72
+ibm-granite/granite-4.0-h-small-base-GGUF	granitehybrid	ibm-granite/granite-4.0-h-small-base	transformers,gguf,language,granite-4.0,endpoints_compatible	72
+ibm-granite/granite-4.0-h-tiny-GGUF	granitehybrid	ibm-granite/granite-4.0-h-tiny	llama.cpp,gguf,language,granite-4.0,endpoints_compatible,conversational	64
+ibm-granite/granite-4.0-h-tiny-base-GGUF	granitehybrid	ibm-granite/granite-4.0-h-tiny-base	llama.cpp,gguf,language,granite-4.0,endpoints_compatible	64
+ibm-granite/granite-4.0-tiny-base-preview-GGUF	granitehybrid		transformers,gguf,language,granite-4.0,endpoints_compatible	62
+ibm-granite/granite-4.0-tiny-preview-GGUF	granitehybrid	ibm-granite/granite-4.0-tiny-base-preview	transformers,gguf,language,granite-4.0,text-generation,conversational	62
+ibm-granite/granite-switch-4.1-30b-GGUF	graniteswitch	ibm-granite/granite-switch-4.1-30b	llama.cpp,gguf,language,granite-4.1,endpoints_compatible,decision-model,conversational	0
+lmstudio-community/DeepSeek-Coder-V2-Lite-Instruct-GGUF	deepseek2	deepseek-ai/DeepSeek-Coder-V2-Lite-Instruct	gguf,text-generation,endpoints_compatible,imatrix,conversational	64
+lmstudio-community/Llama-4-Scout-17B-16E-Instruct-GGUF	llama4	meta-llama/Llama-4-Scout-17B-16E-Instruct	gguf,facebook,meta,llama,llama-4,text-generation,ar,de,en,es,fr,hi,id,it,pt,th,tl,vi,endpoints_compatible,conversational	16
+lmstudio-community/NVIDIA-Nemotron-3-Nano-30B-A3B-GGUF	nemotron_h_moe	nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16	gguf,endpoints_compatible,conversational	128
+lmstudio-community/Qwen3-30B-A3B-GGUF	qwen3moe	Qwen/Qwen3-30B-A3B	gguf,text-generation,endpoints_compatible,conversational	128
+lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF	qwen3moe	Qwen/Qwen3-Coder-30B-A3B-Instruct	gguf,text-generation,endpoints_compatible,conversational	128
+lmstudio-community/Qwen3.5-35B-A3B-GGUF	qwen35moe	Qwen/Qwen3.5-35B-A3B	gguf,endpoints_compatible,conversational	256
+lmstudio-community/Qwen3.6-35B-A3B-GGUF	qwen35moe	Qwen/Qwen3.6-35B-A3B	gguf,endpoints_compatible,conversational	256
+lmstudio-community/Qwen4-35B-A3B-GGUF	qwen4exp	Qwen/Qwen4-35B-A3B	gguf,endpoints_compatible,conversational	256
+lmstudio-community/c4ai-command-r-08-2024-GGUF	command-r	CohereLabs/c4ai-command-r-08-2024	transformers,gguf,text-generation,en,fr,de,es,it,pt,ja,ko,zh,ar,endpoints_compatible,conversational	0
+lmstudio-community/gemma-4-12B-it-GGUF	gemma4	google/gemma-4-12B-it	gguf,endpoints_compatible,conversational	0
+lmstudio-community/gemma-4-12B-it-QAT-GGUF	gemma4	google/gemma-4-12B-it-qat-q4_0-unquantized	gguf,endpoints_compatible,conversational	0
+lmstudio-community/gemma-4-26B-A4B-it-GGUF	gemma4	google/gemma-4-26B-A4B-it	gguf,endpoints_compatible,conversational	128
+lmstudio-community/gemma-4-31B-it-GGUF	gemma4	google/gemma-4-31B-it	gguf,endpoints_compatible,conversational	0
+lmstudio-community/gemma-4-E2B-it-GGUF	gemma4	google/gemma-4-E2B-it	gguf,endpoints_compatible,conversational	0
+lmstudio-community/gemma-4-E4B-it-GGUF	gemma4	google/gemma-4-E4B-it	gguf,endpoints_compatible,conversational	0
+lmstudio-community/gpt-oss-20b-GGUF	gpt-oss	openai/gpt-oss-20b	gguf,endpoints_compatible,conversational	32
+lmstudio-community/r1-1776-GGUF	deepseek2	perplexity-ai/r1-1776	gguf,text-generation,endpoints_compatible,conversational	256
+microsoft/bitnet-b1.58-2B-4T-gguf	bitnet-b1.58		transformers,gguf,chat,bitnet,text-generation,large-language-model,en,endpoints_compatible,conversational	0
+nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF	nemotron_h	nvidia/NVIDIA-Nemotron-3-Nano-4B-FP8	transformers,gguf,nvidia,pytorch,text-generation,en,endpoints_compatible,conversational	0
+nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF	nemotron_h_moe	nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-BF16	transformers,gguf,nvidia,pytorch,nemotron-3.5,image-text-to-text,en,es,fr,de,it,ja,endpoints_compatible,conversational	496
+nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr-GGUF	dflash	nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF	gguf,nvidia,ModelOpt,Nemotron-3.5-Bolt,latent-moe,LiLiCorr,text-generation,endpoints_compatible,conversational	0
+nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB	gemma4	nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16	transformers,gguf,nvidia,pytorch,nemotron-3.5,text-generation,en,ar,bg,cs,da,de,el,es,et,fi,fr,hi,hr,hu,id,it,ja,ko,lt,lv,nl,no,pl,pt,ro,ru,sk,sl,sv,th,tr,uk,vi,zh,endpoints_compatible,imatrix,conversational	0
+nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB	gemma4	nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16	transformers,gguf,nvidia,pytorch,nemotron-3.5,text-generation,en,ar,bg,cs,da,de,el,es,et,fi,fr,hi,hr,hu,id,it,ja,ko,lt,lv,nl,no,pl,pt,ro,ru,sk,sl,sv,th,tr,uk,vi,zh,endpoints_compatible,imatrix,conversational	0
+nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF	dflash	nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B	gguf,nvidia,nemotron-3.5,nvfp4,iq4_nl,speech,asr,speech-translation,speaker-diarization,transcription,speech-to-text,multilingual,timestamps,long-form-audio,automatic-speech-recognition,cs,nl,en,fr,de,hi,it,ko,pl,pt,ru,sk,es,bg,hr,da,et,fi,hu,ja,lv,lt,ro,sl,sv,th,tr,uk,ar,bn,zh,el,he,id,mt,mr,tl,ta,te,vi,endpoints_compatible,conversational	128
+nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF	dory		transformers,gguf,nvidia,pytorch,nemotron-labs,dory,text-generation,en,endpoints_compatible,conversational	0
+nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF	dory2		llama.cpp,gguf,nvidia,nemotron-labs,dory,text-generation,en,endpoints_compatible,conversational	0
+nvidia/Nemotron-3-Diarization	sortformer		nemo,safetensors,gguf,nemotron3_diarization,audio-frame-classification,speaker-diarization,streaming-sortformer,speaker-tagging,transformers,voice-activity-detection	0
+nvidia/magpie_tts_multilingual_357m	magpietts		nemo,gguf,NeMo,TTS,PyTorch,Speech,Multilingual-TTS,text-to-speech,ar,de,en,es,fr,hi,it,ja,ko,pt,vi,zh,endpoints_compatible	0
+nvidia/nemo-nano-codec-22khz-1.89kbps-21.5fps	nemo-nano-codec		nemo,gguf,feature-extraction	0
+nvidia/nemotron-3.5-asr-streaming-0.6b	asr		nemo,safetensors,gguf,nemotron3_5_asr,feature-extraction,transformers,speech-recognition,cache-aware ASR,automatic-speech-recognition,streaming-asr,multilingual,speech,audio,FastConformer,RNNT,Parakeet,ASR,pytorch,NeMo,en,es,de,fr,it,ar,ja,ko,pt,ru,hi,zh,vi,he,nl,cs,da,pl,no,sv,th,tr,bg,el,et,fi,hr,hu,lt,lv,ro,sk,uk,mt,sl,model-index,eval-results	0
+unsloth/DeepSeek-R1-GGUF	deepseek2	deepseek-ai/DeepSeek-R1	transformers,gguf,deepseek_v3,text-generation,deepseek,unsloth,custom_code,en,endpoints_compatible,conversational	256
+unsloth/DeepSeek-V4-Flash-0731-GGUF	deepseek4	deepseek-ai/DeepSeek-V4-Flash-0731	gguf,unsloth,deepseek_v4,deepseek,endpoints_compatible,imatrix,conversational	256
+unsloth/DeepSeek-V4.1-Flash-1017-GGUF	deepseek41	deepseek-ai/DeepSeek-V4.1-Flash-1017	gguf,deepseek,deepseek_v41,unsloth,image-text-to-text,endpoints_compatible,imatrix,conversational	384
+unsloth/DeepSeek-V4.1-Flash-1214-GGUF	deepseek41	deepseek-ai/DeepSeek-V4.1-Flash-1214	gguf,unsloth,deepseek,image-text-to-text,endpoints_compatible,conversational	384
+unsloth/FLUX.2-klein-4B-GGUF	flux	black-forest-labs/FLUX.2-klein-4B	ggml,gguf,text-to-image,unsloth,image-editing,flux,diffusion-single-file,image-to-image,en	0
+unsloth/GLM-4.7-Flash-GGUF	deepseek2	zai-org/GLM-4.7-Flash	transformers,gguf,unsloth,text-generation,en,zh,endpoints_compatible,imatrix,conversational	64
+unsloth/GLM-4.7-Flash-REAP-23B-A3B-GGUF	deepseek2	cerebras/GLM-4.7-Flash-REAP-23B-A3B	transformers,gguf,glm,unsloth,MOE,pruning,compression,text-generation,en,endpoints_compatible,conversational	48
+unsloth/GLM-5.2-GGUF	glm-dsa	zai-org/GLM-5.2	gguf,glm_moe_dsa,unsloth,text-generation,en,zh,endpoints_compatible,conversational	256
+unsloth/GLM-5.3-Flash-GGUF	glm5-next	zai-org/GLM-5.3-Flash	gguf,unsloth,glm5_next,text-generation,en,zh,endpoints_compatible,conversational	288
+unsloth/Inkling-2-Mini-GGUF	inkling2_loop	thinkingmachines/Inkling-2-Mini	gguf,conversational,image-text-to-text,moe,unsloth,endpoints_compatible,imatrix	128
+unsloth/Kimi-K2.5-GGUF	deepseek2	moonshotai/Kimi-K2.5	transformers,gguf,unsloth,kimi_k25,endpoints_compatible,conversational	384
+unsloth/Kimi-K3-GGUF	kimi-k3	moonshotai/Kimi-K3	transformers,gguf,unsloth,conversational,image-text-to-text,endpoints_compatible,imatrix	896
+unsloth/LTX-2.3-GGUF	ltxv	Lightricks/LTX-2.3	ggml,gguf,image-to-video,unsloth,text-to-video,video-to-video,image-text-to-video,audio-to-video,text-to-audio,video-to-audio,audio-to-audio,text-to-audio-video,image-to-audio-video,image-text-to-audio-video,ltx-2,ltx-2-3,ltx-video,ltxv,lightricks,en,de,es,fr,ja,ko,zh,it,pt	0
+unsloth/Laguna-S-2.1-GGUF	laguna	poolside/Laguna-S-2.1	transformers,gguf,laguna-s-2.1,unsloth,vllm,text-generation,imatrix,conversational	256
+unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF	gemma4	nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16	gguf,nvidia,pytorch,nemotron-3.5,unsloth,text-generation,en,ar,bg,cs,da,de,el,es,et,fi,fr,hi,hr,hu,id,it,ja,ko,lt,lv,nl,no,pl,pt,ro,ru,sk,sl,sv,th,tr,uk,vi,zh,endpoints_compatible,conversational	0
+unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF	nemochonk	mistralai/NemoChonk-Nano-95B-A7B-Preview	gguf,unsloth,mistral,en,fr,de,es,pt,it,ja,ko,ru,zh,ar,fa,id,ms,ne,pl,ro,sr,sv,tr,uk,vi,hi,bn,bg,hr,cs,da,nl,et,fi,el,hu,ga,lv,lt,mt,sk,sl,th,he,ta,te,kn,ml,mr,gu,ur,or,endpoints_compatible,imatrix,conversational	512
+unsloth/Nemotron-3-Nano-30B-A3B-GGUF	nemotron_h_moe	nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16	transformers,gguf,nvidia,unsloth,text-generation,en,es,fr,de,ja,it,endpoints_compatible,imatrix,conversational	128
+unsloth/Qwen-AgentWorld-35B-A3B-GGUF	qwen35moe	Qwen/Qwen-AgentWorld-35B-A3B	transformers,gguf,qwen,unsloth,world-model,agent,environment-simulation,text-generation,endpoints_compatible,imatrix,conversational	256
+unsloth/Qwen-Image-2512-GGUF	qwen_image	Qwen/Qwen-Image-2512	gguf,quantized,unsloth,qwen,text-to-image,en,zh	0
+unsloth/Qwen3-30B-A3B-GGUF	qwen3moe	Qwen/Qwen3-30B-A3B	transformers,gguf,qwen3_moe,text-generation,qwen3,qwen,unsloth,en,endpoints_compatible,imatrix,conversational	128
+unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF	qwen3moe	Qwen/Qwen3-30B-A3B-Instruct-2507	transformers,gguf,qwen,qwen3,unsloth,endpoints_compatible,imatrix,conversational	128
+unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF	qwen3moe	Qwen/Qwen3-Coder-30B-A3B-Instruct	transformers,gguf,unsloth,qwen3,qwen,text-generation,endpoints_compatible,imatrix,conversational	128
+unsloth/Qwen3-Coder-Next-GGUF	qwen3next	Qwen/Qwen3-Coder-Next	gguf,qwen3_next,unsloth,qwen,qwen3,text-generation,endpoints_compatible,imatrix,conversational	512
+unsloth/Qwen3.5-122B-A10B-GGUF	qwen35moe	Qwen/Qwen3.5-122B-A10B	transformers,gguf,qwen3_5_moe,image-text-to-text,unsloth,endpoints_compatible,imatrix,conversational	256
+unsloth/Qwen3.5-35B-A3B-GGUF	qwen35moe	Qwen/Qwen3.5-35B-A3B	gguf,qwen3_5_moe,unsloth,image-text-to-text,endpoints_compatible,imatrix,conversational	256
+unsloth/Qwen3.5-397B-A17B-GGUF	qwen35moe	Qwen/Qwen3.5-397B-A17B	transformers,gguf,qwen3_5_moe,image-text-to-text,unsloth,endpoints_compatible,conversational	512
+unsloth/Qwen3.6-35B-A3B-GGUF	qwen35moe	Qwen/Qwen3.6-35B-A3B	transformers,gguf,unsloth,qwen,qwen3_5_moe,image-text-to-text,endpoints_compatible,imatrix,conversational	256
+unsloth/Qwen3.6-35B-A3B-MTP-GGUF	qwen35moe	Qwen/Qwen3.6-35B-A3B	transformers,gguf,unsloth,qwen,qwen3_5_moe,image-text-to-text,endpoints_compatible,imatrix,conversational	256
+unsloth/Qwen3.8-Flash-Next-GGUF	qwen4exp	Qwen/Qwen3.8-Flash-Next	gguf,unsloth,Qwen,image-text-to-text,endpoints_compatible,conversational	512
+unsloth/Qwen4-35B-A3B-GGUF	qwen4exp	Qwen/Qwen4-35B-A3B	gguf,unsloth,qwen,qwen4_moe,image-text-to-text,endpoints_compatible,conversational	256
+unsloth/Z-Image-Turbo-GGUF	lumina2	Tongyi-MAI/Z-Image-Turbo	ggml,gguf,quantized,unsloth,text-to-image,en	0
+unsloth/diffusiongemma-26B-A4B-it-GGUF	diffusion-gemma	google/diffusiongemma-26B-A4B-it	gguf,gemma4,unsloth,gemma,google,diffusion_gemma,image-text-to-text,endpoints_compatible,conversational	128
+unsloth/flint-GGUF	flint	RecursiveSI/flint	gguf,flint,unsloth,text-generation,endpoints_compatible,imatrix,conversational	256
+unsloth/gemma-4-12B-it-qat-GGUF	gemma4	google/gemma-4-12B-it-qat-q4_0-unquantized	transformers,gguf,gemma4,unsloth,gemma,google,any-to-any,endpoints_compatible,conversational	0
+unsloth/gemma-4-12b-it-GGUF	gemma4	google/gemma-4-12B-it	gguf,gemma4,unsloth,gemma,google,gemma4_unified,image-text-to-text,endpoints_compatible,conversational	0
+unsloth/gemma-4-26B-A4B-it-GGUF	gemma4	google/gemma-4-26B-A4B-it	gguf,gemma4,unsloth,gemma,google,image-text-to-text,endpoints_compatible,imatrix,conversational	128
+unsloth/gemma-4-26B-A4B-it-qat-GGUF	gemma4	google/gemma-4-26B-A4B-it-qat-q4_0-unquantized	transformers,gguf,gemma4,image-text-to-text,unsloth,gemma,google,endpoints_compatible,conversational	128
+unsloth/gemma-4-31B-it-GGUF	gemma4	google/gemma-4-31B-it	gguf,gemma4,unsloth,gemma,google,image-text-to-text,endpoints_compatible,imatrix,conversational	0
+unsloth/gemma-4-E2B-it-GGUF	gemma4	google/gemma-4-E2B-it	gguf,gemma4,unsloth,gemma,google,image-text-to-text,endpoints_compatible,conversational	0
+unsloth/gemma-4-E4B-it-GGUF	gemma4	google/gemma-4-E4B-it	gguf,gemma4,unsloth,gemma,google,image-text-to-text,endpoints_compatible,conversational	0
+unsloth/gpt-oss-120b-GGUF	gpt-oss	openai/gpt-oss-120b	transformers,gguf,gpt_oss,text-generation,openai,unsloth,endpoints_compatible,mxfp4,conversational	128
+unsloth/gpt-oss-20b-GGUF	gpt-oss	openai/gpt-oss-20b	transformers,gguf,gpt_oss,text-generation,openai,unsloth,endpoints_compatible,conversational	32
+zai-org/codegeex4-all-9b-GGUF	chatglm		gguf,glm,codegeex,thudm,text-generation,zh,en,imatrix	0

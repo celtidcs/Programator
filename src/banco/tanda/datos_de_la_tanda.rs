@@ -3,11 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
+use super::pasadas_pedidas::pasadas_del_banco;
 use super::CARPETA_DE_RESULTADOS;
 use crate::banco::config::ConfigBanco;
 use crate::banco::lugar::LugarElegido;
 use crate::banco::resultados::{AjustesDelMotor, DatosDeTanda};
 use crate::config::Config;
+use crate::motor::encaje::RepartoMedido;
 use crate::motores::preparar::Carga;
 
 /// Cómo se nombra la carpeta de una tanda delante del modelo: ordena por fecha al listarlas y no
@@ -18,7 +20,11 @@ const FORMATO_DE_LA_CARPETA_DE_LA_TANDA: &str = "%Y-%m-%d-%H%M";
 pub(super) struct Medido<'a> {
     pub(super) modelo: String,
     pub(super) huella_sha256: String,
+    /// Los bytes del modelo, con todas sus partes, si se han podido mirar.
+    pub(super) tamano: Option<u64>,
     pub(super) compilacion_motor: String,
+    /// Cuántos encargos tiene el banco.
+    pub(super) encargos: usize,
     /// Lo que costó cargar el motor, si lo arrancó el banco.
     pub(super) carga: Option<&'a Carga>,
 }
@@ -45,9 +51,11 @@ pub(super) fn datos_de_la_tanda(
     config: &Config,
 ) -> DatosDeTanda {
     let carga = medido.carga;
+    let encargos = medido.encargos;
     DatosDeTanda {
         modelo: medido.modelo,
         huella_sha256: medido.huella_sha256,
+        tamano: medido.tamano,
         compilacion_motor: medido.compilacion_motor,
         version_programator: version.to_string(),
         fecha: ahora
@@ -57,8 +65,11 @@ pub(super) fn datos_de_la_tanda(
         temperatura: decimal_de_la_configuracion(banco.temperatura),
         margen_lineas: banco.margen_lineas,
         tiempo_maximo_encargo_segundos: banco.tiempo_maximo_encargo_segundos,
+        pasadas_pedidas: Some(pasadas_del_banco(encargos, &banco.semillas)),
+        pasadas_segun_el_banco: None,
         maquina_de_comprobacion: lugar.nombre(),
         capas_en_gpu: carga.and_then(|c| c.capas),
+        reparto: reparto_de_la_carga(carga),
         vram_ocupada_mib: carga.and_then(|c| c.vram_mib),
         vram_calculada_mib: carga.and_then(|c| c.vram_calculada_mib),
         vram_libre_antes_mib: carga.and_then(|c| c.vram_libre_antes_mib),
@@ -69,6 +80,11 @@ pub(super) fn datos_de_la_tanda(
         rastro_fuera: Vec::new(),
         aislamiento: lugar.aislamiento(),
     }
+}
+
+/// Lo que quedó en la CPU, si se midió la carga.
+fn reparto_de_la_carga(carga: Option<&Carga>) -> Option<RepartoMedido> {
+    carga.map(|carga| carga.reparto.clone())
 }
 
 /// Un `f32` de la configuración como el `f64` que se escribiría a mano: 0.2, no 0.2000000029.
@@ -95,6 +111,61 @@ fn ajustes_del_motor(config: &Config) -> AjustesDelMotor {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    /// La tanda guarda lo que quedó en la CPU, también si no fue nada; sin carga medida, no se
+    /// sabe.
+    #[test]
+    fn la_tanda_guarda_el_reparto_de_la_carga() {
+        let carga = |reparto: &RepartoMedido| Carga {
+            capas: Some(49),
+            reparto: reparto.clone(),
+            vram_mib: Some(8000),
+            vram_calculada_mib: None,
+            vram_libre_antes_mib: None,
+            duracion: std::time::Duration::from_secs(1),
+            tarjeta: None,
+        };
+        let con_reparto = RepartoMedido {
+            expertos_en_cpu: 12,
+            ffn_en_cpu: 3,
+            ..Default::default()
+        };
+        for reparto in [con_reparto, RepartoMedido::default()] {
+            assert_eq!(reparto_de_la_carga(Some(&carga(&reparto))), Some(reparto));
+        }
+        assert_eq!(reparto_de_la_carga(None), None);
+    }
+
+    /// Lo pedido son los encargos por las semillas: con una sola semilla no se distinguiría.
+    #[test]
+    fn la_tanda_guarda_una_pasada_pedida_por_encargo_y_semilla() {
+        const ENCARGOS: usize = 3;
+        let medido = Medido {
+            modelo: "m".into(),
+            huella_sha256: String::new(),
+            tamano: Some(7),
+            compilacion_motor: String::new(),
+            encargos: ENCARGOS,
+            carga: None,
+        };
+        let banco: ConfigBanco = toml::from_str("semillas = [7, 42]").unwrap();
+        let config: Config = toml::from_str("[motor]\n").unwrap();
+        let ahora = crate::calendario::en_la_zona_del_sistema(
+            crate::calendario::dia(2026, 12, 28).at(9, 5, 0, 0),
+        );
+
+        let datos = datos_de_la_tanda(
+            medido,
+            "1.8.0",
+            &ahora,
+            &banco,
+            &LugarElegido::Ninguno,
+            &config,
+        );
+
+        assert_eq!(datos.pasadas_pedidas, Some(2 * ENCARGOS));
+        assert_eq!(datos.tamano, Some(7));
+    }
 
     #[test]
     fn la_temperatura_de_la_configuracion_se_guarda_como_se_escribio() {
